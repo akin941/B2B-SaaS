@@ -631,6 +631,7 @@ describe('secret-scan: passwords of this stack', () => {
         sql('ALTER ROLE app', PASS, "'changeme';"),
         sql('ALTER ROLE app', PASS, ":'app_password';"),
         sql('ALTER ROLE app', PASS, "'${APP_PASSWORD}';"),
+        sql('ALTER ROLE current_user', PASS, "'rolled-back'"),
       ].join('\n'),
       '.env.example': 'DB_PASS=changeme\nPGPASSWORD=<password>\nPOSTGRES_PASSWORD=example\n',
       'compose.yml': [

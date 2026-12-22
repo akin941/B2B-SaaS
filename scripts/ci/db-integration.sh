@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The CI database job: the database gate step against a throwaway Compose project, with the
+# container logs on failure and a teardown always. A trap, so the workflow needs no conditional
+# step. Refuses any project not ending in -ci, because the teardown deletes the volume.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+case "${COMPOSE_PROJECT_NAME:-}" in
+*-ci) ;;
+*)
+  echo "db-integration: COMPOSE_PROJECT_NAME must end in -ci (its volume is deleted)" >&2
+  exit 2
+  ;;
+esac
+
+finish() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    scripts/dev/db logs || echo "db-integration: could not read the container logs" >&2
+  fi
+  scripts/dev/db reset || echo "db-integration: teardown failed" >&2
+  exit "$status"
+}
+trap finish EXIT
+
+bash scripts/ci/gate.sh db

@@ -13,9 +13,49 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan` ve `supply-chain` (bağımlılık politikası ve SBOM) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM) ve `db-integration` (veritabanı testleri ve migration denetimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
 
 `push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
+
+## `db-integration`
+
+`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db` ve `pnpm db:check --base <taban>` koşar. Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+
+## `db:check` kuralları
+
+**Migration ekleyen PR**, birleştirilmeden önce güncel hedef dalın üzerine alınır (rebase) ve `gate` yeniden koşar; bunu koordinatör yapar. Aksi hâlde daha eski zaman damgalı bir dosya sonradan birleşebilir: o dosyayı görmemiş, yenisini uygulamış veritabanları sonraki her migration'ı reddeder. `push` koşumu bunu ancak birleştikten sonra yakalar.
+
+**Kırmızı olanlar (önceki sürüme göre):** silinen veya yeniden adlandırılan nesne; değişen tip; yeni zorunluluk veya kısıt; adı aynı kalıp tanımı değişen ya da silinen unique/primary key/exclusion; kaybolan varsayılan değer (nullable sütunda da); değişen fonksiyon argümanları veya sonuç tipi; policy, `CHECK` veya varsayılan değerin kullandığı fonksiyonun tanımı; mevcut tabloda yeni, değişen ya da silinen trigger veya rule; geri alınan yetki; açılan, zorlanan veya daraltılan RLS; her şemada `security_invoker = true` olmayan veya `scripts/ci/check-migrations/allowed-views.txt` içinde listelenmeyen view ve her materialized view.
+
+**Ek açıklamalar** dosyanın başındaki satırlardır (ilk başka satırdan sonrası okunmaz): `-- contract: …`, `-- isolation: …`, `-- supersedes: …`. Bir dosyada `contract` veya `isolation`'dan yalnız biri bulunur; ikisi de gerekiyorsa iki dosyaya bölünür. `supersedes` ikisinden biriyle birlikte yazılabilir.
+
+**İzolasyon kuralı (RLS'li mevcut tabloda; yeniden adlandırılsa da).**
+
+| Değişiklik | Kural |
+|---|---|
+| RLS kapatma veya `FORCE` kaldırma | Reddedilir; hiçbir açıklama kabul ettiremez |
+| Herhangi bir policy'nin eklenmesi, değiştirilmesi, yeniden adlandırılması, silinmesi (permissive veya restrictive) | `-- isolation: <önceki migration> covers policy app.t.ad -- <gerekçe>` |
+| Bir policy'nin kullandığı fonksiyonun değişmesi | Aynı `isolation` açıklaması (`covers function app.f()`) |
+| Diğer her şey | `contract` |
+
+`contract` hiçbir izolasyon değişikliğini kabul ettirmez. Kabul edilen izolasyon değişiklikleri logda ve iş özetinde ayrı başlık altında listelenir. **Açıklama, genişletilmiş bir policy'yi kabul edilebilir yapmaz:** son durumu katalog sızıntı kapısı (H-09) yargılar; H-09 birleşmeden hiçbir ürün tablosu eklenmez. Yeni bir tabloyu RLS, `FORCE` ve policy ile kurmak açıklama gerektirmez.
+
+**Contract (bilinçli kaldırma) ve `isolation` sözdizimi:** `-- <contract|isolation>: <migration dosyası> covers <tür> <ad>[; <tür> <ad>] -- <gerekçe>`. Dosya hedef dalda veya aynı değişiklikte daha önceki bir migration'dır. Türler: `table`, `foreign table`, `view`, `materialized view`, `sequence`, `composite type` (hepsi `şema.ad`); `column şema.tablo.sütun`; `constraint şema.tablo.ad`; `index şema.ad`; `function şema.ad(tipler)`; `type şema.ad` (enum, domain); `trigger`, `rule`, `policy` `şema.tablo.ad`; `schema ad`. Yalnız yazılan nesnelerin bulguları kabul edilir (`db:check` eksikleri yazdırır); kendi dosyasının yaptığı hiçbir şeyle eşleşmeyen bir ad hatadır. Aynı nesneyi yeniden değiştiren her dosya kendi açıklamasını taşır. Kabul edilenler her koşumda loga ve CI iş özetine yazılır.
+
+**Sırası bozulan migration** (eski damgalı dosya `A`, yeni damgalı `B`'den sonra hedef dala ulaştıysa). `A` silinmez, yeniden adlandırılmaz, değiştirilmez. Tek onarım yolu:
+
+1. Zaman damgası hepsinden sonra olan yeni bir dosya `C` eklenir; başında `-- supersedes: <A dosyasının adı> -- <gerekçe>` satırı bulunur; `C` bir şey kaldırıyorsa altına `contract` satırı yazılır.
+2. `C`, `A`'nın yaptığını **idempotent** biçimde yapar (`IF NOT EXISTS`, koşullu `DO`): `A`'yı uygulamış veritabanında da uygulamamış olanda da aynı şema çıkmalıdır.
+3. Koşucu `A`'yı yalnız sırası geçmiş olduğu veritabanında atlar ve bunu loglar; sırası gelen veritabanında yine uygular. `db:check`, `A`'sız veritabanını ayrıca kurup aynı şemaya ulaştığını doğrular (sütun sırası hariç).
+4. PR kritik yoldadır; inceleyen `C`'nin `A`'yı gerçekten karşıladığına (veri değişiklikleri dahil) bakar.
+
+İşaret silmeyi gizleyemez: `A` depoda durmak zorundadır (yoksa `db:check` ve koşucu reddeder). `A`'ya bağımlı bir sonraki migration varsa onarım ondan önce yapılmalıdır.
+
+**Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği, tabanda hiç migration olmaması ya da `next`/`main` dışında, kendi commit'i olmayan bir dalın `push` koşumu ("nothing to check" yazılır). Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
+
+**Sınırlar.** `db:check` yalnız kataloğa bakar; şunları görmez: değişen view sorgusu; policy, `CHECK` ve varsayılan değerin kullanmadığı fonksiyonların gövdesi (trigger fonksiyonları dahil); değişen (kaldırılmayan) varsayılan değer; silinen unique olmayan index; mevcut veriye veya kilitlere bağlı hatalar. Bootstrap dosyası `initdb/per-database/database.sql` önceki sürümle karşılaştırılmaz. `app_owner` her korumayı kaldırabilir: denetimi aldatmak için yazılmış bir migration'ı yalnız inceleme yakalar.
+
+**Kural:** katalog sızıntı kapısı (H-09) birleşmeden hiçbir ürün tablosu eklenmez.
 
 ## `promotion-guard`
 
@@ -124,6 +164,8 @@ pnpm install --frozen-lockfile     # önce: pnpm run kendiliğinden kurmaz
 pnpm gate                          # tüm adımlar
 bash scripts/ci/gate.sh lint format   # seçili adımlar
 ```
+
+Veritabanı adımı Docker ister; `GATE_DB=1 pnpm gate` ile veya `bash scripts/ci/gate.sh db` ile koşar (karşılaştırma tabanı `DB_CHECK_BASE`, varsayılan `origin/next`).
 
 CI aynı betiği kullanır. Betik Turborepo'yu her zaman zorlar (`TURBO_FORCE=true`) ve CI önbellek saklamaz; başka bir commit'in sonucu kanıt sayılmaz.
 

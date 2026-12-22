@@ -19,7 +19,7 @@
       "outputs": ["dist/**"]
     },
     "//#typecheck:root": {
-      "inputs": ["scripts/**", "tsconfig.json"],
+      "inputs": ["scripts/**", "tsconfig.json", "packages/db/src/**"],
       "outputs": []
     },
     "//#lint:root": {

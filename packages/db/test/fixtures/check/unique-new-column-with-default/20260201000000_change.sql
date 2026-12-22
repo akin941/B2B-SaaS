@@ -1,0 +1,1 @@
+ALTER TABLE app.item ADD COLUMN extra int DEFAULT 0 UNIQUE;

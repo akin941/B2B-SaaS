@@ -13,12 +13,21 @@ function sandbox(): string {
   return root;
 }
 
-function db(command: string, project: string) {
+/** `refused` is a role whose login the stubbed `psql` rejects. */
+function db(command: string, project: string, refused = '') {
   const root = sandbox();
   const log = join(root, 'docker.log');
   writeFileSync(
     join(root, 'docker'),
-    `#!/bin/sh\necho "$@" >>'${log}'\ncase "$*" in *" config") echo "name: ${project}" ;; esac\n`,
+    [
+      '#!/bin/sh',
+      `echo "$@" >>'${log}'`,
+      `case "$*" in *" config") echo "name: ${project}" ;; esac`,
+      // What `psql` would be given: the password on standard input, never as an argument.
+      `case "$*" in *" exec "*) echo "stdin $(wc -c)" >>'${log}' ;; esac`,
+      `case "$*" in *" exec "*" sh ${refused || '-'}") exit 2 ;; esac`,
+      '',
+    ].join('\n'),
   );
   chmodSync(join(root, 'docker'), 0o755);
   writeFileSync(log, '');
@@ -26,8 +35,33 @@ function db(command: string, project: string) {
     env: { PATH: `${root}:/usr/bin:/bin` },
     encoding: 'utf8',
   });
-  return { status: result.status, stderr: result.stderr, calls: readFileSync(log, 'utf8') };
+  return { status: result.status, stderr: result.stderr, calls: readFileSync(log, 'utf8'), root };
 }
+
+const ROLES = ['app_owner', 'app_runtime', 'app_auth'];
+
+describe('db up', () => {
+  it('logs in as every application role with the secret files of this worktree', () => {
+    const result = db('up', 'aibos-dev');
+    expect(result.status).toBe(0);
+    const calls = result.calls.split('\n').filter(Boolean);
+    const logins = calls.filter((call) => call.includes(' exec '));
+    expect(logins.map((call) => call.split(' ').at(-1))).toEqual(ROLES);
+    // 64 hex characters each, and none of them on a command line.
+    expect(calls.filter((call) => call.startsWith('stdin'))).toEqual(Array(3).fill('stdin 64'));
+    for (const role of ROLES) {
+      const file = join(result.root, 'infra/compose/.secrets', `${role}_password`);
+      expect(result.calls).not.toContain(readFileSync(file, 'utf8'));
+    }
+  });
+
+  it.each(ROLES)('fails and points to db:reset when %s cannot log in', (role) => {
+    const result = db('up', 'aibos-dev', role);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`cannot log in as ${role}`);
+    expect(result.stderr).toContain('pnpm db:reset');
+  });
+});
 
 describe('db reset', () => {
   it.each(['aibos-dev', 'aibos-ci'])('removes the volume of %s', (project) => {

@@ -29,6 +29,12 @@ const WORKSPACE = ['^(apps|packages|modules|poc)/', '^@aibos/'];
 const TESTING = packages('testing');
 const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 
+// Subpath entries a package declares besides its root. Each needs a rule saying who may use it.
+const SUBPATH_ENTRIES = ['^packages/db/src/(migrate|test-support)/index\\.ts$'];
+// The migration check is test tooling that lives with the other CI scripts.
+const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
+const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
+
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
 
 /** Closed list: `from` may import no workspace code other than `allowed` and its own. */
@@ -159,6 +165,33 @@ module.exports = {
       { path: TESTING },
     ),
     rule(
+      'db-migrate-restricted',
+      'The migration runner is for apps/server, packages/testing and the migration check.',
+      {
+        pathNot: [
+          '^apps/server/',
+          '^packages/testing/',
+          MIGRATION_CHECK,
+          // Its own files, and the parts of packages/db built on it; never the root entry.
+          '^packages/db/(src/(migrate|test-support)|test)/',
+        ],
+      },
+      { path: entry('migrate') },
+    ),
+    rule(
+      'db-test-support-restricted',
+      'Scratch databases are for test files, packages/testing and the migration check.',
+      {
+        pathNot: [
+          TEST_FILE,
+          '^packages/testing/',
+          MIGRATION_CHECK,
+          '^packages/db/src/test-support/',
+        ],
+      },
+      { path: entry('test-support') },
+    ),
+    rule(
       'no-poc-imports',
       'Proof-of-concept code is throwaway; nothing depends on it.',
       { pathNot: '^poc/' },
@@ -166,11 +199,11 @@ module.exports = {
     ),
     rule(
       'no-deep-import',
-      "Only another package's public entry (src/index.ts) may be imported.",
+      "Only another package's public entry (src/index.ts) or a declared subpath may be imported.",
       { path: '^((apps|packages|modules)/[^/]+)/' },
       {
         path: ['^(apps|packages|modules)/[^/]+/', '^@aibos/[^/]+/'],
-        pathNot: ['^$1/', '^(apps|packages|modules)/[^/]+/src/index\\.ts$'],
+        pathNot: ['^$1/', '^(apps|packages|modules)/[^/]+/src/index\\.ts$', ...SUBPATH_ENTRIES],
       },
     ),
     rule(

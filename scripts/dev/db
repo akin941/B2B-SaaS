@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start, stop or wipe the local database environment: db up|down|reset
+# Start, stop, wipe or show the logs of the local database environment: db up|down|reset|logs
 set -eu
 
 root="$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
@@ -8,13 +8,32 @@ compose() {
   docker compose -f "$root/infra/compose/compose.dev.yml" "$@"
 }
 
+# The health check does not authenticate, and worktrees share a project name but not their
+# passwords. Log in as each application role with this worktree's secret files, over the
+# container's network address: connections to 127.0.0.1 inside it are trusted without a password.
+verify() {
+  for role in app_owner app_runtime app_auth; do
+    if ! compose exec -T postgres sh -c \
+      'PGPASSWORD="$(cat)" psql -w -h "$(hostname -i)" -U "$1" -d aibos -tAc "SELECT 1" >/dev/null' \
+      sh "$role" <"$root/infra/compose/.secrets/${role}_password"; then
+      echo "db up: cannot log in as $role with the passwords of this worktree." >&2
+      echo "The database volume was made with other ones: run 'pnpm db:reset', then 'pnpm db:up'." >&2
+      exit 1
+    fi
+  done
+}
+
 case "${1:-}" in
 up)
   "$root/scripts/dev/gen-dev-secrets"
   compose up --detach --build --wait
+  verify
   ;;
 down)
   compose down
+  ;;
+logs)
+  compose logs --no-color
   ;;
 reset)
   # Ask Compose which project it would act on, whatever set the name.
@@ -28,7 +47,7 @@ reset)
   esac
   ;;
 *)
-  echo "usage: db up|down|reset" >&2
+  echo "usage: db up|down|reset|logs" >&2
   exit 2
   ;;
 esac

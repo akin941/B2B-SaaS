@@ -1,0 +1,1 @@
+ALTER TABLE app.item ALTER COLUMN note SET NOT NULL;

@@ -8,17 +8,31 @@ Altyapı tanımları. Şimdilik yalnız yerel veritabanı ortamı (`compose/`); 
 pnpm install --frozen-lockfile
 pnpm db:up      # parolaları yoksa üretir, başlatır, sağlıklı olana kadar bekler
 pnpm test:db    # entegrasyon testleri
+GATE_DB=1 pnpm gate # tüm kapı, veritabanı adımıyla (db:up, test:db, db:check)
 pnpm db:down    # durdurur; veri kalır
 ```
 
 - PostgreSQL 18: `127.0.0.1:55432`, veritabanı `aibos`.
-- PgBouncer (transaction mode): `127.0.0.1:56432`; yalnız `app_runtime` ve `app_auth` bağlanabilir.
+- PgBouncer (transaction mode): `127.0.0.1:56432`; yalnız `app_runtime` ve `app_auth` bağlanabilir (veritabanı adı olduğu gibi iletilir).
 - Port ve proje adı: `compose/.env.example` dosyasını `compose/.env` olarak kopyalayın.
-- TLS'i araya girip açan bir proxy arkasındaysanız imaj derlemesi için `AIBOS_BUILD_CA_FILE` verin. Dosya varsayılan CA paketinin **yerine geçer**; tam bir paket olmalıdır (genel CA'lar + proxy'ninki).
+- TLS'i araya girip açan bir proxy arkasındaysanız imaj derlemesi için `AIBOS_BUILD_CA_FILE` verin. Dosya varsayılan CA paketinin **yerine geçer**; tam bir paket olmalıdır (genel CA'lar + proxy'ninki). Verilmezse imajın kendi CA paketi kullanılır (depodaki boş `pgbouncer/no-extra-ca` dosyası "ek CA yok" demektir).
+
+## Migration yazma, uygulama ve denetleme
+
+Migration, tabloya sahip paketin içinde düz bir SQL dosyasıdır: `packages/<ad>/migrations/<YYYYMMDDHHMMSS>_<snake_case_ad>.sql` (modüller için `modules/<ad>/migrations/`). Yalnız ileri yönlüdür (geri alma yeni bir migration'dır), nesneleri şema adıyla yazar (`app.…`) ve `BEGIN`/`COMMIT`/`ROLLBACK` içermez: bekleyen dosyaların tümü tek transaction'da uygulanır, biri hata verirse hiçbiri uygulanmaz. Uygulanmış dosya değiştirilemez, silinemez; yeni dosyanın zaman damgası hepsinden sonra olmalıdır. Role veya veritabanına ayar yazılmaz (`SET LOCAL` kullanın).
+
+```sh
+pnpm db:migrate                  # app_owner olarak, doğrudan PostgreSQL'e (pooler'a değil) uygular
+pnpm db:check --base origin/next # önceki sürümü bozacak bir değişiklik var mı?
+```
+
+Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt şeması `migrations` üzerinde herhangi bir değişiklik (yetki, satır, nesne, ona bağlanan view veya tablo) ve rol ya da veritabanı değişikliği (parola, rol özellikleri, üyelik, kayıtlı ayar). Commit anına iş bırakılamaz: ertelenmiş trigger'lar her dosyadan sonra hemen çalıştırılır (yeniden erteleyen reddedilir), `WITH HOLD` cursor'lar çalıştırılmadan kapatılır. Hata mesajı yalnız dosya adını, SQLSTATE kodunu ve varsa satır/sütunu verir; sunucunun değer içerebilen metni için `pnpm db:migrate --verbose` kullanılır. Koşucu PgBouncer portuna yönlendirilmemelidir (session düzeyi advisory lock transaction pooling'de çalışmaz); bunu kendisi algılamaz.
+
+`db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular. Neyin kırmızı olduğu, `contract` ve `isolation` açıklamaları, sırası bozulan migration'ın onarımı ve denetimin sınırları: [docs/process/CI_GATES.md](../docs/process/CI_GATES.md#dbcheck-kuralları).
 
 ## Roller ve nedenleri
 
-- `app_owner`: `app` şemasının sahibi; yalnız migration çalıştırır, pooler üzerinden bağlanamaz.
+- `app_owner`: `app` şemasının sahibi; yalnız migration çalıştırır, pooler üzerinden bağlanamaz. Migration'ların yeni şema (`migrations` kayıt şeması dahil) açabilmesi için veritabanında `CREATE` yetkisi vardır.
 - `app_runtime`: uygulamanın bağlandığı rol. Hiçbir nesnenin sahibi ve hiçbir rolün üyesi değildir, RLS'i atlayamaz. `app_owner`'ın `app` şemasında açtığı tablolarda yalnız `SELECT, INSERT, UPDATE, DELETE` alır.
 - `app_auth`: tenant seçilmeden önceki giriş rolü. Şimdilik `app` şemasında hiçbir yetkisi yoktur.
 
@@ -29,7 +43,7 @@ Tablo sahibi ve süper kullanıcı RLS'i atlayabildiği için uygulama bu kimlik
 - `app_owner`'ın `app` şemasındaki tablo varsayılanı **view ve materialized view**'ları da kapsar; bunlarda RLS tanımlanamaz. İlk uygulama nesnesinden önce katalog kapısı (H-09) kurulmuş olmalıdır; migration kayıt tablosuna (H-07) `app_runtime` erişememelidir.
 - `app_owner`'ın açtığı fonksiyonlar açıkça `GRANT` edilmeden çalıştırılamaz.
 - Uygulama rolleri large object oluşturamaz ve yazamaz; `postgres` ve `template1` veritabanlarına bağlanamaz.
-- `assertRuntimeRole` yetkileri, sahiplikleri ve kayıtlı rol/veritabanı ayarlarını da denetler; beklenen ayarlar `allowedRoleSettings` ile `ad=değer` olarak verilir. `app.*`, `row_security`, `role`, `session_authorization` ve `search_path` hiçbir zaman izin listesine alınamaz.
+- `assertRuntimeRole` yetkileri, sahiplikleri ve kayıtlı rol/veritabanı ayarlarını da denetler; beklenen ayarlar `allowedRoleSettings` ile `ad=değer` olarak verilir. `app.*`, `row_security`, `role`, `session_authorization`, `search_path`, `session_preload_libraries` ve `local_preload_libraries` hiçbir zaman izin listesine alınamaz.
 - `app_runtime` kendi üzerinde bazı ayarları (`search_path`, `statement_timeout` …) kalıcı yapabilir ve parolasını değiştirebilir (PostgreSQL davranışı); `app.*` varsayılanı ise reddedilir.
 
 ### Pooler neyi garanti eder
@@ -52,4 +66,4 @@ Parolalar `compose/.secrets/` altında dosyadır (git dışı, mod 600), `script
 pnpm db:reset   # container'ları ve volume'u siler; proje adı -dev veya -ci ile bitmiyorsa reddeder
 ```
 
-Roller yalnız boş cluster'da kurulur. `initdb/` değişirse ya da `.secrets/` silinirse (veya volume başka bir worktree'den kalmışsa) `db:reset` gerekir.
+Roller yalnız boş cluster'da kurulur. `initdb/` değişirse ya da `.secrets/` silinirse (veya volume başka bir worktree'den kalmışsa) `db:reset` gerekir; `db:up` her uygulama rolüyle bu worktree'nin parolalarıyla giriş dener ve olmazsa bunu söyleyerek hata verir. Veritabanı başına kurulum `initdb/per-database/database.sql` dosyasındadır; test veritabanları da aynı dosyayı kullanır.

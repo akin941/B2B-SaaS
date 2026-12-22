@@ -99,6 +99,24 @@ describe.each(['app_runtime', 'app_auth'] as const)('%s has no foothold outside 
     ).rejects.toMatchObject(DENIED);
   });
 
+  // The pooler forwards any database name; PostgreSQL still refuses these two.
+  it.each(['postgres', 'template1'])('cannot reach %s through the pooler', async (database) => {
+    const attempt = async () => {
+      const pooled = await connectAs({
+        user: role,
+        password: password(role),
+        database,
+        pooled: true,
+      });
+      try {
+        await pooled.query('SELECT 1');
+      } finally {
+        await pooled.end();
+      }
+    };
+    await expect(attempt()).rejects.toThrow(/permission denied/i);
+  });
+
   it.each([
     'lo_creat(-1)',
     'lo_create(0)',

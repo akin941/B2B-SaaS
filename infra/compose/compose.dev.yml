@@ -68,9 +68,11 @@ secrets:
   app_auth_password:
     file: ./.secrets/app_auth_password
   # For building behind a TLS-inspecting proxy. It REPLACES the default CA bundle, so it must be a
-  # complete bundle (public CAs and the proxy's), not the proxy certificate alone. Empty by default.
+  # complete bundle (public CAs and the proxy's), not the proxy certificate alone. The default is an
+  # empty file of the repository: a build that reads outside it needs an entitlement that
+  # `docker compose build` does not always have.
   build_extra_ca:
-    file: ${AIBOS_BUILD_CA_FILE:-/dev/null}
+    file: ${AIBOS_BUILD_CA_FILE:-./pgbouncer/no-extra-ca}
 
 volumes:
   pgdata:

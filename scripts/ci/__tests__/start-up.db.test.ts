@@ -169,6 +169,21 @@ describe('a query that nobody awaited', () => {
     expect(status).toBe(1);
   });
 
+  // The gate cannot tell a translated error from an unrelated one once the transaction committed.
+  it('ends the process on a translated error of the closed handle after a COMMIT', () => {
+    const { status, stdout, stderr } = forget('translated-late');
+    expect(stdout).toBe('resolved\nTenantTxClosedError\n');
+    expect(stderr).toContain('late was translated');
+    expect(status).toBe(1);
+  });
+
+  it('only warns of the untranslated error of the closed handle after a COMMIT', () => {
+    const { status, stdout, stderr } = forget('untranslated-late');
+    expect(stdout).toBe('resolved\nTenantTxClosedError\nalive, 0 row(s)\n');
+    expect(stderr).toMatch(/UnawaitedQueryWarning: .*: TenantTxClosedError/);
+    expect(status).toBe(0);
+  });
+
   it('says where the forgotten error was made, and never its message', () => {
     const { stderr } = forget('translated');
     expect(stderr).toMatch(

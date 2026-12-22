@@ -3,6 +3,9 @@
 -- `@aibos/db/test-support` for scratch databases. Plain SQL, so both can run it. The subdirectory
 -- keeps the image's entrypoint from running it on its own. It can be run again: that is how a
 -- database made with an earlier version of it catches up, or one whose grants were changed by hand.
+--   psql --single-transaction --set ON_ERROR_STOP=1 --file database.sql
+-- Never without the two options: the application would run into the moments between a REVOKE and
+-- its GRANT, and psql would go on after an error and leave half of the file applied.
 --
 -- So it states what must hold instead of relying on what is there: every privilege is first taken
 -- from PUBLIC and from the application roles, with whatever they passed on, and then given. A new

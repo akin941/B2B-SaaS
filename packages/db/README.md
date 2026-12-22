@@ -66,7 +66,7 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 
 ### Yakalanmamış retler
 
-`createDb` süreç genelinde bir `unhandledRejection` dinleyicisi ekler. Onsuz, dinleyeni kalmamış tek bir SQL hatası (ör. yinelenen anahtar) sunucuyu **bütün tenant'lar için** kapatırdı. Bir tenant transaction'ında başarısız olan işten gelen reddi, servis onu kendi hatasına çevirmiş olsa da, `UnawaitedQueryWarning` uyarısına dönüştürür; uyarı hatanın adını, kodunu ve oluştuğu dosya ile satırı yazar, iletisini **yazmaz** (veri içerebilir). `withTenantTx` yine reddeder ve hiçbir şey commit edilmez. `withTenantTx`'in kendisini beklemeyi unutmak bunun dışındadır.
+`createDb` süreç genelinde bir `unhandledRejection` dinleyicisi ekler. Onsuz, dinleyeni kalmamış tek bir SQL hatası (ör. yinelenen anahtar) sunucuyu **bütün tenant'lar için** kapatırdı. Aşağıda sayılan retleri `UnawaitedQueryWarning` uyarısına dönüştürür, diğer her ret süreci sonlandırır; uyarı hatanın adını, kodunu ve oluştuğu dosya ile satırı yazar, iletisini **yazmaz** (veri içerebilir). `withTenantTx` yine reddeder ve hiçbir şey commit edilmez. `withTenantTx`'in kendisini beklemeyi unutmak bunun dışındadır.
 
 | Durum | Kapının işinden gelen ret | İlgisiz ret |
 |---|---|---|
@@ -76,7 +76,17 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 | `--unhandled-rejections=strict` | süreç sonlanır | süreç sonlanır |
 | worker thread | yalnız o thread için geçerli; uyarı | thread sonlanır, süreç yaşar |
 
-"İlgisiz" ne demektir, tam olarak: ret, bir deyimi başarısız olmuş, bağlantısı kopmuş ya da `fn`'i sürerken biten sorgusu reddedilmiş bir transaction'ın `fn`'inden başlatılan işten **gelmiyorsa** ilgisizdir. **Sınır:** böyle bir transaction'ın `fn`'inden başlatılıp beklenmeyen bir işteki sıradan programlama hatası da, transaction açıkken veya bittikten çok sonra, yalnız uyarı olur; Node ikisini ayıramaz. Başarısız deyimi olmadan **commit edilmiş** bir transaction bunun dışındadır: kapanan `tx` sonradan yanlışlıkla kullanılsa da ilgisiz hata süreci sonlandırır.
+**Yalnız uyarı olanlar** (tablodaki "kapının işi"):
+
+1. Kapının kendi verdiği hata, **olduğu gibi** (sürücü hatası, `TenantTxClosedError`, …): transaction nasıl bitmiş olursa olsun, COMMIT'ten sonra da.
+2. "İşaretli" bir transaction'ın `fn`'inden başlatılmış işin **herhangi bir** hatası; servisin çevirdiği hata da, sıradan bir programlama hatası da, transaction açıkken veya bittikten çok sonra. Node bunları ayıramaz. Transaction şu durumlarda işaretlidir:
+   - bir deyimi başarısız olmuş veya bağlantısı kopmuş;
+   - **commit edilmemiş** (`fn` hata verdiği için geri alınmış, hiçbir deyimi başarısız olmasa da) ve kapanan `tx`'i sonradan kullanılmış.
+
+**Süreci sonlandıranlar** (tablodaki "ilgisiz"): geri kalan her şey. Özellikle:
+
+- **Commit edilmiş** bir transaction'ın kapanan `tx`'ini kullanan ve aldığı `TenantTxClosedError`'ı kendi hatasına **çeviren**, beklenmeyen iş süreci **bütün tenant'lar için** sonlandırır. `fn`'den sonra yaşayan işe `tx` verilmez.
+- Geri alınmış, hiçbir deyimi başarısız olmamış ve `tx`'i sonradan kullanılmamış bir transaction'dan gelen hata.
 
 Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir davranış isteyen kendi dinleyicisini ekler. Paketin iki kopyası yüklense de tek dinleyici çalışır. Tablo `scripts/ci/__tests__/start-up.db.test.ts` ile sabittir.
 
@@ -97,11 +107,11 @@ Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir ut
 1. PostgreSQL 18 veya üstü; yeni bağlantıda tenant veya aktör ayarı yok.
 2. `assertRuntimeRole`: rol RLS'i atlayamaz.
 3. Bir istemcinin session ayarı ötekinde görünmüyor. Kanıt için iki istemcinin aynı sunucu bağlantısından geçtiği görülmelidir; 50 turda görülmezse ve bağlantı doğrudan değilse açılış **reddedilir**. Session modundaki bir pooler bu yüzden kabul edilmez. **PgBouncer dışındaki her pooler kullanılmadan önce ayrıca denenmelidir:** gerçek sunucu bağlantı kimliğini ileten ve ilk üç turda bağlantıyı sabitleyen bir pooler doğrudan bağlantı sanılabilir.
-4. Deneme olarak açılıp geri alınan bir transaction istenen tenant ve aktörle açılıyor.
+4. Deneme olarak açılıp geri alınan bir transaction istenen tenant ve aktörle açılıyor; açılamıyorsa hata `DbCheckError` (`opener`) olur ve yalnız SQLSTATE kodunu taşır.
 
 Rol denetimi her yeni bağlantıda ve bir bağlantının son denetiminden `recheckIntervalMs` (varsayılan 60 sn, en çok 5 dk) sonra, transaction açılmadan önce yinelenir. Bir bağlantıda başarısız olursa bütün bağlantılar yeniden denetlenir. **Kalan pencere:** çalışma rolüne açılıştan sonra verilen bir yetki (ör. `BYPASSRLS`) bir sonraki denetime kadar **etkilidir** ve süren transaction'lar kesilmez.
 
-Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı, yetkiyi devredemeden, çalıştırabilmelidir. Açıcıyı sahibi dışında başka hiçbir rol, `set_config`'i `app_owner` dışında hiçbir rol çalıştıramamalı; `app` şemasının sahibi `app_owner` olmalıdır. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile uygulanır (yeniden çalıştırılabilir); yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri yazar; bu çareyi yalnız dosyanın gerçekten onardığı durumlarda ekler. Dosyanın onaramadıkları: açıcının başka argüman tipli bir eşi (açılış reddedilir), başka argüman **adlı** bir açıcı (dosya hata verir ve hiçbir şey değiştirmez; önce eski fonksiyon silinir) ve dosyanın tanımadığı bir role verilmiş yetki (`test/drift.db.test.ts`).
+Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı, yetkiyi devredemeden, çalıştırabilmelidir. Açıcıyı sahibi dışında başka hiçbir rol, `set_config`'i `app_owner` dışında hiçbir rol çalıştıramamalı; `app` şemasının sahibi `app_owner` olmalıdır. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile `psql --single-transaction --set ON_ERROR_STOP=1 --file …` ile uygulanır (yeniden çalıştırılabilir). Bu iki seçenek olmadan çalıştırılmaz: `REVOKE` ile `GRANT` arasında uygulama yetkisiz kalır ve `psql` hatadan sonra devam eder. Yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri yazar; bu çareyi yalnız dosyanın gerçekten onardığı durumlarda ekler. Dosyanın onaramadıkları: açıcının başka argüman tipli bir eşi (açılış reddedilir), başka argüman **adlı** bir açıcı (dosya hata verir ve yukarıdaki seçeneklerle hiçbir şey değiştirmez; önce eski fonksiyon silinir) ve dosyanın tanımadığı bir role verilmiş yetki (`test/drift.db.test.ts`).
 
 **Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 

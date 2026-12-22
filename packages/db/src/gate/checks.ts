@@ -82,7 +82,7 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
 const remedy = ({ violations }: RuntimeRoleError): string =>
   violations.every(curedByBootstrap)
     ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
-      'or run `pnpm db:reset` for a local one.'
+      'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
     : '';
 
 /** Outside of any transaction, on a connection that is about to be used. */

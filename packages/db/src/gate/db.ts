@@ -265,6 +265,15 @@ async function tryOpening(connections: Connections, limits: Limits): Promise<voi
   try {
     await open(client, limits, newId(), 'system:start-up');
     reusable = await rolledBack(client);
+  } catch (error) {
+    if (error instanceof DbCheckError || error instanceof TenantTxAbortedError) throw error;
+    // The SQLSTATE alone: the server's text may quote values.
+    const code = (error as { code?: unknown } | null)?.code;
+    const known = typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code);
+    throw new DbCheckError(
+      'opener',
+      `no transaction could be opened${known ? ` (SQLSTATE ${code})` : ''}`,
+    );
   } finally {
     connections.release(client, reusable);
   }
@@ -277,8 +286,8 @@ async function tryOpening(connections: Connections, limits: Limits): Promise<voi
  * the role is checked again on every new connection and after every `recheckIntervalMs`. The
  * first call in a process adds an `unhandledRejection` listener (unawaited.ts).
  *
- * @throws DbConfigError, AllowedRoleSettingsError, DbCheckError, and TenantTxAbortedError where a
- * time limit is too short even for the trial opening
+ * @throws DbConfigError, AllowedRoleSettingsError, DbCheckError (`opener` where the trial
+ * transaction fails), and TenantTxAbortedError where a time limit is too short even for that one
  */
 export async function createDb(config: DbConfig): Promise<Db> {
   const { connection, limits } = checkedConfig(config);

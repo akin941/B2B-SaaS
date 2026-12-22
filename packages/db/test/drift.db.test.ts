@@ -142,11 +142,26 @@ describe('running the bootstrap file again', () => {
       'GRANT UPDATE (setting) ON pg_settings TO app_runtime',
       'settings-update',
     ],
+    ['CREATE on schema public', 'GRANT CREATE ON SCHEMA public TO app_runtime', 'create-in-public'],
+    ...(['CREATE', 'TEMPORARY'] as const).map((privilege): [string, string, string | null] => [
+      `${privilege} on the database`,
+      `DO $$ BEGIN
+         EXECUTE format('GRANT ${privilege} ON DATABASE %I TO app_runtime', current_database());
+       END $$`,
+      privilege === 'CREATE' ? 'create-in-database' : null,
+    ]),
+    [
+      'the large-object functions',
+      `GRANT EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea),
+         lo_put(oid, bigint, bytea), lowrite(integer, bytea), lo_truncate(integer, integer),
+         lo_truncate64(integer, bigint) TO app_runtime`,
+      null,
+    ],
     ['an opener of another owner', `ALTER FUNCTION ${TENANT_OPENER} OWNER TO postgres`, null],
     [
       'an opener with the rights of its caller',
       `ALTER FUNCTION ${TENANT_OPENER} SECURITY INVOKER`,
-      'set_config',
+      '"opener" failed: no transaction could be opened (SQLSTATE 42501)',
     ],
     ['an opener with another body', `${REPLACE} AS 'BEGIN END'`, '"opener"'],
     [

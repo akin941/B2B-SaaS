@@ -96,6 +96,7 @@ describe('start-up', () => {
       const { message } = await refused(configFor(old.name, { via: 'direct' }));
       expect(message).toContain(`missing-function [${TENANT_OPENER}]`);
       expect(message).toMatch(/initdb\/per-database\/database\.sql .* as a superuser/);
+      expect(message).toContain('psql --single-transaction --set ON_ERROR_STOP=1 --file');
       expect(message).toContain('`pnpm db:reset`');
 
       const file = 'infra/compose/initdb/per-database/database.sql';
@@ -112,6 +113,23 @@ describe('start-up', () => {
       configFor(scratch.name, { role: 'app_owner', via: 'direct' }),
     );
     expect(message).not.toContain('db:reset');
+  });
+
+  it('is refused with an error of its own when no transaction can be opened', async () => {
+    const drifted = await createSampleDatabase();
+    const admin = await drifted.connect('superuser');
+    try {
+      await admin.query(`ALTER FUNCTION ${TENANT_OPENER} SECURITY INVOKER`);
+      const error = await refused(configFor(drifted.name, { via: 'direct' }));
+      expect(error.check).toBe('opener');
+      expect(error.message).toBe(
+        'Database check "opener" failed: no transaction could be opened (SQLSTATE 42501)',
+      );
+      expect(error.cause).toBeUndefined();
+    } finally {
+      await admin.end();
+      await drifted.drop();
+    }
   });
 
   /** An opener that has the right name and rights, and does something else. */

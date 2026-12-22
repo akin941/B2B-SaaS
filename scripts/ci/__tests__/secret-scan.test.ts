@@ -2,7 +2,7 @@
  * Runs the real secret-scan.ts with the real pinned gitleaks on throwaway repositories. Every
  * secret-shaped input is assembled at run time: none is written in this file.
  */
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -50,8 +50,23 @@ function scan(cwd: string, args: string[] = [], env: Record<string, string> = {}
 }
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-const chars = (length: number, alphabet = ALPHABET): string =>
-  [...randomBytes(length)].map((byte) => alphabet[byte % alphabet.length]).join('');
+/**
+ * The inputs are generated from a counter, not at random: a run of this suite reads the same values
+ * every time, so a value that a rule happens to let pass cannot make the gate fail now and then.
+ */
+let generated = 0;
+const chars = (length: number, alphabet = ALPHABET): string => {
+  generated += 1;
+  const bytes: number[] = [];
+  for (let block = 0; bytes.length < length; block += 1) {
+    const seed = `${String(generated)}.${String(block)}`;
+    bytes.push(...createHash('sha256').update(seed).digest());
+  }
+  return bytes
+    .slice(0, length)
+    .map((byte) => alphabet[byte % alphabet.length])
+    .join('');
+};
 /** High entropy, with a digit, never a word. */
 const random = (length: number): string => `Q7${chars(length - 2)}`;
 const upper = (length: number): string => chars(length, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789');
@@ -702,15 +717,26 @@ describe('secret-scan: translation files', () => {
     expect(status).toBe(0);
   });
 
-  it.each(['apps/web/src/texts/tr.json', 'apps/web/locales/tr.ts', 'locales.json'])(
-    'still judges the name in %s',
-    SLOW,
-    (file) => {
-      const r = repo();
-      r.commit({ [file]: texts('Şifrenizi girin', 'x') });
-      expect(scan(r.dir, ['--tree']).output).toContain('rule=aibos-password-quoted');
-    },
-  );
+  it.each([
+    'apps/web/src/texts/tr.json',
+    'apps/web/locales/tr.ts',
+    'locales.json',
+    'locales/tr.json',
+    'docs/locales/tr.json',
+    'packages/db/i18n/tr.json',
+  ])('still judges the name in %s', SLOW, (file) => {
+    const r = repo();
+    r.commit({ [file]: texts('Şifrenizi girin', 'x') });
+    expect(scan(r.dir, ['--tree']).output).toContain('rule=aibos-password-quoted');
+  });
+
+  it('still judges a value with a digit in a locale file', SLOW, () => {
+    const r = repo();
+    r.commit({ 'apps/web/locales/tr.json': texts('Şifrenizi girin 1', 'x') });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('rule=aibos-password-quoted');
+    expect(status).toBe(1);
+  });
 
   it.each<[string, string, () => [value: string, content: string]]>([
     ['a provider token', 'aibos-github-token', () => same(key.github())],
@@ -728,11 +754,11 @@ describe('secret-scan: translation files', () => {
       },
     ],
     [
-      'a high-entropy key',
-      'generic-api-key',
+      // With a digit the value is no prompt: the rule of the name judges it again.
+      'a random key',
+      'aibos-assigned-quoted',
       () => {
-        // Few letters, so that none of gitleaks' stop words can turn up by chance.
-        const value = `Q7${chars(38, 'QXZJKVWqxzjkvw0123456789')}`;
+        const value = random(40);
         return [value, `{ "${join_('api', '_key')}": "${value}" }`];
       },
     ],

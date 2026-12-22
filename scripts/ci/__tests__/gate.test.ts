@@ -83,6 +83,18 @@ describe('gate.sh', () => {
     expect(gate('lint', ['lint', 'format']).status).toBe(1);
   });
 
+  it.each(['lint format', 'install typecheck lint format boundaries test', 'test ', ''])(
+    'refuses the single argument %j, which is not one step',
+    (argument) => {
+      const { status, stdout, calls } = gate('install typecheck lint format:check test', [
+        argument,
+      ]);
+      expect(status).toBe(2);
+      expect(stdout).not.toContain('gate: PASSED');
+      expect(calls).toEqual([]);
+    },
+  );
+
   it('refuses an unknown step without running anything', () => {
     const { status, calls } = gate('', ['lint', 'tset']);
     expect(status).toBe(2);

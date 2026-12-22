@@ -19,6 +19,8 @@ run_step() {
     format) pnpm run format:check ;;
     boundaries) pnpm run boundaries ;;
     test) pnpm run test ;;
+    # A name no branch handles must never count as a pass.
+    *) return 2 ;;
   esac
 }
 
@@ -29,13 +31,14 @@ fi
 
 # Reject a misspelled step before running anything: it must never count as a pass.
 for step in "${steps[@]}"; do
-  case " ${ALL_STEPS[*]} " in
-    *" $step "*) ;;
-    *)
-      echo "gate: unknown step '$step' (known: ${ALL_STEPS[*]})" >&2
-      exit 2
-      ;;
-  esac
+  known=false
+  for name in "${ALL_STEPS[@]}"; do
+    if [ "$step" = "$name" ]; then known=true; fi
+  done
+  if [ "$known" = false ]; then
+    echo "gate: unknown step '$step' (known: ${ALL_STEPS[*]})" >&2
+    exit 2
+  fi
 done
 
 results=()

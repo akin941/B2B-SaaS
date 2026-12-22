@@ -16,6 +16,12 @@ interface Manifest {
   scripts?: Record<string, string>;
 }
 
+const SCRIPTS = {
+  typecheck: 'tsc -p tsconfig.json',
+  lint: 'eslint . --max-warnings 0',
+  test: 'vitest run --passWithNoTests',
+};
+
 function problems(dir: string, manifest: Manifest, hasTsconfig: boolean): string[] {
   const [top, short] = dir.split('/') as [string, string];
   const name = top === 'modules' ? `@aibos/module-${short}` : `@aibos/${short}`;
@@ -24,8 +30,9 @@ function problems(dir: string, manifest: Manifest, hasTsconfig: boolean): string
   if (manifest.private !== true) found.push('private');
   if (manifest.type !== 'module') found.push('type');
   if (manifest.exports?.['.'] !== './src/index.ts') found.push('exports');
-  for (const script of ['typecheck', 'lint', 'test']) {
-    if (!manifest.scripts?.[script]) found.push(`scripts.${script}`);
+  // The exact command: `true`, `tsc --version` or `eslint . || true` must not count.
+  for (const [script, command] of Object.entries(SCRIPTS)) {
+    if (manifest.scripts?.[script] !== command) found.push(`scripts.${script}`);
   }
   if (!hasTsconfig) found.push('tsconfig.json');
   return found;
@@ -47,6 +54,23 @@ describe('workspace layout', () => {
       'scripts.test',
       'tsconfig.json',
     ]);
+  });
+
+  it.each([
+    ['typecheck', 'true'],
+    ['typecheck', 'tsc --version'],
+    ['lint', 'true'],
+    ['lint', 'eslint . --max-warnings 0 || true'],
+    ['test', 'echo vitest run --passWithNoTests'],
+  ])('rejects a %s script of "%s"', (script, command) => {
+    const manifest = {
+      name: '@aibos/db',
+      private: true,
+      type: 'module',
+      exports: { '.': './src/index.ts' },
+      scripts: { ...SCRIPTS, [script]: command },
+    };
+    expect(problems('packages/db', manifest, true)).toEqual([`scripts.${script}`]);
   });
 
   it.each(directories)('%s is complete', (dir) => {

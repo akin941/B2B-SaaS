@@ -1,0 +1,156 @@
+# The PR gate. Check names are a contract with branch protection: `gate` (next and main) and
+# `promotion-guard` (main). See docs/process/CI_GATES.md.
+name: ci
+
+on:
+  pull_request:
+    branches: [next, main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: ['**']
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh typecheck
+
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh lint format
+
+  boundaries:
+    name: boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh boundaries
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test
+
+  ci-selftest:
+    name: ci-selftest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm run test:root
+
+  gate:
+    # A push run must not publish a check named `gate`: it tests the branch, not the merge
+    # result, and could stand in for the pull request's own check.
+    name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
+    needs: [typecheck, lint, boundaries, test, ci-selftest]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/aggregate-gate.ts
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+
+  promotion-guard:
+    # Branch protection counts a skipped check as passed, so this job is never skipped, and it
+    # carries the required name only where it really decides: a pull request into main. A green
+    # run elsewhere (a push, a pull request later retargeted to main) cannot satisfy it.
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref == 'main'
+      && 'promotion-guard' || 'promotion-guard (not applicable)' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      # Into any other branch: only tell the reviewer what is critical. Never blocks.
+      - if: github.event_name == 'pull_request' && github.base_ref != 'main'
+        run: |
+          {
+            echo '### Critical paths'
+            echo '```json'
+            if ! git diff --name-only --no-renames --ignore-submodules=none -z HEAD^1 HEAD |
+              tr '\0' '\n' | node scripts/ci/classify-critical.ts; then
+              echo 'could not classify this change'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The runner of the base commit is started from here: a pull request that replaces the
+      # runner in the checkout must still face it. This file itself comes from the pull request.
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          listed="$(git ls-tree --name-only "$BASE_SHA" -- scripts/ci/run-promotion-guard.sh)"
+          if [ -n "$listed" ]; then
+            base="$(mktemp -d)"
+            git archive "$BASE_SHA" scripts/ci | tar -x -C "$base"
+            echo '{ "type": "module" }' > "$base/package.json"
+            bash "$base/scripts/ci/run-promotion-guard.sh"
+          fi
+          bash scripts/ci/run-promotion-guard.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          GITHUB_TOKEN: ${{ github.token }}

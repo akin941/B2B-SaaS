@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -17,6 +18,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
 const root = resolve(import.meta.dirname, '../..');
 const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
@@ -120,6 +122,7 @@ const violations: Violation[] = [
   ),
   ...direction('apps/web -> server package', 'web-allowed-deps', 'apps/web', 'packages/db'),
   ...direction('apps/web -> apps/server', 'web-allowed-deps', 'apps/web', 'apps/server'),
+  ...direction('apps/server -> apps/web', 'server-not-to-web', 'apps/server', 'apps/web'),
   ...direction('apps/web -> module', 'web-allowed-deps', 'apps/web', 'modules/crm'),
   ...direction(
     'platform package -> module',
@@ -350,10 +353,15 @@ describe('boundary check', () => {
     );
     const { modules } = JSON.parse(run.stdout) as { modules: { source: string }[] };
     const sources = new Set(modules.map((m) => m.source));
-    const entries = ['apps', 'packages', 'modules'].flatMap((top) =>
-      readdirSync(join(root, top)).map((name) => `${top}/${name}/src/index.ts`),
-    );
-    expect(entries).toHaveLength(20);
+    // Every directory the workspace globs name, so that a new package is covered by itself.
+    const { packages } = parse(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')) as {
+      packages: string[];
+    };
+    const entries = packages.flatMap((glob) => {
+      const found = globSync(glob, { cwd: root });
+      expect(found, glob).not.toEqual([]);
+      return found.map((dir) => `${dir}/src/index.ts`);
+    });
     expect(entries.filter((entry) => !sources.has(entry))).toEqual([]);
   });
 

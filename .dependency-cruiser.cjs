@@ -45,6 +45,12 @@ module.exports = {
     onlyMayUse('web-allowed-deps', 'apps/web may use contracts only.', '^(apps/web)/', [
       ...packages('contracts'),
     ]),
+    rule(
+      'server-not-to-web',
+      'The server never imports the web app.',
+      { path: '^apps/server/' },
+      { path: ['^apps/web/', '^@aibos/web($|/)'] },
+    ),
     onlyMayUse(
       'module-allowed-deps',
       'Modules may use contracts, registry, db, authz, events and audit.',

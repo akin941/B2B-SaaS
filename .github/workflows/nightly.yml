@@ -1,0 +1,113 @@
+# The slow tier, with no cache. It runs from the default branch only, opens nothing and changes
+# nothing: a failure is a red run with its job summaries. See docs/process/CI_GATES.md.
+name: nightly
+
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh typecheck lint format boundaries
+      - run: pnpm exec turbo run build --force
+
+  database:
+    name: database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      # The migration check builds from zero and from the previous commit.
+      DB_CHECK_BASE: HEAD~1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh
+
+  # Unit tests (the gate self-tests among them) and database tests, three times without a cache.
+  stability:
+    name: stability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh --no-gate test:unstable
+      - if: failure()
+        run: |
+          node scripts/ci/select-targets.ts --base HEAD~1 --head HEAD --out dist/selection.json
+          node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports
+
+  supply-chain:
+    name: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm run dependency-policy --audit
+
+  secret-history:
+    name: secret-history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm run gitleaks:install
+      - run: pnpm run secret-scan --tree --history
+
+  job-times:
+    name: job-times
+    needs: [static, database, stability, supply-chain, secret-history]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/job-times.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

@@ -37,7 +37,7 @@ const COMMANDS = [
   'run format:check',
   'run boundaries',
   'run boundaries:generated',
-  'run test',
+  'run test --continue=always --summarize',
   'run test-tamper',
   'run gitleaks:install',
   'run secret-scan',
@@ -45,7 +45,7 @@ const COMMANDS = [
   'run sbom:generate',
 ];
 
-function gate(fail = '', steps: string[] = [], gateDb = '') {
+function gate(fail = '', steps: string[] = [], gateDb = '', extra: Record<string, string> = {}) {
   writeFileSync(join(scratch, 'calls'), '');
   const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), ...steps], {
     env: {
@@ -54,7 +54,9 @@ function gate(fail = '', steps: string[] = [], gateDb = '') {
       // The suite itself may run under `GATE_DB=1 pnpm gate`.
       GATE_DB: gateDb,
       DB_CHECK_BASE: '',
+      GITHUB_OUTPUT: '',
       PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+      ...extra,
     },
   });
   const calls = readFileSync(join(scratch, 'calls'), 'utf8').split('\n').filter(Boolean);
@@ -213,5 +215,14 @@ describe('gate.sh', () => {
     const { status, calls } = gate('', ['lint', 'tset']);
     expect(status).toBe(2);
     expect(calls).toEqual([]);
+  });
+
+  it('keeps the tests red and green whatever naming the failed tasks does', () => {
+    // There is no failed-tasks.ts here, so naming them fails.
+    const env = { GITHUB_OUTPUT: join(scratch, 'output') };
+    const red = gate('test', ['test'], '', env);
+    expect(red.status).toBe(1);
+    expect(red.stderr).toContain('the failed tasks could not be named');
+    expect(gate('', ['test'], '', env).status).toBe(0);
   });
 });

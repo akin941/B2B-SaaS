@@ -87,6 +87,7 @@ describe('classify-critical', () => {
     ['scripts/ci/audit-exceptions.txt', 'scripts/ci/**'],
     ['.node-version', '.node-version'],
     ['modules/crm/turbo.json', '**/turbo.json'],
+    ['modules/crm/turbo.jsonc', '**/turbo.jsonc'],
     ['apps/web/package.json', '**/package.json'],
     ['.pnpmfile.cjs', '.pnpmfile.*'],
     ['patches/x.patch', 'patches/**'],

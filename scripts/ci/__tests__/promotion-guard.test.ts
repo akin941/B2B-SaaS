@@ -655,6 +655,27 @@ describe('the promotion guard steps of ci.yml', { timeout: 60_000 }, () => {
     expect(approved.status, approved.stderr).toBe(0);
   });
 
+  it('lists the critical paths and findings beside the missing base files', async () => {
+    // The first promotion: the base has no guard at all, so only the runner of the checkout runs.
+    const pr = change(
+      (repo) => {
+        repo.addScripts();
+        editAuthz(repo);
+        repo.write('modules/crm/a.test.ts', "it.skip('a', () => {});\n");
+      },
+      () => undefined,
+    );
+    const { status, stderr } = await pr.unlabelled();
+    expect(status).toBe(1);
+    expect(stderr).toContain('scripts/ci/test-tamper.ts (missing on the base commit)');
+    expect(stderr).toContain('packages/authz/a.ts (packages/authz/**)');
+    // Beyond the twenty listed paths the rest is counted, not dropped.
+    expect(stderr).toMatch(/and \d+ more/);
+    expect(stderr).toContain('hard test-switched-off "modules/crm/a.test.ts"');
+    const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
   it('fails on an empty change', async () => {
     expect((await change(() => undefined).unlabelled()).status).not.toBe(0);
   });

@@ -79,11 +79,21 @@ decide="$here/promotion-guard.ts"
 if [ ! -f "$decide" ]; then
   decide="$(git rev-parse --show-toplevel)/scripts/ci/promotion-guard.ts"
 fi
+classify() {
+  node "$here/classify-critical.ts" "$here/critical-paths.txt" < "$work/paths"
+}
 if [ "${#matches[@]}" -eq 0 ]; then
-  node "$here/classify-critical.ts" "$here/critical-paths.txt" < "$work/paths" > "$work/result.json"
+  classify > "$work/result.json"
 else
-  # Without all of the base's guard the change cannot vouch for itself: it needs the approval.
-  (IFS=,; printf '{"critical":true,"matches":[%s]}\n' "${matches[*]}") > "$work/result.json"
+  # Without all of the base's guard the change cannot vouch for itself: it needs the approval. The
+  # owner still sees what else is critical, as far as the files that are here can say it.
+  if ! classify > "$work/own.json"; then echo '{"matches":[]}' > "$work/own.json"; fi
+  node -e '
+    const [file, ...missing] = process.argv.slice(1);
+    const own = JSON.parse(require("node:fs").readFileSync(file, "utf8")).matches;
+    const matches = [...missing.map((text) => JSON.parse(text)), ...own];
+    console.log(JSON.stringify({ critical: true, matches }));
+  ' "$work/own.json" "${matches[@]}" > "$work/result.json"
 fi
 node "$decide" "$work/result.json" "${results[@]}" || status=$?
 exit "$status"

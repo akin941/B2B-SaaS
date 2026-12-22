@@ -28,15 +28,25 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 
 - **`withTenantTx`'i kim çağırır:** isteği veya işi karşılayan kod (route, komut hattı, worker), istek başına bir kez. `Db`'yi kendisi açmaz; composition root (`apps/server`) `createDb` ile açar ve parametre olarak verir.
 - Servis `tx`'i **parametre** olarak alır; kendisi `withTenantTx` açmaz. Açık bir çağrının içinde ikincisi `NestedTenantTxError` verir: aynı tenant için de, **başka bir `Db` ile de**.
-- **Her sorgu `await` edilir.** `fn` bittiğinde süren sorgu varsa işlem geri alınır ve `TenantTxClosedError` döner. Saklanan `tx` sonradan hiçbir şey çalıştırmaz. Beklenmeyen bir sorgu hata verirse süreç sonlanmaz: `UnawaitedQueryWarning` uyarısı yazılır ve `withTenantTx` `TenantTxAbortedError` ile reddeder. Bunun için `createDb` bir `unhandledRejection` dinleyicisi ekler; o yalnız bu sorguları üstlenir, diğer her yakalanmamış ret süreci eskisi gibi sonlandırır. Çağıranın `withTenantTx`'in kendisini beklemeyi unutması da buna dahildir.
+- **Her sorgu `await` edilir.** `fn` bittiğinde süren sorgu varsa işlem geri alınır ve `TenantTxClosedError` döner. Saklanan `tx` sonradan hiçbir şey çalıştırmaz. Beklenmeyen bir sorgu hata verirse süreç sonlanmaz ([Yakalanmamış retler](#yakalanmamış-retler)).
+- **Eşzamanlı sorgu veya servis çağrıları `Promise.all` ile çalıştırılır.** İkisini başlatıp sırayla `await` etmek yasaktır: birincisi hata verince ikincisini kimse dinlemez.
 - **Deyim hatası yutulmaz.** Başarısız olan herhangi bir deyimden sonra (sunucuya hiç gidemeyen, ör. serileştirilemeyen parametre dahil) `fn` başarıyla dönse de hiçbir şey commit edilmez: `TenantTxAbortedError` (`cause`: ilk hata). Çakışma beklenen eklemede `ON CONFLICT` kullanın.
 - **Değer her zaman parametredir:** ``sql`… ${value}` `` veya sorgu kurucusu. `sql.raw`, `sql.lit`, elle yazılmış sorgu nesnesi ve `executeQuery` lint'te; `sql.raw` ve elle yazılmış sorgu ayrıca çalışma anında reddedilir. Metne yazılan değeri başka tenant'ın oturumu `pg_stat_activity` içinde okuyabilir.
-- **Dinamik ad** (sütun, tablo) dışarıdan gelen metinden kurulmaz: büyük harfle adlandırılmış sabit bir eşlemeden okunur, ör. `sql.ref(COLUMNS[key])`. **Fonksiyon adı** da öyle: `fn('lower', …)` veya `fn(FUNCTIONS[key], …)`.
+- **Dinamik ad** (sütun, tablo) dışarıdan gelen metinden kurulmaz: büyük harfle adlandırılmış sabit bir eşlemeden okunur, ör. `sql.ref(COLUMNS[key])`. **Fonksiyon adı** da öyle: `eb.fn('lower', …)` veya `eb.fn(FUNCTIONS[key], …)`; `fn` başka ada verilmez. Lint bunu biçiminden tanır ve atlatılabilir; tenant'ı koruyan, veritabanındaki denetimdir ve bu kurala bağlı değildir.
 - **`MERGE … ON true` yazılmaz;** her zaman anahtar üzerinden birleştirilir. Koşulsuz `MERGE`, başka tenant'ın satırı olduğunu ele verir (`WHEN NOT MATCHED THEN INSERT` hatasız biçimde hiçbir şey eklemez). Bu paketin hiçbir yardımcısı `MERGE` üretmez.
 - Transaction yalnız `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `WITH`, `VALUES` çalıştırır; deyim yorumla başlayamaz, tek deyimdir; ayar değiştiren (`set_config`, `pg_settings`) ve metin olarak verilen sorguyu çalıştıran yerleşik fonksiyonları (`query_to_xml` ailesi, `ts_stat`, `ts_rewrite`) içeremez. `COPY`, `TRUNCATE`, `EXPLAIN`, `SET`, `COMMIT`, `DO`, `CALL`, akış (stream) ve abort sinyali reddedilir (`TenantTxRefusedError`). Yeniden deneme, salt okunur ve isolation seçeneği şimdilik yoktur.
 - Kullanıcıya veya modele keyfî SQL çalıştırtılmaz: istatistikler ve `EXPLAIN ANALYZE` bütün tenant'ların satır sayısını gösterir.
 
-- **Süre sınırı:** bir deyim en çok `statementTimeoutMs` (varsayılan 30 sn, en çok 5 dk), `fn` deyim çalıştırmadan en çok `idleInTransactionTimeoutMs` (varsayılan 5 sn, en çok 1 dk) sürebilir. İkisi de `TenantTxAbortedError` verir, hiçbir şey commit edilmez, bağlantı serbest kalır. Kapatılamazlar. Dış servis veya model çağrısı transaction içinde yapılmaz.
+- **Transaction içinde dış servis veya model çağrısı yapılmaz.** Önce veya sonra yapılır.
+- **Süre sınırları** (`DbConfig`; hiçbiri kapatılamaz). Aşılınca `TenantTxAbortedError` döner ve hiçbir şey commit edilmez:
+
+  | Ayar | Neyi sınırlar | Varsayılan | En çok |
+  |---|---|---|---|
+  | `statementTimeoutMs` | tek deyim | 30 sn | 5 dk |
+  | `idleInTransactionTimeoutMs` | `fn`'in deyim çalıştırmadığı süre | 5 sn | 1 dk |
+  | `transactionTimeoutMs` | transaction'ın tamamı | 1 dk | 10 dk |
+
+  İlkinde bağlantı kalır; öteki ikisinde sunucu bağlantıyı kapatır. İleti yalnız sunucunun söylediği nedeni yazar: yöneticinin iptal ettiği bir deyim için "süre aşıldı" denmez.
 - `db.close()` aynı `Db`'nin açık transaction'ı içinde çağrılamaz (`TenantTxRefusedError`); kendini beklerdi.
 
 ### `withTenantTx` hangi hatalarla reddeder
@@ -47,16 +57,30 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 | `TenantContextError` | bağlam bu `Db` için verilmemiş; bağlantı alınmaz |
 | `NestedTenantTxError` | bu akışta zaten açık bir transaction var |
 | `TenantTxClosedError` | `fn` bitince süren sorgu; ya da biten `tx`'in kullanılması |
-| `TenantTxAbortedError` | gizlenen deyim hatası, süre sınırı |
+| `TenantTxAbortedError` | gizlenen deyim hatası, iptal edilen deyim, süre sınırı, kapanan bağlantı |
 | `TenantTxRefusedError` | izin verilmeyen deyim veya kullanım |
 | `DbCheckError` | 10 sn içinde bağlantı yok, rol denetimi başarısız, `Db` kapalı |
 | sürücünün hatası (`code`: SQLSTATE) | sunucunun reddettiği deyim veya COMMIT |
 
 `DbCheckError` yalnız `@aibos/db/bootstrap`'tadır: modül onu yakalamaz, yukarı bırakır; yalnız composition root ele alır. Bağlantı COMMIT sırasında koparsa sonuç bilinmez.
 
+### Yakalanmamış retler
+
+`createDb` süreç genelinde bir `unhandledRejection` dinleyicisi ekler. Onsuz, dinleyeni kalmamış tek bir SQL hatası (ör. yinelenen anahtar) sunucuyu **bütün tenant'lar için** kapatırdı. Bir tenant transaction'ında başarısız olan işten gelen reddi, servis onu kendi hatasına çevirmiş olsa da, `UnawaitedQueryWarning` uyarısına dönüştürür; uyarı hatanın iletisini yazmaz. `withTenantTx` yine reddeder ve hiçbir şey commit edilmez. `withTenantTx`'in kendisini beklemeyi unutmak bunun dışındadır.
+
+| Durum | Kapının işinden gelen ret | İlgisiz ret |
+|---|---|---|
+| varsayılan, yalnız bizim dinleyicimiz | uyarı, süreç yaşar | süreç sonlanır |
+| başka bir dinleyici de var | uyarı; öteki de görür | kararı öteki verir (bizimki yokmuş gibi) |
+| `--unhandled-rejections=warn` veya `none` | uyarı, süreç yaşar | **süreç sonlanır**: dinleyicimiz Node'un bu seçimini geçersiz kılar |
+| `--unhandled-rejections=strict` | süreç sonlanır | süreç sonlanır |
+| worker thread | yalnız o thread için geçerli; uyarı | thread sonlanır, süreç yaşar |
+
+Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir davranış isteyen kendi dinleyicisini ekler. Paketin iki kopyası yüklense de tek dinleyici çalışır. Tablo `scripts/ci/__tests__/start-up.db.test.ts` ile sabittir.
+
 ## Tenant bağlamı
 
-`issueTenantContext(db, input)` girdiyi doğrular, dondurulmuş bir nesne döndürür ve onu **o `Db` için** kaydeder. `withTenantTx` yalnız bu nesnenin kendisini kabul eder; aynı alanları taşıyan düz nesne, kopya, proxy veya başka bir `Db` için verilmiş bağlam, bağlantı alınmadan `TenantContextError` ile reddedilir. Girdi yalnız veritabanında yeni doğrulanmış bir üyelikten ya da doğrulanmış bir iş zarfından gelir; istek gövdesinden, başlıktan veya araç argümanından asla.
+`issueTenantContext(db, input)` girdiyi doğrular, dondurulmuş bir nesne döndürür ve onu **o `Db` için** kaydeder. `withTenantTx` yalnız bu nesnenin kendisini kabul eder; aynı alanları taşıyan düz nesne, kopya, proxy veya başka bir `Db` için verilmiş bağlam, bağlantı alınmadan `TenantContextError` ile reddedilir. Girdi yalnız veritabanında yeni doğrulanmış bir üyelikten ya da doğrulanmış bir iş zarfından gelir; istek gövdesinden, başlıktan veya araç argümanından asla. **İnceleme konusu:** `issueTenantContext`'i çağıranı adına çağıran bir sarmalayıcı fonksiyonu hiçbir kapı yakalamaz. Bağlamı yalnız composition root ve üyelik denetimi verir.
 
 ### Bağlam veritabanında nasıl kurulur
 
@@ -74,7 +98,9 @@ Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir ut
 
 Rol denetimi her yeni bağlantıda ve bir bağlantının son denetiminden `recheckIntervalMs` (varsayılan 60 sn, en çok 5 dk) sonra, transaction açılmadan önce yinelenir. Bir bağlantıda başarısız olursa bütün bağlantılar yeniden denetlenir. **Kalan pencere:** çalışma rolüne açılıştan sonra verilen bir yetki (ör. `BYPASSRLS`) bir sonraki denetime kadar **etkilidir** ve süren transaction'lar kesilmez.
 
-Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı çalıştırabilmelidir. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `database.sql` içindeki `REVOKE` ve fonksiyon bir superuser ile uygulanır.
+Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı çalıştırabilmelidir. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile uygulanır (yeniden çalıştırılabilir); yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri ve bu çareyi yazar.
+
+**Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 
 Sürücünün ortam değişkenleri (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD`, `PGAPPNAME` …) etkisizdir; geçersiz kılınamayan `PGOPTIONS`, `PGREPLICATION` ve `PGBINARY` tanımlıysa `createDb` başlamaz. **TLS henüz yapılandırılmaz:** kararı ilk deployment görevi verir; o zamana kadar sürücü `PGSSLMODE` değişkenini izler.
 

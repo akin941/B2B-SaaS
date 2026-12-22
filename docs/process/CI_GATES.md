@@ -27,7 +27,9 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 **Extension:** şu an fonksiyonu olan hiçbir extension desteklenmiyor; izin listesine girdi yazmak yetmez. Extension migration'la değil cluster bootstrap'ı ile kurulur; ilk ihtiyaç duyan görev (`pg_trgm`, `citext`, `pgvector`) yolu tasarlamalı (`database.sql` içinde superuser olarak kurulum, `REVOKE EXECUTE … FROM PUBLIC`, fonksiyon başına açık `GRANT`, extension adını, sürümünü ve yetki verilen fonksiyonları yazan girdi) ve kapıyı yeşil durumuyla genişletmelidir.
 
-**Sınırlar:** girdi yazıldıktan sonra değişen fonksiyon gövdeleri (hash ile sabitlenenler hariç); global tablolardan tenant tablolarına zincirleme silme; kapı migration'lardan yeni kurulan veritabanını yargılar, çalışan ortamdaki elle değişiklik görülmez; `tenant_id` varsayılan değeri kabul edilir (`WITH CHECK` yine uygulanır).
+**Sınırlar:** girdi yazıldıktan sonra değişen fonksiyon gövdeleri (hash ile sabitlenenler hariç); global tablolardan tenant tablolarına zincirleme silme; kapı migration'lardan yeni kurulan veritabanını yargılar, çalışan ortamdaki elle değişiklik görülmez; `tenant_id` varsayılan değeri kabul edilir (`WITH CHECK` yine uygulanır); kütüphane şemasında `tenant_id` sütunu olmadan müşteri verisi tutan tablo otomatik tanınamaz (girdi eklenirken ve kütüphane yükseltilirken inceleme noktasıdır).
+
+**Yerelde:** `pnpm test:db` ile `pnpm test:leak` aynı yerel cluster'a karşı aynı anda koşturulmaz (rol durumları cluster genelindeki rolleri değiştirir; yalnız yalancı kırmızı verir, yalancı yeşil vermez). Her worktree kendi Compose projesini kullanır. Yarıda kesilen koşum geride rol bırakabilir; kapı `pnpm db:reset`'e kadar kırmızı kalır.
 
 ## `db:check` kuralları
 

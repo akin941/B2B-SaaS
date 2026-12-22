@@ -68,6 +68,7 @@ const DEFAULT_PRIVILEGES = [
 
 /** An entry exempting one of these says nothing about access unless it lists the privileges. */
 const NEEDS_PRIVILEGES = [
+  'definer-function',
   'tenant-column',
   'policy-exact',
   'rls-enabled',
@@ -363,7 +364,11 @@ function judgeLibrary(
     compare(found.key, role, used ? ['USAGE'] : []);
   }
   for (const relation of catalog.relations.filter((r) => r.schema === schema)) {
-    const { key, kind, partition } = relation;
+    const { key, kind, partition, tenantType } = relation;
+    // No tenant rule applies here, so no tenant data may be here. An index repeats its table's.
+    if (tenantType !== null && kind !== 'i' && kind !== 'I') {
+      add('library-schema', key, 'has a tenant_id column', true);
+    }
     if (!['r', 'p', 'v', 'm', 'f', 'S'].includes(kind)) continue;
     for (const role of APPLICATION_ROLES) {
       // Rows of a partition are reached through its parent, so it needs no grant of its own.
@@ -485,8 +490,11 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     }
   }
 
-  for (const { key } of catalog.inherited) {
-    add('unknown-relation', key, 'table inheritance is not understood', true);
+  for (const { key, acrossSchemas } of catalog.inherited) {
+    const detail = acrossSchemas
+      ? 'its parent is in another schema'
+      : 'table inheritance is not understood';
+    add('unknown-relation', key, detail, true);
   }
   const librarySchemaOf = new Map(catalog.relations.map((r) => [r.key, inLibrary(r.schema)]));
   for (const index of catalog.indexes) {
@@ -497,7 +505,13 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
 
   // A table is global only when an entry says so.
   for (const key of catalog.foreignKeys) {
-    if (key.schema === key.targetSchema && inLibrary(key.schema)) continue;
+    if (inLibrary(key.schema) || inLibrary(key.targetSchema)) {
+      // A library's schema and the rest of the database never reference each other.
+      if (key.schema !== key.targetSchema) {
+        add('library-schema', key.key, `foreign key to ${key.target}, in another schema`, true);
+      }
+      continue;
+    }
     if (exempt('tenant-column', key.target)) continue;
     if (!key.paired) {
       add('composite-fk', key.key, `does not pair tenant_id with tenant_id of ${key.target}`);

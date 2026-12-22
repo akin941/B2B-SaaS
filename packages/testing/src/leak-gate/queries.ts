@@ -374,12 +374,15 @@ const QUERIES = {
       AND has_function_privilege(r.oid, p.oid, 'EXECUTE')`,
   languages: `SELECT lanname::text AS name FROM pg_language`,
   // Partitions are judged like any table; the older inheritance also shows a child's rows through
-  // the parent, under the parent's policies only.
+  // the parent, under the parent's policies only. Either kind across schemas splits a table from
+  // the rules of its parent: a library's schema has other ones.
   inherited: `
-    SELECT ${RELATION} AS key FROM pg_inherits i
+    SELECT ${RELATION} AS key, parent.relnamespace <> c.relnamespace AS "acrossSchemas"
+    FROM pg_inherits i
     JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_class parent ON parent.oid = i.inhparent
-    WHERE ${USER_SCHEMA} AND c.relkind IN ('r', 'f') AND parent.relkind = 'r'`,
+    WHERE ${USER_SCHEMA} AND c.relkind IN ('r', 'p', 'f')
+      AND (parent.relkind = 'r' OR parent.relnamespace <> c.relnamespace)`,
   // Outside any schema: each runs code or moves rows where row-level security does not apply.
   eventTriggers: `SELECT evtname::text AS name FROM pg_event_trigger`,
   foreignDataWrappers: `SELECT fdwname::text AS name FROM pg_foreign_data_wrapper`,
@@ -442,7 +445,7 @@ async function readCatalog(client: CatalogClient) {
       applicationRoles,
     ),
     languages: await names(QUERIES.languages),
-    inherited: await read<{ key: string }>(QUERIES.inherited),
+    inherited: await read<{ key: string; acrossSchemas: boolean }>(QUERIES.inherited),
     eventTriggers: await names(QUERIES.eventTriggers),
     foreignDataWrappers: await names(QUERIES.foreignDataWrappers),
     foreignServers: await names(QUERIES.foreignServers),

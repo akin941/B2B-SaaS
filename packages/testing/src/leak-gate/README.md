@@ -48,9 +48,9 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `extension`, `extension-function` | izinsiz extension; uygulama rolünün çalıştırabildiği extension fonksiyonu |
 | `language` | `internal`, `c`, `sql`, `plpgsql` dışında dil |
 | `event-trigger`, `foreign-data-wrapper`, `foreign-server`, `publication`, `subscription` | izin listesinde gerekçesiyle yazmayan her biri |
-| `library-schema` | kütüphane şemasındaki bir view başka bir uygulama şemasını okuyor |
+| `library-schema` | kütüphane şemasında `tenant_id` sütunu; kütüphane şeması ile başka bir şema arasında (iki yönde) FK; kütüphane şemasındaki bir view'ın başka bir uygulama şemasını okuması |
 | `unknown-schema` | `app` ve allowlist dışında şema; `public` içinde herhangi bir nesne |
-| `unknown-relation` | tanınmayan relation türü; klasik tablo kalıtımı (`INHERITS`) |
+| `unknown-relation` | tanınmayan relation türü; klasik tablo kalıtımı (`INHERITS`); parent'ı başka şemada olan partition veya alt tablo |
 | `empty-catalog`, `min-tenant-tables` | `app` şeması yok; tenant tablosu sayısı `MIN_TENANT_TABLES`'ın altında |
 | `stale-allowlist` | hiçbir şeyi karşılamayan, gerekçesiz veya kural dışı girdi |
 
@@ -62,7 +62,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 
 `{ object, exempts, reason, replacement?, privileges? }`. **Tek bir nesneyi yalnız yazılan kurallardan** muaf tutar. `object` ihlalin yazdığı addır (`app.plan`, `app.plan.plan_pkey`, `app.f(uuid)`).
 
-- **`privileges`**: `{ app_runtime: [...], app_auth: [...] }`. `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker` veya `auth-grants` muafiyetinde zorunludur. İki rolün nesnedeki **fiili** yetkisinin tamamıdır: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, sütun yetkisi `SELECT(id,name)`, `USAGE`, `CREATE`, `EXECUTE`. Fazlası da eksiği de ihlaldir.
+- **`privileges`**: `{ app_runtime: [...], app_auth: [...] }`. `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`, `definer-function` veya `auth-grants` muafiyetinde zorunludur. İki rolün nesnedeki **fiili** yetkisinin tamamıdır: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, sütun yetkisi `SELECT(id,name)`, `USAGE`, `CREATE`, `EXECUTE`. Fazlası da eksiği de ihlaldir.
 - **Global tablo** (lookup tabloları, global kullanıcı tablosu): `tenant-column` muafiyeti olan tablodur ve yalnız tam yetki listesiyle kabul edilir. `app` şemasındaki varsayılan `INSERT, UPDATE, DELETE` her tenant'ın her satırı yazması demektir: migration bunları geri almalı, ya da girdi gerekçesiyle birlikte açıkça yazmalıdır. Her unique index'i ayrıca `tenant-unique` girdisiyle yazılır.
 - **`replacement`** (`policy-exact` ile): tablonun policy'leri **tam olarak** bu listedir: ad, roller, komut, permissive/restrictive, `USING` ve `WITH CHECK` (`search_path = pg_catalog, pg_temp` ile `pg_get_expr` metni). `replacement` olmadan `policy-exact` yalnız `rls-enabled` da muaf tutulan tabloda kabul edilir.
 - **`code`**: policy uygulama fonksiyonu çalıştırıyorsa, o fonksiyon ve çağırdıkları `{ object, sha256 }` ile sabitlenir (ihlal mesajı ikisini de yazar). Yalnız SQL-standart gövdeli (`RETURN` / `BEGIN ATOMIC`) fonksiyon sabitlenebilir: ancak onun çağırdıkları katalogda görünür. `plpgsql`, string gövde, operatör, tip, collation ve view bağımlılığı kabul edilmez.
@@ -75,9 +75,14 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 
 - `tables` şemadaki **her** tablo ve view'da, `sequences` her sequence'ta (yalnız `USAGE`) iki rolün tam yetkisidir; partition hiç yetki taşımayabilir (satırlara parent üzerinden erişilir). Şema `USAGE`'ı yalnız listede yetkisi olan rolde bulunur;
 - `PUBLIC`'e yetki yoktur, `SECURITY DEFINER` fonksiyon yoktur, her nesne `app_owner`'ındır, hiçbir view başka bir uygulama şemasını okumaz;
+- hiçbir tabloda `tenant_id` sütunu yoktur; şema sınırını geçen FK veya partition yoktur;
 - `app`, `public`, `migrations` ve sistem şemaları için yazılamaz; `app` kurallarının hiçbiri gevşemez.
 
 `MIN_TENANT_TABLES` yalnız büyür; tenant tablosu ekleyen görev artırır. Girdi eklemek, değeri düşürmek ve bu kapının dosyalarını (testleri dahil) değiştirmek `test-tamper`'da owner onayı ister.
+
+## Yerelde koşma
+
+`pnpm test:db` ile `pnpm test:leak` aynı yerel cluster'a karşı **aynı anda koşturulmaz**: rol durumları cluster genelindeki rolleri değiştirir (yalnız yalancı kırmızı verir, yalancı yeşil vermez). Her worktree kendi Compose projesini kullanır. Yarıda kesilen bir koşum geride bir rol bırakabilir; kapı `pnpm db:reset`'e kadar kırmızı kalır.
 
 ## Extension
 
@@ -96,4 +101,5 @@ Kapı bunları yargılamaz:
 - Global tablodan tenant tablosuna `ON DELETE CASCADE` (ve benzeri FK eylemleri): RLS'i atlar.
 - Çalışan bir ortamı: denetlenen veritabanı migration'lardan sıfırdan kurulandır; elle yapılan değişiklik görülmez.
 - `tenant_id` varsayılan değeri kabul edilir: `WITH CHECK` yine uygulanır.
+- Kütüphane şemasında `tenant_id` sütunu **olmadan** müşteri verisi tutan bir tablo otomatik tanınamaz: kütüphane şeması girdisi eklenirken ve kütüphane yükseltilirken bu inceleme noktasıdır.
 - Tip, large object ve veritabanı düzeyi `CONNECT` yetkileri.

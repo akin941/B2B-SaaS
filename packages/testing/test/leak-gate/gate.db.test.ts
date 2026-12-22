@@ -720,6 +720,9 @@ async function printed(name: string): Promise<string[]> {
   return rows.map((row) => row.using);
 }
 
+/** What a new function of app_owner gives the application roles: nothing. */
+const NOBODY = { app_runtime: [], app_auth: [] };
+
 /** What the default privileges give on a table of schema app. */
 const DML = { app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], app_auth: [] };
 
@@ -820,7 +823,9 @@ describe('the allowlist', () => {
     'accepts an allowlisted SECURITY DEFINER function with %s',
     async (options) => {
       await database.owner.query(definer('app.allowed', options));
-      expect(await audit(entry('app.allowed()', ['definer-function']))).toEqual([]);
+      expect(
+        await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+      ).toEqual([]);
     },
   );
 
@@ -832,9 +837,24 @@ describe('the allowlist', () => {
     'SET search_path = "$user", pg_temp',
   ])('rejects an allowlisted SECURITY DEFINER function with "%s"', async (options) => {
     await database.owner.query(definer('app.allowed', options));
+    expect(
+      await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+    ).toEqual(['definer-function app.allowed()']);
+  });
+
+  it('requires an allowlisted SECURITY DEFINER function to list who executes it', async () => {
+    await database.owner.query(
+      `${definer('app.allowed')}; GRANT EXECUTE ON FUNCTION app.allowed() TO app_runtime`,
+    );
+    const listed = (privileges: typeof DML) =>
+      entry('app.allowed()', ['definer-function'], { privileges });
+    // Not saying who may run it is not acceptable, whoever that is.
     expect(await audit(entry('app.allowed()', ['definer-function']))).toEqual([
       'definer-function app.allowed()',
+      'stale-allowlist app.allowed()',
     ]);
+    expect(await audit(listed(NOBODY))).toEqual(['exact-privileges app.allowed()']);
+    expect(await audit(listed({ app_runtime: ['EXECUTE'], app_auth: [] }))).toEqual([]);
   });
 
   const OWN_ROWS = `(id = (SELECT nullif(current_setting('app.tenant_id'::text, true), ''::text))::uuid)`;
@@ -1141,16 +1161,20 @@ describe('an allowlisted table', () => {
     expect(await found(entry)).toEqual([`exact-privileges ${SAMPLE}`]);
   });
 
-  it.each(['tenant-column', 'policy-exact', 'rls-enabled', 'view-invoker', 'auth-grants'] as const)(
-    'is rejected when it exempts %s without listing privileges',
-    async (rule) => {
-      const exempts: AllowlistEntry['exempts'] =
-        rule === 'policy-exact' ? ['policy-exact', 'rls-enabled'] : [rule];
-      expect(await found({ object: 'app.gone', exempts, reason: 'test' })).toEqual([
-        'stale-allowlist app.gone',
-      ]);
-    },
-  );
+  it.each([
+    'tenant-column',
+    'policy-exact',
+    'rls-enabled',
+    'view-invoker',
+    'auth-grants',
+    'definer-function',
+  ] as const)('is rejected when it exempts %s without listing privileges', async (rule) => {
+    const exempts: AllowlistEntry['exempts'] =
+      rule === 'policy-exact' ? ['policy-exact', 'rls-enabled'] : [rule];
+    expect(await found({ object: 'app.gone', exempts, reason: 'test' })).toEqual([
+      'stale-allowlist app.gone',
+    ]);
+  });
 
   it.each([
     ['a privilege of one role left out', { app_runtime: [] }],
@@ -1353,11 +1377,64 @@ describe('a library schema', () => {
       'a foreign key into a tenant table',
       `ALTER TABLE queue.version ADD COLUMN tenant uuid, ADD COLUMN sample uuid,
          ADD CONSTRAINT into_app FOREIGN KEY (tenant, sample) REFERENCES ${SAMPLE} (tenant_id, id)`,
-      ['composite-fk queue.version.into_app'],
+      ['library-schema queue.version.into_app'],
+    ],
+    [
+      'a foreign key from schema app into it',
+      `ALTER TABLE ${SAMPLE} ADD COLUMN job int,
+         ADD CONSTRAINT into_queue FOREIGN KEY (job) REFERENCES queue.version (number)`,
+      [`library-schema ${SAMPLE}.into_queue`],
+    ],
+    [
+      'a table with tenant_id',
+      `CREATE TABLE queue.customer (tenant_id uuid NOT NULL, id uuid NOT NULL);
+       GRANT SELECT, INSERT, UPDATE, DELETE ON queue.customer TO app_runtime`,
+      ['library-schema queue.customer'],
+    ],
+    [
+      'a composite type with tenant_id',
+      'CREATE TYPE queue.envelope AS (tenant_id uuid, body text)',
+      ['library-schema queue.envelope'],
     ],
   ])('rejects %s', async (_name, sql, expected) => {
     await database.owner.query(sql);
     expect(await found(library)).toEqual(expected);
+  });
+
+  const EVENTS = `
+    CREATE TABLE app.events (tenant_id uuid NOT NULL, id uuid NOT NULL,
+      PRIMARY KEY (tenant_id, id)) PARTITION BY HASH (tenant_id);
+    ALTER TABLE app.events ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE app.events FORCE ROW LEVEL SECURITY;
+    CREATE POLICY tenant_isolation ON app.events FOR ALL TO app_runtime
+      USING (${TENANT}) WITH CHECK (${TENANT});
+    CREATE TABLE queue.events_0 PARTITION OF app.events
+      FOR VALUES WITH (MODULUS 1, REMAINDER 0)`;
+
+  it('rejects a partition of a tenant table placed in it', async () => {
+    await database.owner.query(
+      `${EVENTS}; GRANT SELECT, INSERT, UPDATE, DELETE ON queue.events_0 TO app_runtime`,
+    );
+    // The violation is real: the parent hides the row without a tenant, the partition does not.
+    const runtime = database.roleClients.app_runtime;
+    await runtime.query(
+      `BEGIN;
+       SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-000000000001', true);
+       INSERT INTO app.events VALUES
+         ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
+       COMMIT`,
+    );
+    expect((await runtime.query('SELECT * FROM app.events')).rows).toHaveLength(0);
+    expect((await runtime.query('SELECT * FROM queue.events_0')).rows).toHaveLength(1);
+    expect(await found(library)).toEqual([
+      'library-schema queue.events_0',
+      'unknown-relation queue.events_0',
+    ]);
+  });
+
+  it('rejects a partitioned partition of a tenant table placed in it', async () => {
+    await database.owner.query(`${EVENTS} PARTITION BY HASH (id)`);
+    expect(await found(library)).toContain('unknown-relation queue.events_0');
   });
 
   it('rejects an object owned by another role', async () => {

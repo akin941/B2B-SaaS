@@ -90,14 +90,18 @@ export interface AllowlistEntry {
   reason: string;
   /** With `policy-exact` in `exempts`: the table holds exactly these policies. */
   replacement?: readonly ReplacementPolicy[];
-  /** Required with `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`, `auth-grants`. */
+  /**
+   * Required with `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`,
+   * `definer-function` and `auth-grants`.
+   */
   privileges?: RolePrivileges;
 }
 
 /**
  * A schema whose tables a library creates and names (partitions by date, for one). Its tables
  * carry no tenant rules; in exchange the privileges on all of them are exact, there is no
- * `SECURITY DEFINER` function, everything is `app_owner`'s and no view reads another schema.
+ * `SECURITY DEFINER` function, everything is `app_owner`'s, no view reads another schema, no
+ * table has a `tenant_id` column and no foreign key or partition crosses its boundary.
  * Nothing about schema `app` changes.
  */
 export interface LibrarySchemaEntry {

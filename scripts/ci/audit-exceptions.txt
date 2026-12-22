@@ -1,0 +1,2 @@
+# Accepted high or critical advisories. One per line: <GHSA id> <expires YYYY-MM-DD> <reason>
+# After the date the gate is red again.

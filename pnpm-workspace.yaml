@@ -15,3 +15,8 @@ minimumReleaseAgeStrict: true
 # Dependency build scripts are denied; add to allowBuilds only with a written reason.
 strictDepBuilds: true
 allowBuilds: {}
+
+# Only direct dependencies may come from git or a tarball URL (the dependency policy forbids those).
+blockExoticSubdeps: true
+# Refuses a version published with weaker evidence (provenance, trusted publisher) than an earlier one.
+trustPolicy: no-downgrade

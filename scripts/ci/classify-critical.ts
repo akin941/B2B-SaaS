@@ -7,7 +7,8 @@
  *
  * Pattern syntax, anchored at the repository root and matched ignoring case:
  * `*` and `?` stay within one segment, `**` + `/` is any number of directories (also none),
- * a trailing `/` + `**` is everything below a directory.
+ * a trailing `/` + `**` is the directory entry itself (also a symlink or submodule there) and
+ * everything below it.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ function toRegex(glob: string): RegExp {
       case '**/':
         return '(?:.*/)?';
       case '/**':
-        return '/.*';
+        return '(?:/.*)?';
       case '**':
         return '.*';
       case '*':

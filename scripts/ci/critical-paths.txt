@@ -5,8 +5,32 @@
 .github/**
 scripts/ci/**
 
+# Gate configuration: any of these can switch a check off
+**/vitest.config.*
+**/vitest.workspace.*
+**/vite.config.*
+eslint.config.*
+**/tsconfig*.json
+.prettierrc*
+.prettierignore
+.gitignore
+.node-version
+**/turbo.json
+**/package.json
+.dependency-cruiser.*
+
+# Dependencies and supply chain
+pnpm-lock.yaml
+pnpm-workspace.yaml
+.pnpmfile.*
+patches/**
+**/.npmrc
+.gitmodules
+.gitattributes
+
 # Database
 **/migrations/**
+**/*.sql
 packages/db/**
 
 # Authorization, identity, tenancy, audit and the shared core
@@ -21,19 +45,24 @@ packages/registry/**
 packages/testing/**
 apps/server/**
 
+# Product-sensitive: AI and the query path
+packages/ai-core/**
+packages/model-gateway/**
+packages/query/**
+
 # Deployment
 infra/**
 **/Dockerfile*
+**/*.Dockerfile
+**/Containerfile*
+**/.dockerignore
 **/compose*.y*ml
+**/docker-compose*.y*ml
 
-# Workspace, dependency and tool configuration
-pnpm-lock.yaml
-package.json              # the root manifest only
-pnpm-workspace.yaml
-.npmrc
-turbo.json
-.dependency-cruiser.*
-
-# Binding rules of the process
-CLAUDE.md
+# Binding rules of the process and of agents
+**/CLAUDE.md
+**/AGENTS.md
+.claude/**
 docs/process/DEVELOPMENT_WORKFLOW.md
+docs/process/CI_GATES.md
+docs/decisions/**

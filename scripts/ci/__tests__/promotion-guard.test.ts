@@ -1,5 +1,13 @@
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,6 +17,8 @@ import { parse } from 'yaml';
 import { ci, root, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'guard-'));
+// test-tamper loads TypeScript from the directory it runs in or above: the repositories are below.
+symlinkSync(join(root, 'node_modules'), join(scratch, 'node_modules'));
 
 /** What the GitHub API stub answers for the pull request. */
 interface Live {
@@ -78,6 +88,9 @@ function approval(overrides: Record<string, string> = {}): Record<string, string
     GITHUB_REPOSITORY: 'owner/repo',
     GITHUB_TOKEN: 'synthetic-token',
     GITHUB_API_URL: api,
+    // The scripts under test must not write into the summary of the run that tests them.
+    GITHUB_STEP_SUMMARY: '',
+    GITHUB_ACTIONS: '',
     ...overrides,
   };
 }
@@ -87,12 +100,27 @@ const critical = {
   matches: [{ path: 'infra/a', pattern: 'infra/**' }],
 };
 const harmless = { critical: false, matches: [] };
+const untouched = JSON.stringify({ hard: [], needsOwner: [] });
 
-function guard(classification: unknown, env: Record<string, string> = {}) {
+/** `tamper`: the content of each test-tamper result file; null names a file that is not there. */
+function guard(
+  classification: unknown,
+  env: Record<string, string> = {},
+  tamper: (string | null)[] = [untouched],
+) {
   const file = join(scratch, 'classification.json');
   writeFileSync(file, JSON.stringify(classification));
+  const results = tamper.map((content, i) => {
+    const result = join(scratch, `tamper-${String(i)}.json`);
+    if (content === null) rmSync(result, { force: true });
+    else writeFileSync(result, content);
+    return result;
+  });
   live.sha ??= SHA;
-  return spawned([process.execPath, join(ci, 'promotion-guard.ts'), file], approval(env));
+  return spawned(
+    [process.execPath, join(ci, 'promotion-guard.ts'), file, ...results],
+    approval(env),
+  );
 }
 
 const unapproved = { PR_LABELS: '[]', EVENT_ACTION: 'synchronize', EVENT_LABEL: '' };
@@ -191,6 +219,55 @@ describe('promotion-guard decision', () => {
 
   it('fails on a malformed classification', async () => {
     expect((await guard({})).status).not.toBe(0);
+  });
+});
+
+describe('promotion-guard with test-tamper findings', () => {
+  const finding = { rule: 'fewer-tests', path: 'a.test.ts', detail: '2 before, 1 now' };
+  const needsOwner = JSON.stringify({ hard: [], needsOwner: [finding] });
+  const hard = JSON.stringify({ hard: [finding], needsOwner: [] });
+
+  it.each([
+    ['needs-owner', needsOwner],
+    ['hard', hard],
+  ])('fails a %s finding without the label, and names it', async (_, result) => {
+    const { status, stderr } = await guard(harmless, unapproved, [untouched, result]);
+    expect(status).toBe(1);
+    expect(stderr).toContain('fewer-tests "a.test.ts"');
+    expect(stderr).not.toContain('touches critical paths');
+    expect(stderr).toContain('Only the repository owner may add the `owner-approved` label.');
+  });
+
+  it('passes it in the run of the approval, after checking the label live', async () => {
+    const { status, stderr } = await guard(harmless, {}, [needsOwner]);
+    expect(status, stderr).toBe(0);
+    expect(requests).toHaveLength(1);
+  });
+
+  it('refuses it when the label is gone by now', async () => {
+    live = { labels: [] };
+    expect((await guard(harmless, {}, [needsOwner])).status).toBe(1);
+  });
+
+  it('passes a change that is not critical and has no finding', async () => {
+    expect((await guard(harmless, unapproved, [untouched, untouched])).status).toBe(0);
+  });
+
+  it.each<[string, (string | null)[]]>([
+    ['no result at all', []],
+    ['a result file that is not there', [null]],
+    ['an empty file', ['']],
+    ['text that is not JSON', ['{']],
+    ['null', ['null']],
+    ['an empty object', ['{}']],
+    ['a list that is missing', ['{"hard":[]}']],
+    ['a list that is no list', ['{"hard":[],"needsOwner":0}']],
+    ['a finding of another shape', ['{"hard":[],"needsOwner":[{"rule":"x"}]}']],
+    ['one good and one bad result', [untouched, '{}']],
+  ])('fails on %s, label or not', async (_, results) => {
+    for (const env of [{}, unapproved]) {
+      expect((await guard(harmless, env, results)).status).toBe(2);
+    }
   });
 });
 
@@ -311,7 +388,8 @@ const editModule = (repo: Repository): void => {
   repo.write('modules/crm/b.ts', 'export const b = 2;\n');
 };
 
-describe('the promotion guard steps of ci.yml', () => {
+// Each run starts git and node many times, TypeScript included: slow next to the other suites.
+describe('the promotion guard steps of ci.yml', { timeout: 60_000 }, () => {
   it('passes an ordinary change', async () => {
     const result = await change(editModule).unlabelled();
     expect(result.status, result.stderr).toBe(0);
@@ -383,8 +461,52 @@ describe('the promotion guard steps of ci.yml', () => {
     expect(stderr).toContain('packages/authz/a.ts');
   });
 
+  /** A list that flags nothing, so that only the tamper findings can require the approval. */
+  const uncritical = (repo: Repository): void => {
+    repo.addScripts();
+    repo.write('scripts/ci/critical-paths.txt', 'nothing-here\n');
+    repo.write('modules/crm/a.test.ts', "it('a', () => {});\nit('b', () => {});\n");
+  };
+
+  it('requires the approval for a deleted test case in a change that is not critical', async () => {
+    const pr = change((repo) => {
+      repo.write('modules/crm/a.test.ts', "it('a', () => {});\n");
+    }, uncritical);
+    const { status, stderr } = await pr.unlabelled();
+    expect(status).toBe(1);
+    expect(stderr).toContain('fewer-tests');
+    const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  it('keeps the tamper check of the base for a change that blinds its own', async () => {
+    const { status, stderr } = await change((repo) => {
+      repo.write(
+        'scripts/ci/test-tamper.ts',
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "const at = process.argv.indexOf('--json');",
+          'writeFileSync(process.argv[at + 1] ?? \'\', \'{"hard":[],"needsOwner":[]}\');',
+          '',
+        ].join('\n'),
+      );
+      repo.write('modules/crm/a.test.ts', "it.skip('a', () => {});\nit('b', () => {});\n");
+    }, uncritical).unlabelled();
+    expect(status).toBe(1);
+    expect(stderr).toContain('test-switched-off');
+  });
+
+  it('fails, approved or not, when the tamper check cannot run', async () => {
+    const pr = change((repo) => {
+      repo.write('scripts/ci/test-tamper.ts', 'process.exitCode = 2;\n');
+    });
+    expect((await pr.unlabelled()).status).not.toBe(0);
+    expect((await pr.approved()).status).not.toBe(0);
+  });
+
   it.each([
     'scripts/ci/promotion-guard.ts',
+    'scripts/ci/test-tamper.ts',
     'scripts/ci/classify-critical.ts',
     'scripts/ci/run-promotion-guard.sh',
   ])('keeps applying the base guard to a change that replaces %s', async (file) => {
@@ -400,6 +522,7 @@ describe('the promotion guard steps of ci.yml', () => {
     'critical-paths.txt',
     'promotion-guard.ts',
     'run-promotion-guard.sh',
+    'test-tamper.ts',
   ])('requires the approval when the base has no %s', async (name) => {
     const pr = change(
       (repo) => {

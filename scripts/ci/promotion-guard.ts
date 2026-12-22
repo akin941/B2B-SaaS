@@ -1,9 +1,10 @@
 /**
  * Decides whether a change may be promoted to `main`.
  * argv[2]: file holding the JSON printed by classify-critical.
+ * argv[3..]: files holding the JSON written by test-tamper, at least one.
  *
- * A change that is not critical passes. A critical change passes only in the run that the
- * approval itself triggered (`labeled` with `owner-approved`), so that an approval never covers
+ * A change that is not critical and has no test-tamper finding passes. Any other change passes only
+ * in the run that the approval itself triggered (`labeled` with `owner-approved`), so that an approval never covers
  * a later commit, and only if the GitHub API confirms that the label is still on the pull request
  * and that its head is still the judged commit (a re-run replays an old event).
  *
@@ -19,6 +20,12 @@ const API_TIMEOUT_MS = 10_000;
 interface Classification {
   critical: boolean;
   matches: { path: string; pattern: string }[];
+}
+
+interface Finding {
+  rule: string;
+  path: string;
+  detail: string;
 }
 
 interface Event {
@@ -97,6 +104,28 @@ function readClassification(file: string): Classification {
   return value as Classification;
 }
 
+/** The findings of all files; a missing or malformed one is an error, never "no finding". */
+function readFindings(files: string[]): Finding[] {
+  if (files.length === 0) throw new Error('no test-tamper result was given');
+  const isFinding = (value: unknown): value is Finding => {
+    const finding = value as Partial<Finding> | null;
+    return [finding?.rule, finding?.path, finding?.detail].every(
+      (text) => typeof text === 'string',
+    );
+  };
+  const all = files.flatMap((file) => {
+    const value = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> | null;
+    return [value?.['hard'], value?.['needsOwner']].flatMap((list) => {
+      if (!Array.isArray(list) || !list.every(isFinding)) {
+        throw new Error('a test-tamper result is malformed');
+      }
+      return list;
+    });
+  });
+  // The pull request and the merge are compared separately: most findings come twice.
+  return [...new Map(all.map((f) => [JSON.stringify([f.rule, f.path, f.detail]), f])).values()];
+}
+
 function readEvent(): Event {
   const labels: unknown = JSON.parse(process.env['PR_LABELS'] ?? '');
   if (!Array.isArray(labels) || !labels.every((label) => typeof label === 'string')) {
@@ -112,27 +141,48 @@ function readEvent(): Event {
 
 try {
   const { critical, matches } = readClassification(process.argv[2] ?? '');
+  const findings = readFindings(process.argv.slice(3));
   const event = readEvent();
+  const needsApproval = critical || findings.length > 0;
   let refusal: string | undefined;
-  if (critical) {
+  if (needsApproval) {
     refusal = eventRefusal(event);
     if (refusal === undefined) {
       required('HEAD_SHA', /^[0-9a-f]{40}$/);
       refusal = liveRefusal(event, await fetchLive());
     }
   }
-  if (!critical) {
-    console.log('promotion-guard: PASSED, no critical path is touched');
+  const listed = <T>(items: T[], line: (item: T) => string): string[] => [
+    ...items.slice(0, LISTED).map(line),
+    ...(items.length > LISTED ? [`  ... and ${String(items.length - LISTED)} more`] : []),
+  ];
+  if (!needsApproval) {
+    console.log(
+      'promotion-guard: PASSED, no critical path is touched and there is no test-tamper finding',
+    );
   } else if (refusal === undefined) {
-    console.log(`promotion-guard: PASSED, critical change approved by ${APPROVAL_LABEL}`);
+    const what = critical ? 'critical change' : 'test-tamper findings';
+    console.log(`promotion-guard: PASSED, ${what} approved by ${APPROVAL_LABEL}`);
   } else {
-    const rest = matches.length - LISTED;
     console.error(
       [
         'promotion-guard: FAILED',
-        'This change touches critical paths, so it cannot be promoted to main yet.',
-        ...matches.slice(0, LISTED).map(({ path, pattern }) => `  - ${path} (${pattern})`),
-        ...(rest > 0 ? [`  ... and ${String(rest)} more`] : []),
+        ...(critical
+          ? [
+              'This change touches critical paths, so it cannot be promoted to main yet.',
+              ...listed(matches, ({ path, pattern }) => `  - ${path} (${pattern})`),
+            ]
+          : []),
+        ...(findings.length > 0
+          ? [
+              'This change has test-tamper findings that the owner has to accept:',
+              ...listed(
+                findings,
+                ({ rule, path, detail }) =>
+                  `  - ${rule} ${JSON.stringify(path)} ${JSON.stringify(detail)}`,
+              ),
+            ]
+          : []),
         `Not approved: ${refusal}.`,
         `Only the repository owner may add the \`${APPROVAL_LABEL}\` label.`,
         'Add it after the last commit; if it is already there, remove it and add it again.',

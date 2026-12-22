@@ -121,11 +121,27 @@ jobs:
           path: dist/sbom/ai-business-os.cdx.json
           if-no-files-found: error
 
+  test-tamper:
+    name: test-tamper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test-tamper
+
   gate:
     # A push run must not publish a check named `gate`: it tests the branch, not the merge
     # result, and could stand in for the pull request's own check.
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
-    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, test-tamper]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -176,6 +192,23 @@ jobs:
           bash "$script" >> "$GITHUB_STEP_SUMMARY"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # The test-tamper check reads sources with TypeScript. It comes from the version the base
+      # commit names, never from an install of the pull request, which would run its files before
+      # the base copy of the guard. Only a base without a package.json falls back to the checkout.
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        working-directory: ${{ runner.temp }}
+        run: |
+          ref="$BASE_SHA"
+          if [ -z "$(git -C "$GITHUB_WORKSPACE" ls-tree --name-only "$ref" -- package.json)" ]; then
+            ref=HEAD
+          fi
+          version="$(git -C "$GITHUB_WORKSPACE" show "$ref:package.json" |
+            node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).devDependencies.typescript')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          npm install --ignore-scripts --no-package-lock --prefix "$RUNNER_TEMP/tamper-tools" \
+            "typescript@$version"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
       # The runner of the base commit is started from here: a pull request that replaces the
       # runner in the checkout must still face it. This file itself comes from the pull request.
       - if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -196,3 +229,4 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_LABEL: ${{ github.event.label.name }}
           GITHUB_TOKEN: ${{ github.token }}
+          TAMPER_TYPESCRIPT_FROM: ${{ runner.temp }}/tamper-tools

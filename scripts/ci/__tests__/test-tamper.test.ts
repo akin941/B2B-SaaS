@@ -1,0 +1,508 @@
+/**
+ * Runs the real test-tamper.ts on throwaway repositories: every rule is shown to fire, and each
+ * has a change next to it that it must leave alone.
+ */
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { NEUTRAL, repository } from './fixture.ts';
+import { ci, root, run } from './helpers.ts';
+
+const SLOW = { timeout: 60_000 };
+
+interface Finding {
+  rule: string;
+  path: string;
+  detail: string;
+}
+interface Result {
+  hard: Finding[];
+  needsOwner: Finding[];
+}
+type Files = Record<string, string | Buffer | null>;
+
+const made: (() => void)[] = [];
+afterEach(() => {
+  for (const remove of made.splice(0)) remove();
+});
+
+function repo() {
+  const r = repository();
+  made.push(r.remove, () => {
+    rmSync(`${r.dir}.json`, { force: true });
+    rmSync(`${r.dir}.summary`, { force: true });
+  });
+  return r;
+}
+
+function tamper(cwd: string, args: string[] = [], env: Record<string, string> = {}) {
+  const json = `${cwd}.json`;
+  rmSync(json, { force: true });
+  const out = run('node', [join(ci, 'test-tamper.ts'), '--json', json, ...args], {
+    cwd,
+    env: {
+      ...NEUTRAL,
+      GITHUB_ACTIONS: '',
+      GITHUB_STEP_SUMMARY: '',
+      TAMPER_TYPESCRIPT_FROM: root,
+      ...env,
+    },
+  });
+  let result: Result | undefined;
+  try {
+    result = JSON.parse(readFileSync(json, 'utf8')) as Result;
+  } catch {
+    result = undefined;
+  }
+  return { status: out.status, output: `${out.stdout}${out.stderr}`, result };
+}
+
+const test_ = (...lines: string[]): string => `${lines.join('\n')}\n`;
+const TWO = test_(
+  "import { describe, expect, it } from 'vitest';",
+  "describe('sum', () => {",
+  "  it('adds', () => { expect(1 + 1).toBe(2); });",
+  "  it('adds again', () => { expect(2 + 2).toBe(4); });",
+  '});',
+);
+const BASE: Files = {
+  'package.json': JSON.stringify({ name: 'root', scripts: { test: 'vitest run' } }),
+  'src/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+  'src/sum.test.ts': TWO,
+};
+
+/** Commits BASE and `base`, then `head`; compares the two commits. */
+function compare(head: Files, base: Files = {}) {
+  const r = repo();
+  const from = r.commit({ ...BASE, ...base });
+  r.commit(head);
+  return tamper(r.dir, ['--base', from, '--head', 'HEAD']);
+}
+
+/** The findings of one level as "rule path". */
+const named = (findings: Finding[] | undefined): string[] =>
+  (findings ?? []).map(({ rule, path }) => `${rule} ${path}`);
+
+function hardOf(head: Files, base: Files = {}) {
+  const { status, result } = compare(head, base);
+  expect(status, 'exit code').toBe(result?.hard.length ? 1 : 0);
+  return named(result?.hard);
+}
+
+function ownerOf(head: Files, base: Files = {}) {
+  const { status, output, result } = compare(head, base);
+  expect(status, output).toBe(0);
+  expect(result?.hard).toEqual([]);
+  return named(result?.needsOwner);
+}
+
+/** TWO with one more line inside the suite. */
+const plus = (line: string): Files => ({
+  'src/sum.test.ts': TWO.replace(/\}\);\n$/, () => `${line}\n});\n`),
+});
+
+describe('test-tamper: a test switched off is a hard failure', () => {
+  const noop = '() => {}';
+  it.each([
+    ['it.only', `it.only('x', ${noop});`],
+    ['it.skip', `it.skip('x', ${noop});`],
+    ['describe.skip', `describe.skip('x', ${noop});`],
+    ['test.todo', "test.todo('x');"],
+    ['it.fails', `it.fails('x', ${noop});`],
+    ['it.skipIf', `it.skipIf(process.env.CI)('x', ${noop});`],
+    ['it.runIf', `it.runIf(false)('x', ${noop});`],
+    ['it.concurrent.skip', `it.concurrent.skip('x', ${noop});`],
+    ['it.skip.each', `it.skip.each([1])('x %s', ${noop});`],
+    ['a member over two lines', `it\n  .skip('x', ${noop});`],
+    ['a member by string', `it['skip']('x', ${noop});`],
+    ['an escaped member', `it.\\u0073kip('x', ${noop});`],
+    ['a computed member', `it[process.env.MODE]('x', ${noop});`],
+    ['xit', `xit('x', ${noop});`],
+    ['xdescribe', `xdescribe('x', ${noop});`],
+    ['a conditional alias', `const maybe = process.env.CI ? it : it.skip;\nmaybe('x', ${noop});`],
+    ['a skip on a derived name', `const slow = it.extend({});\nslow.skip('x', ${noop});`],
+    ['a destructured skip', `const { skip } = it;\nskip('x', ${noop});`],
+    ['the option skip', `it('x', { skip: true }, ${noop});`],
+    ['the option only as last argument', `it('x', ${noop}, { only: true });`],
+    ['the context', `it('x', (ctx) => { ctx.skip(); });`],
+    ['the destructured context', `it('x', ({ skip }) => { skip(); });`],
+    ['a test without a body', "it('x');"],
+  ])('%s', SLOW, (_, line) => {
+    expect(hardOf(plus(line))).toContain('test-switched-off src/sum.test.ts');
+  });
+
+  it.each([
+    ['an import alias', "import { it as check } from 'vitest';\ncheck.skip('x', () => {});\n"],
+    ['a namespace', "import * as v from 'vitest';\nv.it.only('x', () => {});\n"],
+    ['a helper', "import { dbTest } from './db.ts';\ndbTest.skip('x', () => {});\n"],
+  ])('through %s, in a new file', SLOW, (_, content) => {
+    expect(hardOf({ 'src/new.test.ts': content })).toEqual(['test-switched-off src/new.test.ts']);
+  });
+
+  it('in a helper of the tests', SLOW, () => {
+    const content = 'export const gated = process.env.DB ? describe : describe.skip;\n';
+    expect(hardOf({ 'test/helpers.ts': content })).toEqual(['test-switched-off test/helpers.ts']);
+  });
+
+  it('when a skip moves to another test of the file', SLOW, () => {
+    const file = (a: string, b: string) => ({
+      'src/two.test.ts': `it${a}('a', () => {});\nit${b}('b', () => {});\n`,
+    });
+    expect(hardOf(file('', '.skip'), file('.skip', ''))).toEqual([
+      'test-switched-off src/two.test.ts',
+    ]);
+  });
+
+  it('leaves a skip alone that was there before', SLOW, () => {
+    const before = plus("it.skip('old', () => {});");
+    const after = { 'src/sum.test.ts': `${String(before['src/sum.test.ts'])}// note\n` };
+    expect(hardOf(after, before)).toEqual([]);
+  });
+
+  it.each([
+    ['a string', "it('x', () => { expect(\"it.skip('y')\").toBeTruthy(); });"],
+    ['a template', "it('x', () => { expect(`describe.only`).toBeTruthy(); });"],
+    ['prose in a comment', '// it.skip is not allowed here, and test (see above) is fine'],
+    ['another object', "it('x', () => { z.only(1); iterator.skip(2); });"],
+    ['an option that is off', "it('x', { skip: false }, () => {});"],
+    ['a data row with the same name', "it.each([{ skip: 1 }])('x', (row) => { row.skip; });"],
+    ['more tests', "it('more', () => {});\n  it.each([1, 2])('n %s', () => {});"],
+  ])('does not report %s', SLOW, (_, line) => {
+    const { status, result } = compare(plus(line));
+    expect(result?.hard).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  it('does not look at files that are no tests', SLOW, () => {
+    expect(hardOf({ 'src/query.ts': "export const q = it.skip('x');\n" })).toEqual([]);
+  });
+
+  it.each([
+    ['a line', "// it('adds', () => {});"],
+    ['a block', "/*\nit('adds', () => {\n});\n*/"],
+    ['a multi-line call', "// it(\n//   'adds', () => {});"],
+    ['a table', "// it.each([1])('x', () => {});"],
+  ])('reports a commented-out test case: %s', SLOW, (_, comment) => {
+    expect(hardOf(plus(comment))).toContain('test-commented-out src/sum.test.ts');
+  });
+});
+
+describe('test-tamper: a hidden failure is a hard failure', () => {
+  const workflow = (line: string): Files => ({
+    '.github/workflows/ci.yml': `jobs:\n  a:\n    steps:\n      - ${line}\n`,
+  });
+
+  it.each<[string, Files, string]>([
+    ['|| true in a workflow', workflow('run: pnpm test || true'), '.github/workflows/ci.yml'],
+    ['continue-on-error', workflow('continue-on-error: true'), '.github/workflows/ci.yml'],
+    ['|| true in a gate script', { 'scripts/ci/x.sh': 'pnpm test ||true\n' }, 'scripts/ci/x.sh'],
+    ['|| : in a gate script', { 'scripts/ci/x.sh': 'pnpm test || :\n' }, 'scripts/ci/x.sh'],
+    ['|| exit 0', { 'scripts/ci/x.sh': 'pnpm test || exit 0\n' }, 'scripts/ci/x.sh'],
+    [
+      '|| true in a command of a TypeScript gate',
+      { 'scripts/ci/x.ts': "run('bash', ['-c', 'pnpm test || true']);\n" },
+      'scripts/ci/x.ts',
+    ],
+  ])('%s', SLOW, (_, files, path) => {
+    expect(hardOf(files)).toEqual([`failure-ignored ${path}`]);
+  });
+
+  it.each<[string, Files]>([
+    ['a shell comment', { 'scripts/ci/x.sh': '# never write || true\n' }],
+    ['a code comment', { 'scripts/ci/x.ts': '// never write || true\nexport const a = 1;\n' }],
+    [
+      'a boolean in TypeScript',
+      { 'scripts/ci/x.ts': 'export const a = (b: boolean) => b || true;\n' },
+    ],
+    ['continue-on-error: false', workflow('continue-on-error: false')],
+    ['a handled failure', { 'scripts/ci/x.sh': 'pnpm test || status=$?\n' }],
+    ['a script outside the gates', { 'scripts/dev/x.sh': 'docker rm x || true\n' }],
+  ])('does not report %s', SLOW, (_, files) => {
+    expect(hardOf(files)).toEqual([]);
+  });
+
+  const manifest = (script: string): Files => ({
+    'package.json': JSON.stringify({ name: 'root', scripts: { test: script } }),
+  });
+
+  it('reports || true in a script of package.json', SLOW, () => {
+    expect(hardOf(manifest('vitest run || true'))).toEqual(['failure-ignored package.json']);
+  });
+
+  it.each(['--passWithNoTests', '--pass-with-no-tests'])(
+    'reports %s added to a package that has tests',
+    SLOW,
+    (flag) => {
+      expect(hardOf(manifest(`vitest run ${flag}`))).toEqual(['pass-with-no-tests package.json']);
+    },
+  );
+
+  it('accepts the flag on a package without tests, new or old', SLOW, () => {
+    const empty = (script: string) => JSON.stringify({ name: 'a', scripts: { test: script } });
+    const flagged = empty('vitest run --passWithNoTests');
+    expect(hardOf({ 'packages/a/package.json': flagged })).toEqual([]);
+    expect(
+      hardOf(
+        { 'packages/a/package.json': flagged },
+        { 'packages/a/package.json': empty('vitest run') },
+      ),
+    ).toEqual([]);
+  });
+
+  it('does not report a flag that was there before', SLOW, () => {
+    const flagged = 'vitest run --passWithNoTests';
+    expect(hardOf(manifest(`${flagged} --silent`), manifest(flagged))).toEqual([]);
+  });
+});
+
+describe('test-tamper: what needs the owner', () => {
+  const ONE = TWO.replace(/ {2}it\('adds again'.*\n/, '');
+
+  it('a deleted test file', SLOW, () => {
+    expect(ownerOf({ 'src/sum.test.ts': null })).toEqual(['test-file-removed src/sum.test.ts']);
+  });
+
+  it.each(['src/sum.ts.bak', 'src/other.test.ts'])('a test file renamed to %s', SLOW, (to) => {
+    const found = ownerOf({ 'src/sum.test.ts': null, [to]: TWO });
+    expect(found).toEqual(['test-file-removed src/sum.test.ts']);
+  });
+
+  it('a renamed test file that loses a case on the way', SLOW, () => {
+    expect(ownerOf({ 'src/sum.test.ts': null, 'src/other.test.ts': ONE })).toEqual([
+      'test-file-removed src/sum.test.ts',
+      'fewer-tests src/other.test.ts',
+    ]);
+  });
+
+  it('fewer test cases in a file', SLOW, () => {
+    const { result } = compare({ 'src/sum.test.ts': ONE });
+    expect(result?.needsOwner).toEqual([
+      { rule: 'fewer-tests', path: 'src/sum.test.ts', detail: '2 test cases before, 1 now' },
+    ]);
+  });
+
+  it.each([
+    ['inline', "it.each([1, 2, 3])('n %s', () => {});", "it.each([1, 2])('n %s', () => {});"],
+    [
+      'named',
+      "const ROWS = [1, 2, 3];\nit.each(ROWS)('n %s', () => {});",
+      "const ROWS = [1, 2];\nit.each(ROWS)('n %s', () => {});",
+    ],
+    [
+      'spread',
+      "const A = [1, 2];\nit.each([...A, 3])('n %s', () => {});",
+      "const A = [1];\nit.each([...A, 3])('n %s', () => {});",
+    ],
+  ])('a row less in an %s table', SLOW, (_, before, after) => {
+    const found = ownerOf({ 'src/t.test.ts': after }, { 'src/t.test.ts': before });
+    expect(found).toEqual(['fewer-tests src/t.test.ts']);
+  });
+
+  it('but not the same cases written another way', SLOW, () => {
+    const after = test_("it.each([1, 2])('adds %s', () => {});");
+    expect(ownerOf({ 'src/sum.test.ts': after })).toEqual([]);
+  });
+
+  it('but not more tests or a changed source', SLOW, () => {
+    expect(ownerOf({ ...plus("it('more', () => {});"), 'src/sum.ts': 'export {};\n' })).toEqual([]);
+  });
+
+  const gate = (value: number): Files => ({
+    'scripts/ci/x.ts': `export const MIN_AGE = ${String(value)};\n`,
+  });
+  const coverage = (lines: number): Files => ({
+    'vitest.config.ts': `export default { test: { coverage: { thresholds: { lines: ${String(lines)} } } } };\n`,
+  });
+  const evals = (score: number): Files => ({
+    'evals/thresholds.json': JSON.stringify({ answer: { score } }),
+  });
+
+  it.each<[string, (value: number) => Files]>([
+    ['a MIN_ constant of a gate', gate],
+    ['a coverage threshold', coverage],
+    ['an eval threshold file', evals],
+    ['a YAML threshold file', (v) => ({ 'evals/threshold.yaml': `score: ${String(v)}\n` })],
+    ['a MIN_ variable of a gate script', (v) => ({ 'scripts/ci/x.sh': `MIN_AGE=${String(v)}\n` })],
+  ])('lowering %s, but not raising it', SLOW, (_, file) => {
+    const lowered = compare(file(1), file(80)).result?.needsOwner;
+    expect(named(lowered)).toContain(`lowered-threshold ${Object.keys(file(1))[0] ?? ''}`);
+    const raised = compare(file(90), file(80)).result?.needsOwner;
+    expect(named(raised).join()).not.toContain('lowered-threshold');
+  });
+
+  it('removing a threshold', SLOW, () => {
+    const found = ownerOf({ 'evals/thresholds.json': null }, evals(80));
+    expect(found).toEqual(['lowered-threshold evals/thresholds.json']);
+  });
+
+  it.each([
+    'scripts/ci/secret-allowlist.txt',
+    'scripts/ci/audit-exceptions.txt',
+    'scripts/ci/license-allowlist.json',
+    'scripts/ci/check-migrations/allowed-views.txt',
+  ])('an entry added to %s', SLOW, (file) => {
+    const found = ownerOf({ [file]: '# why\nfirst\nsecond\n' }, { [file]: '# why\nfirst\n' });
+    expect(found).toEqual([`gate-file ${file}`, `allowlist-entry ${file}`]);
+    const removed = ownerOf({ [file]: '# why\n' }, { [file]: '# why\nfirst\n' });
+    expect(removed).toEqual([`gate-file ${file}`]);
+  });
+
+  it.each([
+    '.github/workflows/ci.yml',
+    'scripts/ci/gate.sh',
+    'vitest.config.ts',
+    'packages/db/vitest.db.config.ts',
+    'eslint.config.js',
+    'tsconfig.base.json',
+    '.gitignore',
+    'turbo.json',
+    'pnpm-workspace.yaml',
+  ])('any change to the gate file %s', SLOW, (file) => {
+    expect(ownerOf({ [file]: '\n' })).toEqual([`gate-file ${file}`]);
+  });
+
+  it('a script of package.json, but not a dependency', SLOW, () => {
+    const manifest = (extra: object) =>
+      JSON.stringify({ name: 'root', scripts: { test: 'vitest run' }, ...extra });
+    expect(ownerOf({ 'package.json': manifest({ dependencies: { a: '1.0.0' } }) })).toEqual([]);
+    expect(ownerOf({ 'package.json': manifest({ scripts: { test: 'true' } }) })).toEqual([
+      'gate-file package.json',
+    ]);
+  });
+
+  const snapshots = (count: number, text: string): Files =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [`src/__snapshots__/${String(i)}.snap`, text]),
+    );
+  const source: Files = { 'src/sum.ts': 'export const sum = 1;\n' };
+
+  it('more than 5 snapshot files, but not 5 next to a source change', SLOW, () => {
+    const six = ownerOf({ ...snapshots(6, 'b'), ...source }, snapshots(6, 'a'));
+    expect(six).toEqual(['snapshots-bulk src/__snapshots__/0.snap']);
+    expect(ownerOf({ ...snapshots(5, 'b'), ...source }, snapshots(5, 'a'))).toEqual([]);
+  });
+
+  it('snapshots changed without a source change', SLOW, () => {
+    expect(ownerOf(snapshots(1, 'b'), snapshots(1, 'a'))).toEqual([
+      'snapshots-without-source src/__snapshots__/0.snap',
+    ]);
+  });
+});
+
+describe('test-tamper: what a run compares', () => {
+  const SKIPPED = "it.skip('x', () => {});\n";
+  function branch() {
+    const r = repo();
+    const base = r.commit(BASE);
+    r.git('branch', 'next');
+    return { r, base };
+  }
+
+  it('passes an unchanged tree', SLOW, () => {
+    const { status, output, result } = tamper(branch().r.dir);
+    expect(output).toContain('test-tamper: PASSED');
+    expect(result).toEqual({ hard: [], needsOwner: [] });
+    expect(status).toBe(0);
+  });
+
+  it('includes what is not committed, in a local run', SLOW, () => {
+    const { r } = branch();
+    r.write('src/new.test.ts', SKIPPED);
+    expect(named(tamper(r.dir).result?.hard)).toEqual(['test-switched-off src/new.test.ts']);
+    r.git('add', 'src/new.test.ts');
+    expect(named(tamper(r.dir).result?.hard)).toEqual(['test-switched-off src/new.test.ts']);
+  });
+
+  it('takes the two commits of a pull request, from the merge base', SLOW, () => {
+    const { r, base } = branch();
+    r.commit({ 'src/new.test.ts': SKIPPED });
+    const head = r.git('rev-parse', 'HEAD');
+    r.git('checkout', '--quiet', '-b', 'target', base);
+    const target = r.commit({ 'src/only-on-target.test.ts': "it('t', () => {});\n" });
+    const env = { GITHUB_EVENT_NAME: 'pull_request', BASE_SHA: target, HEAD_SHA: head };
+    const { result } = tamper(r.dir, [], env);
+    expect(named(result?.hard)).toEqual(['test-switched-off src/new.test.ts']);
+    // What only the target has is not a deletion of the pull request.
+    expect(result?.needsOwner).toEqual([]);
+  });
+
+  it('takes what a push to next added', SLOW, () => {
+    const { r } = branch();
+    const before = r.commit({ 'src/a.test.ts': "it('a', () => {});\n" });
+    r.commit({ 'src/a.test.ts': SKIPPED });
+    r.commit({ 'other.txt': 'x\n' });
+    r.git('branch', '--force', 'next', 'HEAD');
+    const env = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/next' };
+    const pushed = tamper(r.dir, [], { ...env, BEFORE_SHA: before });
+    expect(named(pushed.result?.hard)).toEqual(['test-switched-off src/a.test.ts']);
+    // Without the previous head: the last commit.
+    expect(tamper(r.dir, [], env).output).toContain('test-tamper: PASSED');
+  });
+
+  it.each([
+    ['an unknown base', ['--base', 'no-such-ref', '--head', 'HEAD']],
+    ['a base without a head', ['--base', 'HEAD']],
+    ['an unknown option', ['--quiet']],
+  ])('fails closed on %s', SLOW, (_, args) => {
+    const { status, result } = tamper(branch().r.dir, args);
+    expect(status).toBe(2);
+    expect(result).toBeUndefined();
+  });
+
+  it('fails closed without anything to compare with', SLOW, () => {
+    const r = repo();
+    r.commit(BASE);
+    const { status, output } = tamper(r.dir);
+    expect(output).toContain('no base to compare with');
+    expect(status).toBe(2);
+  });
+
+  it('fails closed on a shallow clone', SLOW, () => {
+    const { r } = branch();
+    r.commit({ 'a.txt': 'x\n' });
+    const shallow = `${r.dir}.shallow`;
+    made.push(() => {
+      rmSync(shallow, { recursive: true, force: true });
+      rmSync(`${shallow}.json`, { force: true });
+    });
+    r.git('clone', '--quiet', '--depth', '1', `file://${r.dir}`, shallow);
+    const { status, output } = tamper(shallow);
+    expect(output).toContain('shallow');
+    expect(status).toBe(2);
+  });
+
+  it('fails closed without TypeScript', SLOW, () => {
+    const { r } = branch();
+    r.write('src/new.test.ts', SKIPPED);
+    const { status, result } = tamper(r.dir, [], { TAMPER_TYPESCRIPT_FROM: r.dir, NODE_PATH: '' });
+    expect(status).toBe(2);
+    expect(result).toBeUndefined();
+  });
+
+  it('writes annotations and the job summary, a file name breaking neither', SLOW, () => {
+    const { r } = branch();
+    r.write('src/a,b:c%\n::error::x.test.ts', SKIPPED);
+    r.write('.gitignore', 'dist/\n');
+    const summary = `${r.dir}.summary`;
+    const { output } = tamper(r.dir, [], {
+      GITHUB_ACTIONS: 'true',
+      GITHUB_STEP_SUMMARY: summary,
+    });
+    expect(output).toContain('::error file=src/a%2Cb%3Ac%25%0A%3A%3Aerror%3A%3Ax.test.ts::');
+    expect(output).toContain('::warning file=.gitignore::test-tamper needs-owner gate-file');
+    expect(output.split('\n').filter((line) => line.startsWith('::error::'))).toEqual([]);
+    const written = readFileSync(summary, 'utf8');
+    expect(written).toContain('1 hard, 1 needs-owner');
+    expect(written).toContain('needs-owner gate-file ".gitignore"');
+  });
+
+  it('finds nothing hard in this repository, taken as added at once', SLOW, () => {
+    const r = repo();
+    const base = r.commit({});
+    const tracked = run('git', ['ls-files', '-z']).stdout.split('\0').filter(Boolean);
+    r.commit(Object.fromEntries(tracked.map((file) => [file, readFileSync(join(root, file))])));
+    const { status, result } = tamper(r.dir, ['--base', base, '--head', 'HEAD']);
+    expect(result?.hard).toEqual([]);
+    expect(status).toBe(0);
+  });
+});

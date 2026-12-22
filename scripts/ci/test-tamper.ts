@@ -40,13 +40,17 @@ const TEST_SUPPORT = /(^|\/)(__tests__|tests?)\/|(^|\/)vitest\.setup\./;
 const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 const GATE_CODE = /^scripts\/ci\//;
 const WORKFLOW = /^\.github\/.*\.ya?ml$/;
-const ALLOWLIST = /^scripts\/ci\/.*(allowlist|allowed|exception)[^/]*$/i;
+/** The catalog leak gate lives with the test code; its allowlist and minimum count like a gate's. */
+const LEAK_GATE = /^packages\/testing\/(src|test)\/leak-gate\//;
+const ALLOWLIST =
+  /^(scripts\/ci|packages\/testing\/src\/leak-gate)\/.*(allowlist|allowed|exception)[^/]*$/i;
 const THRESHOLD_FILE = /threshold[^/]*\.(json|ya?ml)$/i;
 const TEST_CONFIG = /(^|\/)(vitest|vite)(\.[\w-]+)*\.config\.[cm]?[jt]s$/;
 /** A change to one of these can switch a check off. */
 const GATE_FILES = [
   /^\.github\//,
   GATE_CODE,
+  LEAK_GATE,
   TEST_CONFIG,
   /(^|\/)vitest\.(workspace|setup)\./,
   /(^|\/)eslint\.config\./,
@@ -871,7 +875,8 @@ function thresholds(path: string, text: string): Map<string, number> {
     return found;
   }
   const config = TEST_CONFIG.test(path);
-  if (!SOURCE.test(path) || TEST_FILE.test(path) || !(config || GATE_CODE.test(path))) return found;
+  const gate = GATE_CODE.test(path) || LEAK_GATE.test(path);
+  if (!SOURCE.test(path) || TEST_FILE.test(path) || !(config || gate)) return found;
   const ts = compiler();
   const number = (node: TS.Expression): number | undefined => {
     const value = Number(node.getText().replaceAll('_', ''));

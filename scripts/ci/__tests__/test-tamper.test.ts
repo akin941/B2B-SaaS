@@ -2,7 +2,7 @@
  * Runs the real test-tamper.ts on throwaway repositories: every rule is shown to fire, and each
  * has a change next to it that it must leave alone.
  */
-import { readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { NEUTRAL, repository } from './fixture.ts';
@@ -127,6 +127,15 @@ describe('test-tamper: a test switched off is a hard failure', () => {
     ['the context', `it('x', (ctx) => { ctx.skip(); });`],
     ['the destructured context', `it('x', ({ skip }) => { skip(); });`],
     ['a test without a body', "it('x');"],
+    ['test.fixme', `test.fixme('x', ${noop});`],
+    ['xtest', `xtest('x', ${noop});`],
+    ['fit', `fit('x', ${noop});`],
+    ['fdescribe', `fdescribe('x', ${noop});`],
+    ['the context of a hook', 'beforeEach((c) => {});\n  afterEach((ctx) => { ctx.skip(); });'],
+    ['context.skip', `it('x', (t) => { context.skip(); });`],
+    ['a declared option', `const o = { skip: true };\n  it('x', o, ${noop});`],
+    ['a spread option', `const o = { only: true };\n  it('x', { ...o }, ${noop});`],
+    ['an option declared below', `it('x', later, ${noop});\n  var later = { todo: true };`],
   ])('%s', SLOW, (_, line) => {
     expect(hardOf(plus(line))).toContain('test-switched-off src/sum.test.ts');
   });
@@ -153,6 +162,30 @@ describe('test-tamper: a test switched off is a hard failure', () => {
     ]);
   });
 
+  it('in a setup file of the runner', SLOW, () => {
+    const content = 'beforeEach((ctx) => { ctx.skip(); });\n';
+    expect(hardOf({ 'vitest.setup.ts': content })).toEqual(['test-switched-off vitest.setup.ts']);
+  });
+
+  const skipped = (title: string, body = '() => { expect(1).toBe(1); }'): Files => ({
+    'src/one.test.ts': `it.skip('${title}', ${body});\n`,
+  });
+
+  it('accepts a new title for a test that was skipped already', SLOW, () => {
+    expect(hardOf(skipped('new name'), skipped('old name'))).toEqual([]);
+  });
+
+  it('but not a new title on another test', SLOW, () => {
+    expect(hardOf(skipped('new name', '() => {}'), skipped('old name'))).toEqual([
+      'test-switched-off src/one.test.ts',
+    ]);
+  });
+
+  it('nor a second skip beside the renamed one', SLOW, () => {
+    const two = { 'src/one.test.ts': "it.skip('b', () => {});\nit.skip('c', () => {});\n" };
+    expect(hardOf(two, skipped('a', '() => {}'))).toEqual(['test-switched-off src/one.test.ts']);
+  });
+
   it('leaves a skip alone that was there before', SLOW, () => {
     const before = plus("it.skip('old', () => {});");
     const after = { 'src/sum.test.ts': `${String(before['src/sum.test.ts'])}// note\n` };
@@ -165,6 +198,14 @@ describe('test-tamper: a test switched off is a hard failure', () => {
     ['prose in a comment', '// it.skip is not allowed here, and test (see above) is fine'],
     ['another object', "it('x', () => { z.only(1); iterator.skip(2); });"],
     ['an option that is off', "it('x', { skip: false }, () => {});"],
+    [
+      'fit and the like as members',
+      "it('x', () => { model.fit(); a.fdescribe(); b.xtest(); c.fixme(); });",
+    ],
+    [
+      'a declared option that is off',
+      "const o = { skip: false, timeout: 1 };\n  it('x', o, () => {});",
+    ],
     ['a data row with the same name', "it.each([{ skip: 1 }])('x', (row) => { row.skip; });"],
     ['more tests', "it('more', () => {});\n  it.each([1, 2])('n %s', () => {});"],
   ])('does not report %s', SLOW, (_, line) => {
@@ -184,6 +225,139 @@ describe('test-tamper: a test switched off is a hard failure', () => {
     ['a table', "// it.each([1])('x', () => {});"],
   ])('reports a commented-out test case: %s', SLOW, (_, comment) => {
     expect(hardOf(plus(comment))).toContain('test-commented-out src/sum.test.ts');
+  });
+});
+
+describe('test-tamper: which names are tests', () => {
+  const file = (...body: string[]) => ({
+    'src/p.test.ts': test_(
+      "import * as fs from 'node:fs';",
+      "import * as path from 'node:path';",
+      "import { it } from 'vitest';",
+      ...body,
+    ),
+  });
+  const ONE_PATH = "it('a', () => { path.join('a', 'b'); });";
+
+  it('does not count a call on another namespace', SLOW, () => {
+    const after = file("it('a', () => { 'a/b'; });");
+    expect(ownerOf(after, file(ONE_PATH))).toEqual([]);
+  });
+
+  it('does not let such a call stand in for a deleted test', SLOW, () => {
+    const before = file(ONE_PATH, "it('b', () => {});");
+    const after = file("it('a', () => { path.join('a', 'b'); path.join('c', 'd'); });");
+    expect(ownerOf(after, before)).toEqual(['fewer-tests src/p.test.ts']);
+  });
+
+  it('does not take an option of another namespace for a switch', SLOW, () => {
+    expect(hardOf(file("it('a', () => { fs.cpSync('a', 'b', { only: true }); });"))).toEqual([]);
+  });
+
+  it.each([
+    ['a framework', "import * as v from 'vitest';", 'v'],
+    ['a helper by its path', "import * as h from './test-helpers.ts';", 'h'],
+    ['a helper by its package', "import * as h from '@aibos/testing';", 'h'],
+    ['a helper by its name', "import * as testKit from '@aibos/kit';", 'testKit'],
+  ])('reads the test functions of a namespace of %s', SLOW, (_, line, name) => {
+    const made = { 'src/n.test.ts': test_(line, `${name}.it.skip('x', () => {});`) };
+    expect(hardOf(made)).toEqual(['test-switched-off src/n.test.ts']);
+    const before = { 'src/n.test.ts': test_(line, `${name}.it('x', () => {});`) };
+    const after = { 'src/n.test.ts': test_(line, `${name}.seed('x', () => {});`) };
+    expect(ownerOf(after, before)).toEqual(['fewer-tests src/n.test.ts']);
+  });
+
+  const HELPER = "import { dbTest, testTenant } from '@aibos/testing';";
+
+  it('reports a skip on a helper imported from a package', SLOW, () => {
+    const made = { 'src/d.test.ts': test_(HELPER, "dbTest.skip('x', () => {});") };
+    expect(hardOf(made)).toEqual(['test-switched-off src/d.test.ts']);
+  });
+
+  it('reports a deleted case of such a helper', SLOW, () => {
+    const before = test_(HELPER, "dbTest('x', () => {});", "dbTest('y', () => {});");
+    const after = test_(HELPER, "dbTest('x', () => {});");
+    expect(ownerOf({ 'src/d.test.ts': after }, { 'src/d.test.ts': before })).toEqual([
+      'fewer-tests src/d.test.ts',
+    ]);
+  });
+
+  it('does not take a fixture of one argument for a test', SLOW, () => {
+    const made = { 'src/d.test.ts': test_(HELPER, "const t = testTenant('acme');") };
+    expect(hardOf(made)).toEqual([]);
+  });
+});
+
+describe('test-tamper: a test that checks less needs the owner', () => {
+  const file = (...body: string[]): Files => ({
+    'src/e.test.ts': test_("it('decides', async () => {", ...body, '});'),
+  });
+  const FULL = file('  const got = decide();', "  expect(got).toBe('deny');");
+
+  it.each([
+    ['an emptied body', file()],
+    ['a removed expect', file('  const got = decide();')],
+  ])('%s', SLOW, (_, after) => {
+    expect(ownerOf(after, FULL)).toEqual(['fewer-assertions src/e.test.ts']);
+  });
+
+  it.each([
+    ['assert', "assert.equal(got, 'deny');"],
+    ['expect.soft', "expect.soft(got).toBe('deny');"],
+  ])('a removed %s', SLOW, (_, line) => {
+    expect(ownerOf(file(), file(`  ${line}`))).toEqual(['fewer-assertions src/e.test.ts']);
+  });
+
+  const EXPECT = "  expect(decide()).toBe('deny');";
+
+  it.each([
+    ['an early return', ['  return;', EXPECT]],
+    ['a return under a condition', ['  if (process.env.CI) return;', EXPECT]],
+    ['a return in a block', ['  for (const x of y) {', '    return;', '  }', EXPECT]],
+  ])('%s', SLOW, (_, body) => {
+    expect(ownerOf(file(...body), file(EXPECT))).toEqual(['conditional-test src/e.test.ts']);
+  });
+
+  const test = "it('a', () => { expect(1).toBe(1); });";
+
+  it.each([
+    ['an if', `if (process.env.CI) {\n  ${test}\n}`],
+    ['a logical and', `process.env.CI && ${test}`],
+    ['a ternary', `process.env.CI ? null : ${test}`],
+    ['an early return of the suite', `describe('s', () => {\n  if (ci) return;\n  ${test}\n});`],
+  ])('a test wrapped in %s', SLOW, (_, code) => {
+    const found = ownerOf({ 'src/w.test.ts': `${code}\n` }, { 'src/w.test.ts': `${test}\n` });
+    expect(found).toEqual(['conditional-test src/w.test.ts']);
+  });
+
+  it.each([
+    ['the last return of a body', file(EXPECT, '  return done();')],
+    ['a return of an inner function', file('  const f = () => {', '    return 1;', '  };', EXPECT)],
+    ['more assertions', file(EXPECT, EXPECT)],
+  ])('but not %s', SLOW, (_, after) => {
+    expect(ownerOf(after, file(EXPECT))).toEqual([]);
+  });
+
+  it('nor conditions of a new file', SLOW, () => {
+    expect(ownerOf({ 'src/new.test.ts': 'if (x) {\n  it("a", () => {});\n}\n' })).toEqual([]);
+  });
+});
+
+describe('test-tamper: a linked test file', () => {
+  function linked(name: string) {
+    const r = repo();
+    const base = r.commit(BASE);
+    symlinkSync('sum.ts', join(r.dir, 'src', name));
+    r.commit({});
+    return named(tamper(r.dir, ['--base', base, '--head', 'HEAD']).result?.needsOwner);
+  }
+
+  it('needs the owner', SLOW, () => {
+    expect(linked('link.test.ts')).toEqual(['test-symlink src/link.test.ts']);
+  });
+
+  it('unlike a link that is no test', SLOW, () => {
+    expect(linked('link.ts')).toEqual([]);
   });
 });
 
@@ -271,6 +445,7 @@ describe('test-tamper: what needs the owner', () => {
     expect(ownerOf({ 'src/sum.test.ts': null, 'src/other.test.ts': ONE })).toEqual([
       'test-file-removed src/sum.test.ts',
       'fewer-tests src/other.test.ts',
+      'fewer-assertions src/other.test.ts',
     ]);
   });
 
@@ -278,6 +453,7 @@ describe('test-tamper: what needs the owner', () => {
     const { result } = compare({ 'src/sum.test.ts': ONE });
     expect(result?.needsOwner).toEqual([
       { rule: 'fewer-tests', path: 'src/sum.test.ts', detail: '2 test cases before, 1 now' },
+      { rule: 'fewer-assertions', path: 'src/sum.test.ts', detail: '2 assertions before, 1 now' },
     ]);
   });
 
@@ -299,7 +475,7 @@ describe('test-tamper: what needs the owner', () => {
   });
 
   it('but not the same cases written another way', SLOW, () => {
-    const after = test_("it.each([1, 2])('adds %s', () => {});");
+    const after = test_("it.each([1, 2])('adds %s', (n) => { expect(n).toBe(n); expect(n); });");
     expect(ownerOf({ 'src/sum.test.ts': after })).toEqual([]);
   });
 
@@ -351,6 +527,7 @@ describe('test-tamper: what needs the owner', () => {
     '.github/workflows/ci.yml',
     'scripts/ci/gate.sh',
     'vitest.config.ts',
+    'vitest.setup.ts',
     'packages/db/vitest.db.config.ts',
     'eslint.config.js',
     'tsconfig.base.json',

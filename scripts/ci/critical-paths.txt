@@ -8,6 +8,7 @@ scripts/ci/**
 # Gate configuration: any of these can switch a check off
 **/vitest.config.*
 **/vitest.workspace.*
+**/vitest.setup.*
 **/vite.config.*
 **/eslint.config.*
 **/tsconfig*.json

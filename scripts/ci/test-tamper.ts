@@ -36,7 +36,7 @@ const needsOwner: Finding[] = [];
 const SOURCE = /\.[cm]?[jt]sx?$/;
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 /** Helpers of tests: a test can be switched off from there too. */
-const TEST_SUPPORT = /(^|\/)(__tests__|tests?)\//;
+const TEST_SUPPORT = /(^|\/)(__tests__|tests?)\/|(^|\/)vitest\.setup\./;
 const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 const GATE_CODE = /^scripts\/ci\//;
 const WORKFLOW = /^\.github\/.*\.ya?ml$/;
@@ -48,7 +48,7 @@ const GATE_FILES = [
   /^\.github\//,
   GATE_CODE,
   TEST_CONFIG,
-  /(^|\/)vitest\.workspace\./,
+  /(^|\/)vitest\.(workspace|setup)\./,
   /(^|\/)eslint\.config\./,
   /(^|\/)tsconfig[^/]*\.json$/,
   /(^|\/)\.prettier(rc[^/]*|ignore)$/,
@@ -171,25 +171,30 @@ function walk(node: TS.Node, visit: (node: TS.Node) => void): void {
 const squeeze = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 type Role = 'case' | 'suite';
-const ROLES: Record<string, Role> = {
-  it: 'case',
-  test: 'case',
-  xit: 'case',
-  xtest: 'case',
-  fit: 'case',
-  bench: 'case',
-  describe: 'suite',
-  suite: 'suite',
-  xdescribe: 'suite',
-  fdescribe: 'suite',
-};
-const SHORTHAND: Record<string, string> = {
-  xit: 'skip',
-  xtest: 'skip',
-  xdescribe: 'skip',
-  fit: 'only',
-  fdescribe: 'only',
-};
+/** The names test frameworks give their functions. */
+const ROLES = new Map<string, Role>([
+  ['it', 'case'],
+  ['test', 'case'],
+  ['xit', 'case'],
+  ['xtest', 'case'],
+  ['fit', 'case'],
+  ['bench', 'case'],
+  ['describe', 'suite'],
+  ['suite', 'suite'],
+  ['xdescribe', 'suite'],
+  ['fdescribe', 'suite'],
+]);
+const SHORTHAND = new Map([
+  ['xit', 'skip'],
+  ['xtest', 'skip'],
+  ['xdescribe', 'skip'],
+  ['fit', 'only'],
+  ['fdescribe', 'only'],
+]);
+const FRAMEWORKS = new Set(['vitest', 'node:test', '@playwright/test']);
+/** A module whose specifier, or the name it is imported as, says that it helps tests. */
+const HELPER_MODULE =
+  /(^|[/_.@-])(tests?|testing|__tests__|vitest)([/_.-]|$)|^test|Tests?([A-Z_]|$)/;
 const MARKERS = new Set(['only', 'skip', 'todo', 'fails', 'skipIf', 'runIf', 'fixme']);
 const OPTIONS = new Set(['only', 'skip', 'todo', 'fails']);
 /** Members of a test function that declare no test case. */
@@ -215,12 +220,33 @@ const NOT_A_CASE = new Set([
 /** A helper module's export that reads like a test function: `dbTest`, `describeWithDb`. */
 const HELPER_NAME = /^(x?it|x?test|x?describe|suite|bench)([A-Z_]|$)|(It|Test|Describe|Suite)$/;
 
-interface Tests {
-  /** Markers that switch a test off or narrow the run, as "kind title". */
-  markers: string[];
-  commented: string[];
-  cases: number;
+/** Something that switches a test off or narrows the run. */
+interface Marker {
+  kind: string;
+  title: string;
+  /** What else the test says: the same after a rename of the title. */
+  body: string;
 }
+
+interface Tests {
+  markers: Marker[];
+  commented: string[];
+  /** Titles of the tests and suites, as written. */
+  titles: Set<string>;
+  cases: number;
+  assertions: number;
+  /** Early returns in test bodies and tests that run only on a condition. */
+  conditions: number;
+}
+
+const noTests = (): Tests => ({
+  markers: [],
+  commented: [],
+  titles: new Set(),
+  cases: 0,
+  assertions: 0,
+  conditions: 0,
+});
 
 /** The expression a chain of members and calls starts from: `it` of `it.a(x)('y').b`. */
 function inner(node: TS.Expression): TS.Expression {
@@ -249,55 +275,86 @@ function memberName(node: TS.Node): string | undefined {
   return undefined;
 }
 
-/** Which names of this file are test functions. */
-function testNames(source: TS.SourceFile): Map<string, Role> {
+interface Names {
+  roles: Map<string, Role>;
+  /** `import * as x` of a test framework or helper: only its test functions count. */
+  namespaces: Set<string>;
+  /** Imported from a helper under a name that reads like a test function. */
+  helpers: Set<string>;
+}
+
+const helperRole = (name: string): Role => (/describe|suite/i.test(name) ? 'suite' : 'case');
+
+/** The role of the chain an expression starts from; undefined if it is no test function. */
+function roleIn(node: TS.Expression, names: Names): Role | undefined {
   const ts = compiler();
-  const roles = new Map<string, Role>(Object.entries(ROLES));
+  if (ts.isConditionalExpression(node)) {
+    return roleIn(node.whenTrue, names) ?? roleIn(node.whenFalse, names);
+  }
+  if (ts.isBinaryExpression(node)) {
+    return roleIn(node.left, names) ?? roleIn(node.right, names);
+  }
+  const start = inner(node);
+  // `(ci ? it : it.skip)('x', fn)`
+  if (ts.isConditionalExpression(start) || ts.isBinaryExpression(start)) {
+    return roleIn(start, names);
+  }
+  if (!ts.isIdentifier(start)) return undefined;
+  if (names.namespaces.has(start.text)) {
+    const member = start === node ? undefined : memberName(start.parent);
+    if (member === undefined) return undefined;
+    return ROLES.get(member) ?? (HELPER_NAME.test(member) ? helperRole(member) : undefined);
+  }
+  return names.roles.get(start.text);
+}
+
+/** Which names of this file are test functions. */
+function testNames(source: TS.SourceFile): Names {
+  const ts = compiler();
+  const names: Names = { roles: new Map(ROLES), namespaces: new Set(), helpers: new Set() };
   const variables: TS.VariableDeclaration[] = [];
   walk(source, (node) => {
     if (ts.isVariableDeclaration(node)) variables.push(node);
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) return;
-    const relative = node.moduleSpecifier.text.startsWith('.');
+    const module = node.moduleSpecifier.text;
     const bindings = node.importClause?.namedBindings;
     if (!bindings) return;
     if (ts.isNamespaceImport(bindings)) {
-      if (!relative) roles.set(bindings.name.text, 'case');
+      const local = bindings.name.text;
+      if (FRAMEWORKS.has(module) || HELPER_MODULE.test(module) || HELPER_MODULE.test(local)) {
+        names.namespaces.add(local);
+      }
       return;
     }
     for (const element of bindings.elements) {
       const imported = (element.propertyName ?? element.name).text;
       const local = element.name.text;
-      const role = ROLES[imported];
-      if (role) roles.set(local, role);
-      else if (relative && HELPER_NAME.test(local)) {
-        roles.set(local, /describe|suite/i.test(local) ? 'suite' : 'case');
+      const role = ROLES.get(imported);
+      if (role) names.roles.set(local, role);
+      // Whatever module it comes from: a shared helper is imported by a package name.
+      else if (HELPER_NAME.test(local)) {
+        names.roles.set(local, helperRole(local));
+        names.helpers.add(local);
       }
     }
   });
-  const roleOf = (node: TS.Expression): Role | undefined => {
-    if (ts.isConditionalExpression(node)) return roleOf(node.whenTrue) ?? roleOf(node.whenFalse);
-    if (ts.isBinaryExpression(node)) return roleOf(node.left) ?? roleOf(node.right);
-    const start = inner(node);
-    if (ts.isConditionalExpression(start) || ts.isBinaryExpression(start)) return roleOf(start);
-    return ts.isIdentifier(start) ? roles.get(start.text) : undefined;
-  };
   // Until nothing new: a name can be derived from a derived one.
   for (let grown = true; grown;) {
     grown = false;
     for (const { name, initializer } of variables) {
-      if (!ts.isIdentifier(name) || !initializer || roles.has(name.text)) continue;
-      const role = roleOf(initializer);
+      if (!ts.isIdentifier(name) || !initializer || names.roles.has(name.text)) continue;
+      const role = roleIn(initializer, names);
       if (role) {
-        roles.set(name.text, role);
+        names.roles.set(name.text, role);
         grown = true;
       }
     }
   }
-  return roles;
+  return names;
 }
 
-/** The title of the test that a marker belongs to. */
-function titleOf(node: TS.Node): string {
+/** The whole call a marker belongs to: `it.skip('x', fn)` of its `it.skip`. */
+function testOf(node: TS.Node): { title: string; body: string } {
   const ts = compiler();
   let at = node;
   let outermost: TS.CallExpression | undefined;
@@ -312,7 +369,62 @@ function titleOf(node: TS.Node): string {
     if (ts.isCallExpression(parent)) outermost = parent;
     at = parent;
   }
-  return squeeze(outermost?.arguments[0]?.getText() ?? at.parent.getText()).slice(0, 80);
+  return {
+    title: squeeze(outermost?.arguments[0]?.getText() ?? at.parent.getText()).slice(0, 80),
+    body: squeeze(
+      outermost?.arguments
+        .slice(1)
+        .map((argument) => argument.getText())
+        .join(', ') ?? '',
+    ),
+  };
+}
+
+function isAssertion(callee: TS.Expression): boolean {
+  const ts = compiler();
+  if (ts.isIdentifier(callee)) {
+    return ['expect', 'assert', 'expectTypeOf', 'assertType'].includes(callee.text);
+  }
+  if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(callee.expression)) return false;
+  const [object, member] = [callee.expression.text, callee.name.text];
+  return (
+    object === 'assert' || (object === 'expect' && ['soft', 'poll', 'element'].includes(member))
+  );
+}
+
+/** Whether the node only runs on a condition. */
+function conditional(node: TS.Node): boolean {
+  const ts = compiler();
+  const logical = [
+    ts.SyntaxKind.AmpersandAmpersandToken,
+    ts.SyntaxKind.BarBarToken,
+    ts.SyntaxKind.QuestionQuestionToken,
+  ];
+  for (let at = node; !ts.isSourceFile(at); at = at.parent) {
+    const up = at.parent;
+    if (ts.isIfStatement(up) && at !== up.expression) return true;
+    if (ts.isConditionalExpression(up) && at !== up.condition) return true;
+    if (ts.isSwitchStatement(up)) return true;
+    if (ts.isBinaryExpression(up) && at === up.right) {
+      if (logical.includes(up.operatorToken.kind)) return true;
+    }
+  }
+  return false;
+}
+
+/** Returns that can skip what follows: not the last statement, not those of inner functions. */
+function earlyReturns(body: TS.ConciseBody): number {
+  const ts = compiler();
+  if (!ts.isBlock(body)) return 0;
+  const last = body.statements.at(-1);
+  let count = 0;
+  const visit = (node: TS.Node): void => {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && node !== last) count += 1;
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(body, visit);
+  return count;
 }
 
 /** How many rows an `each` table has, when the file says it; else 1. */
@@ -362,24 +474,42 @@ function commentedTests(source: TS.SourceFile): string[] {
 function readTests(path: string, text: string): Tests {
   const ts = compiler();
   const source = parse(path, text);
-  const roles = testNames(source);
-  const contexts = new Set<string>();
-  const arrays = new Map<string, TS.Expression>();
-  const found: Tests = { markers: [], commented: commentedTests(source), cases: 0 };
-  const mark = (kind: string, title: string): void => {
-    found.markers.push(`${kind} ${title}`.trim());
+  const names = testNames(source);
+  const contexts = new Set<string>(['ctx', 'context']);
+  /** What the variables of the file are declared as, wherever in it. */
+  const values = new Map<string, TS.Expression>();
+  walk(source, (node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      values.set(node.name.text, node.initializer);
+    }
+  });
+  const found: Tests = { ...noTests(), commented: commentedTests(source) };
+  const mark = (kind: string, title: string, body = ''): void => {
+    found.markers.push({ kind, title, body });
   };
-  const rooted = (node: TS.Expression): Role | undefined => {
-    let start = inner(node);
-    // `(ci ? it : it.skip)('x', fn)`
-    if (ts.isConditionalExpression(start)) start = inner(start.whenFalse);
-    return ts.isIdentifier(start) ? roles.get(start.text) : undefined;
+  const rooted = (node: TS.Expression): Role | undefined => roleIn(node, names);
+  /** The switches an options object turns on, also one that is declared elsewhere in the file. */
+  const options = (node: TS.Expression, depth = 0): string[] => {
+    if (depth > 5) return [];
+    if (ts.isIdentifier(node)) {
+      const value = values.get(node.text);
+      return value ? options(value, depth + 1) : [];
+    }
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+      return options(node.expression, depth + 1);
+    }
+    if (!ts.isObjectLiteralExpression(node)) return [];
+    return node.properties.flatMap((property) => {
+      if (ts.isSpreadAssignment(property)) return options(property.expression, depth + 1);
+      const name = property.name.getText().replace(/['"]/g, '');
+      const off =
+        ts.isPropertyAssignment(property) &&
+        property.initializer.kind === ts.SyntaxKind.FalseKeyword;
+      return OPTIONS.has(name) && !off ? [name] : [];
+    });
   };
 
   walk(source, (node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      arrays.set(node.name.text, node.initializer);
-    }
     // `const { skip } = it`
     if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name)) {
       if (node.initializer && rooted(node.initializer)) {
@@ -396,18 +526,20 @@ function readTests(path: string, text: string): Tests {
         const call = node.parent;
         const condition =
           (member === 'skipIf' || member === 'runIf') && ts.isCallExpression(call)
-            ? ` if ${squeeze(call.arguments[0]?.getText() ?? '')}`
+            ? `(${squeeze(call.arguments[0]?.getText() ?? '')})`
             : '';
-        mark(member, `${titleOf(node)}${condition}`);
+        const { title, body } = testOf(node);
+        mark(`${member}${condition}`, title, body);
       }
       // `it[mode]`: which member it is cannot be known.
       if (role && member === undefined && ts.isElementAccessExpression(node)) {
-        if (!ts.isNumericLiteral(node.argumentExpression)) mark('computed', titleOf(node));
+        if (!ts.isNumericLiteral(node.argumentExpression)) mark('computed', testOf(node).title);
       }
     }
     if (!ts.isCallExpression(node)) return;
     const callee = node.expression;
-    // The context of a test: `ctx.skip()`.
+    if (isAssertion(callee)) found.assertions += 1;
+    // The context of a test, also in a setup file: `ctx.skip()`.
     if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
       if (contexts.has(callee.expression.text) && callee.name.text === 'skip') {
         mark('skip', squeeze(node.getText()).slice(0, 80));
@@ -416,44 +548,74 @@ function readTests(path: string, text: string): Tests {
     const role = rooted(callee);
     if (!role) return;
     const title = squeeze(node.arguments[0]?.getText() ?? '').slice(0, 80);
+    const rest = squeeze(
+      node.arguments
+        .slice(1)
+        .map((argument) => argument.getText())
+        .join(', '),
+    );
     if (ts.isIdentifier(callee)) {
-      const kind = SHORTHAND[callee.text];
-      if (kind) mark(kind, title);
+      const kind = SHORTHAND.get(callee.text);
+      if (kind) mark(kind, title, rest);
     }
     for (const argument of node.arguments) {
-      if (ts.isObjectLiteralExpression(argument)) {
-        for (const property of argument.properties) {
-          const name = property.name?.getText().replace(/['"]/g, '') ?? '';
-          const off =
-            ts.isPropertyAssignment(property) &&
-            property.initializer.kind === ts.SyntaxKind.FalseKeyword;
-          if (OPTIONS.has(name) && !off) mark(name, title);
-        }
-      }
+      for (const name of options(argument)) mark(name, title, rest);
       if (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)) {
+        found.conditions += earlyReturns(argument.body);
         const first = argument.parameters[0]?.name;
         if (first && ts.isIdentifier(first)) contexts.add(first.text);
         if (first && ts.isObjectBindingPattern(first)) {
           for (const element of first.elements) {
-            if ((element.propertyName ?? element.name).getText() === 'skip') mark('skip', title);
+            if ((element.propertyName ?? element.name).getText() === 'skip') {
+              mark('skip', title, rest);
+            }
           }
         }
       }
     }
     const last = memberName(callee);
     if (last !== undefined && NOT_A_CASE.has(last)) return;
+    if (node.arguments.length === 0) return;
+    // A helper's export with one argument is more likely a fixture than a test.
+    const helper = ts.isIdentifier(callee) && names.helpers.has(callee.text);
+    if (helper && node.arguments.length < 2) return;
+    found.titles.add(title);
     const table =
       ts.isCallExpression(callee) && ['each', 'for'].includes(memberName(callee.expression) ?? '')
         ? callee.arguments[0]
         : undefined;
-    if (table) found.cases += rows(table, arrays);
-    else if (role === 'case' && last !== 'describe' && node.arguments.length > 0) {
-      found.cases += 1;
-    }
+    if (table) found.cases += rows(table, values);
+    else if (role === 'case' && last !== 'describe') found.cases += 1;
+    if (conditional(node)) found.conditions += 1;
     const literal = node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]);
-    if (ts.isIdentifier(callee) && literal && node.arguments.length === 1) mark('no-body', title);
+    if (ts.isIdentifier(callee) && literal && node.arguments.length === 1) {
+      mark('no-body', title);
+    }
   });
   return found;
+}
+
+/**
+ * The markers the file did not have. A rename of a test keeps its marker: the old title is gone,
+ * the new one was not there, and the rest of the test is the same.
+ */
+function addedMarkers(old: Tests, tests: Tests): Marker[] {
+  const left = [...old.markers];
+  const take = (matches: (was: Marker) => boolean): boolean => {
+    const at = left.findIndex(matches);
+    if (at !== -1) left.splice(at, 1);
+    return at !== -1;
+  };
+  const unmatched = tests.markers.filter(
+    (now) => !take((was) => was.kind === now.kind && was.title === now.title),
+  );
+  return unmatched.filter(
+    (now) =>
+      old.titles.has(now.title) ||
+      !take(
+        (was) => was.kind === now.kind && was.body === now.body && !tests.titles.has(was.title),
+      ),
+  );
 }
 
 /** What `now` has more often than `was`. */
@@ -479,11 +641,10 @@ function checkTests(change: Change, was: string | undefined, now: string | undef
   if (change.headMode === '120000') {
     needsOwner.push({ rule: 'test-symlink', path: change.path, detail: 'a test file is a link' });
   }
-  const empty: Tests = { markers: [], commented: [], cases: 0 };
-  const old = was !== undefined && scanned(change.from) ? readTests(change.from, was) : empty;
+  const old = was !== undefined && scanned(change.from) ? readTests(change.from, was) : noTests();
   const tests = readTests(change.path, now);
-  for (const marker of added(old.markers, tests.markers)) {
-    hard.push({ rule: 'test-switched-off', path: change.path, detail: marker });
+  for (const { kind, title } of addedMarkers(old, tests)) {
+    hard.push({ rule: 'test-switched-off', path: change.path, detail: `${kind} ${title}`.trim() });
   }
   for (const line of added(old.commented, tests.commented)) {
     hard.push({ rule: 'test-commented-out', path: change.path, detail: line.slice(0, 80) });
@@ -491,6 +652,16 @@ function checkTests(change: Change, was: string | undefined, now: string | undef
   if (tests.cases < old.cases) {
     const detail = `${String(old.cases)} test cases before, ${String(tests.cases)} now`;
     needsOwner.push({ rule: 'fewer-tests', path: change.path, detail });
+  }
+  if (tests.assertions < old.assertions) {
+    const detail = `${String(old.assertions)} assertions before, ${String(tests.assertions)} now`;
+    needsOwner.push({ rule: 'fewer-assertions', path: change.path, detail });
+  }
+  // A new file weakens nothing that was there.
+  if (change.status !== 'A' && tests.conditions > old.conditions) {
+    const more = String(tests.conditions - old.conditions);
+    const detail = `${more} early return(s) or conditional test(s) added`;
+    needsOwner.push({ rule: 'conditional-test', path: change.path, detail });
   }
 }
 

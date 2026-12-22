@@ -17,6 +17,16 @@ ALL_STEPS=(install typecheck lint format boundaries test test-tamper secret-scan
 KNOWN_STEPS=("${ALL_STEPS[@]}" db)
 if [ "${GATE_DB:-}" = 1 ]; then ALL_STEPS+=(db); fi
 
+# The failed tasks are named for the selection record; the result is the tests' alone.
+run_tests() {
+  local status=0
+  pnpm run test --continue=always --summarize || status=$?
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    node scripts/ci/failed-tasks.ts || echo "gate: the failed tasks could not be named" >&2
+  fi
+  return "$status"
+}
+
 run_step() {
   case "$1" in
     install) pnpm install --frozen-lockfile ;;
@@ -24,7 +34,7 @@ run_step() {
     lint) pnpm run lint ;;
     format) pnpm run format:check ;;
     boundaries) pnpm run boundaries && pnpm run boundaries:generated ;;
-    test) pnpm run test ;;
+    test) run_tests ;;
     test-tamper) pnpm run test-tamper ;;
     # What they compare: scripts/ci/git-range.ts.
     secret-scan) pnpm run gitleaks:install && pnpm run secret-scan ;;

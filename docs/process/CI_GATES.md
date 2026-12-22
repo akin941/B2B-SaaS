@@ -13,13 +13,63 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM) ve `db-integration` (veritabanı testleri ve migration denetimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-integration` (veritabanı testleri ve migration denetimi) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
 
 `push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
 
+## Katmanlar
+
+| Katman | İş akışı | Ne zaman | Ne koşar |
+|---|---|---|---|
+| PR kapısı | `ci.yml` | her PR ve push | tam paket (`gate`), ayrıca gölge `select-targets` |
+| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `database` (veritabanı testleri, `db:check`, `test:leak`), `job-times` |
+| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `database`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
+
+Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
+
+**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `database` işleri yalnız `db-integration.sh` koşar; neyin çalıştığının tek tanımı `gate.sh`'nin `db` adımıdır (`test:db`, `test:leak`, `db:check`). Gecelik üç koşum aynı iki veritabanı betiğini tekrarlar. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
+
+**Önbellek.** CI bugün önbellek saklamaz. Eklenirse yalnız `post-merge.yml` yazabilir; PR işleri yalnız okur (yapı testi `actions/cache` ve `actions/cache/save` kullanımını başka iş akışında reddeder).
+
+**Süreler.** Her koşum, işlerin runner bekleme ve çalışma sürelerini iş özetine yazar (`scripts/ci/job-times.ts`; `ci.yml`'de `gate` işinde, diğerlerinde `job-times` işinde). Yalnız kayıttır: API yanıt vermezse bunu yazar, koşumu kırmaz. İlk üç artımın hız raporu bunlardan derlenir.
+
+## Gölge hedef seçimi (`select-targets`)
+
+`scripts/ci/select-targets.ts`, değişikliğin **hedefli bir koşumda hangi paketleri** sınayacağını hesaplar ve iş özetine ve `selection` artifact'ine yazar. **Gölgedir: PR kapısı tam paketi koşmaya devam eder, hiçbir iş sonucu okumaz ve onun tavsiyesiyle atlanamaz** (yapı testi bunu zorlar). İş yalnız betiğin kendisi hata verirse kırmızıdır.
+
+- Seçilen paketler: değişen paketler ve onlara doğrudan ya da dolaylı bağımlı olanlar (`devDependencies` dahil). Yeniden adlandırmanın iki tarafı da değişmiş sayılır.
+- `alwaysRun`: sızıntı kapısı (`packages/testing`, `packages/db`, `*.db.test.ts`), yetki testleri (`packages/authz`), migration denetimi ve **kök testler** (`//#test:root`, `scripts/**`; hiçbir pakete ait olmadıkları için paket seçimi onları adlandıramaz). Her iki modda listededir; daraltılamaz.
+- Tam paketi zorlayan kurallar (`scripts/ci/full-suite-rules.ts`): `toolchain`, `ci`, `database`, `security-core`, `shared-core`, `registry` (modül manifesti ve modül girişi, aşağıya bakın), `critical-path` (`critical-paths.txt`), `package-graph` (eklenen veya silinen paket, değişen bağımlılık bloğu, değişen workspace kalıpları), `symlink` (farktaki her sembolik bağ), `submodule` (her gitlink değişikliği; `.gitmodules` `ignore` ayarı gizleyemez), `unknown` (hiçbir pakete ait olmayan, `docs/**` veya `*.md` de olmayan dosya) ve `label` (`ci:full` etiketi). PR olmayan koşumda `no-pull-request` yazılır.
+- Fail-closed: boş fark, okunamayan ref, sığ klon, bozuk paket listesi veya betik hatası sıfırdan farklı çıkış kodudur.
+- Yerelde: `node scripts/ci/select-targets.ts --base <ref> --head <ref> [--label ci:full]`.
+
+**Kaçak (escape) okuma.** Merge sonrası `tests` ve gecelik `stability` işleri kırmızı olunca `scripts/ci/measure-escape.ts`, kırılan test dosyalarından **seçimde olmayanları** iş özetine yazar. Bir kaçak, bir kuralın ya da bağımlılık grafiğinin hatasıdır ve düzeltilmeden kapanmaz. Merge sonrasında seçim o push'un farkından (`github.event.before..sha`), gecelik koşumda son commit'ten (`HEAD~1..HEAD`) hesaplanır: gecelikte daha eski bir değişikliğin bozduğu test de kaçak görünebilir; o PR'ın `selection` artifact'iyle karşılaştırın. Veritabanı testleri her zaman koşan pakettedir, kaçak sayılmaz.
+
+**Kaydın toplanması (`selection-record`).** `ci.yml`'deki bu iş **her** koşumda (iptal edilenler hariç) küçük bir JSON kaydını `selection-record` artifact'ine ve iş özetine yazar: `mode` (`full`, `targeted`; hesaplanamadıysa veya PR değilse `unknown`), tetiklenen kurallar, seçilen paketler, başarısız işler, başarısız paketler ve `escape`: `yes` (hedefli koşum, kırılanı koşmazdı), `no`, `not-measurable` (söylenemiyor: typecheck, lint veya sınır denetimi kırmızı, iş atlanmış ya da `test` başarısız paket adlandıramadan kırılmış). `test` işinin başarısız paketleri `turbo --summarize` özetinden gelir (sonuç yazmadan çöken paket dahil). İş `gate.needs` içinde değildir ve hiçbir iş ona bağlı değildir: hiçbir sonuç bu kayda dayanmaz. Sayımı sonraki bir görev yapar.
+
+**Ölçülemeyen koşum.** `measure-escape`, hiçbir başarısız test bırakmadan kırılan bir paketi veya paketi `not measurable` olarak yazar ve sayar; bu koşum "kaçak yok" sayılmaz. Orada yalnız test başarısızlıkları ölçülür: typecheck, lint, format, sınır ve `build` hataları, veritabanı işleri ve migration denetimi ölçülmez.
+
+**Hedeflemenin açılma koşulu:** seçimi gölgeden bağlayıcıya çevirmek **ayrı, kritik yoldaki bir değişikliktir ve owner'ın açık onayını** ister; yalnız şunların **tümü** sağlanınca önerilir:
+
+- inceleme bulguları giderilmiş;
+- modül manifesti adlandırma kuralı yürürlükte;
+- kök testler her zaman koşuyor;
+- üzerinde anlaşılmış bir örneklem: `targeted` çıkacak **en az 50 değişiklik**, **sıfır kaçak ve sıfır ölçülemeyen kırmızı koşum**, PR başına tam paket koşumuna karşı kaydedilmiş;
+- tam paket merge sonrasında ve gecelik koşmaya devam ediyor ve **kırmızı bir merge sonrası koşum terfiyi durdurur**.
+
+Açıldığında da sızıntı, yetki, migration denetimi, kök testler ve yukarıdaki "her zaman tam" kuralları daraltılmaz.
+
+**Modül manifesti adlandırması.** Bir modülün manifesti `modules/<ad>/src/manifest.ts` dosyasıdır. Bu dosyaya, paketin girişine (`modules/*/src/index.ts`, manifesti dışa verir) ve `modules/` altında adında `manifest` geçen her dosya veya klasöre dokunan değişiklik tam pakettir.
+
+**Gölge seçimin bilinen sınırları.** Bir PR kendi kapılarını düzenleyebilir. Bağımlılık grafiği çalışma zamanı bağlarını göremez (başka paketin dosyalarını okuyan test). Merge train olmadığı için PR farkına dayanan seçim, tabandaki daha yeni commit'lerle etkileşimi kaçırır. Gecelik koşum yalnız varsayılan dalı sınar ve ancak iş akışı dosyası o dalda olunca başlar; GitHub etkin olmayan açık depolarda zamanlanmış koşumları durdurabilir.
+
+## Paket düzeyinde Turborepo yapılandırması yasaktır
+
+Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo.json` veya `turbo.jsonc`, o paketin testlerini hiçbir iz bırakmadan `gate`'ten çıkarabilir. `scripts/ci/workspace.test.ts` kök dışındaki her böyle dosyayı reddeder ve `turbo run --dry=json` ile `test`, `typecheck` ve `lint` görevlerinin **her** workspace paketi için koştuğunu doğrular; `turbo.jsonc` kritik yoldadır ve `test-tamper` için kapı dosyasıdır.
+
 ## `db-integration`
 
-`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar. Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar (merge sonrası ve gecelik katmanlar); `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`, veritabanı testlerini kendisi üç kez koşar). Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
 ## Katalog sızıntı kapısı (`test:leak`)
 
@@ -130,7 +180,7 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 - **Belirteçler:** dış bağımlılık tam sürüm, workspace bağımlılığı `workspace:*`.
 - **Lockfile:** manifestlerle uyumlu; her paket npm registry'den ve sha512 özetli.
 - **Lisans:** `license-allowlist.json`. Listede olmayan veya bilinmeyen lisans kırmızı. İstisna paket adı, tam sürüm, lisans ve gerekçe ister; MPL yalnız `devOnly` (gönderilmeyen geliştirme aracı) olabilir ve üretim bağımlılığı çıkarsa kırmızıdır. Lockfile'da olup bu platformda kurulmayan her paketin `exceptions` içinde adı, tam sürümü, lisansı ve gerekçesiyle bir girdisi olmalıdır (`lightningcss` platform derlemeleri için tek `family` girdisi); çıktı bunları tek tek listeler. Audit koştuğunda bu lisanslar registry'den (`pnpm view`) doğrulanır; alınamazsa kırmızıdır (registry yanıt vermezse kalan sorgular denenmez; registry'de olmayan bir sürüm yalnız o paketi kırmızı yapar). `packageManager` veya bir aracın sürümü yükseltildiğinde girdiler de güncellenir.
-- **Bilinen açıklar:** `pnpm audit`, `high` ve `critical` kırmızı. Manifest, lockfile, `.npmrc`, lisans listesi veya istisna dosyası değiştiyse (ve aralık bütün geçmişse) koşar; koşmadığında çıktıda `audit NOT RUN` yazar. Registry'ye ulaşılamazsa kırmızıdır. Gecelik koşum H-05'te eklenecek. İstisna: `audit-exceptions.txt` içinde `<GHSA> <YYYY-AA-GG> <gerekçe>`; süresi geçen, 90 günden uzun veya artık raporda olmayan bir açığa ait satır kırmızıdır.
+- **Bilinen açıklar:** `pnpm audit`, `high` ve `critical` kırmızı. Manifest, lockfile, `.npmrc`, lisans listesi veya istisna dosyası değiştiyse (ve aralık bütün geçmişse) koşar; koşmadığında çıktıda `audit NOT RUN` yazar. Registry'ye ulaşılamazsa kırmızıdır. Gecelik koşum `--audit` ile her zaman koşar. İstisna: `audit-exceptions.txt` içinde `<GHSA> <YYYY-AA-GG> <gerekçe>`; süresi geçen, 90 günden uzun veya artık raporda olmayan bir açığa ait satır kırmızıdır.
 - **Çıktı:** URL içindeki kullanıcı bilgisi maskelenir; tam sürüm olmayan belirteç yazılmaz.
 - **Rapor:** bağımlılık değiştiren commit'leri listeler, `chore(deps)` olmayanları işaretler (engellemez).
 
@@ -148,7 +198,7 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 - İzin listesi değerin SHA-256 özetini yayımlar; kısa bir parolanın özeti tahmin edilebilir. Listeye eklemeden önce değeri iptal edin.
 - Kodlanmış, bölünmüş veya sıkıştırılmış sırlar kaçabilir.
 - Bir paket lisansını yanlış beyan edebilir.
-- Sonradan yayımlanan açıklar, gecelik koşum (H-05) gelene kadar görülmez.
+- Sonradan yayımlanan açıkları yalnız gecelik koşum görür; o da iş akışı varsayılan dala ulaşınca başlar.
 - Depo sahibi GitHub'ın kendi secret scanning ve push protection ayarlarını depo ayarlarından açmalıdır.
 
 ## İstisnaları kim onaylar

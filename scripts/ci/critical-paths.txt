@@ -22,6 +22,7 @@ scripts/dev/**
 **/.gitleaksignore
 .node-version
 **/turbo.json
+**/turbo.jsonc
 **/package.json
 .dependency-cruiser.*
 

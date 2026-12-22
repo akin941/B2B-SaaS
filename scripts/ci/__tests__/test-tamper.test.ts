@@ -611,6 +611,7 @@ describe('test-tamper: what needs the owner', () => {
     'tsconfig.base.json',
     '.gitignore',
     'turbo.json',
+    'modules/crm/turbo.jsonc',
     'pnpm-workspace.yaml',
     'packages/testing/src/leak-gate/catalog.ts',
     'packages/testing/test/leak-gate/schema.db.test.ts',

@@ -48,6 +48,22 @@ const PIECE = 48 * 1024;
 const OVERLAP = 8 * 1024;
 const DELIMITERS = ['\n', ' ', ';', ',', '"', "'"];
 
+/**
+ * Translation files name a field "password" and give it a sentence. There the rules that judge a
+ * value by its name alone are off; every other rule, gitleaks' own included, still reads them.
+ */
+const LOCALE = /(^|\/)(locales|i18n)\/.*\.json$/;
+const NAME_RULES = new Set(
+  [
+    'assigned-quoted',
+    'assigned-env',
+    'assigned-yaml',
+    'password-quoted',
+    'password-env',
+    'password-yaml',
+  ].map((rule) => `aibos-${rule}`),
+);
+
 interface Item {
   path: string;
   /** Commit the content comes from, or "worktree" for the tracked files. */
@@ -291,6 +307,7 @@ function detect(items: Item[]): Finding[] {
         if (raw.Secret === canary) canaryFound = true;
         if (!owner?.item || raw.Secret === canary) continue;
         const { item, linesBefore } = owner;
+        if (NAME_RULES.has(raw.RuleID) && LOCALE.test(item.path)) continue;
         const line = linesBefore + Math.max(1, raw.StartLine - 1);
         const hash = createHash('sha256').update(raw.Secret).digest('hex');
         const where = `${item.commit} ${hash} ${item.path}`;

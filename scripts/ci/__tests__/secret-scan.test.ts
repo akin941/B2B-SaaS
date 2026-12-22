@@ -3,10 +3,10 @@
  * secret-shaped input is assembled at run time: none is written in this file.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { NEUTRAL, repository } from './fixture.ts';
 import { ci, root, run } from './helpers.ts';
 
@@ -30,8 +30,19 @@ function repo() {
   return made;
 }
 
+/**
+ * The entries of this repository's allowlist name its own files: in a throwaway repository each of
+ * them would be stale. Only the scan of this repository reads that list.
+ */
+const NO_ENTRIES = join(mkdtempSync(join(tmpdir(), 'allowlist-')), 'none.txt');
+writeFileSync(NO_ENTRIES, '');
+afterAll(() => {
+  rmSync(dirname(NO_ENTRIES), { recursive: true, force: true });
+});
+
 function scan(cwd: string, args: string[] = [], env: Record<string, string> = {}) {
-  const result = run('node', [join(ci, 'secret-scan.ts'), ...args], {
+  const list = cwd === root || args.includes('--allowlist') ? [] : ['--allowlist', NO_ENTRIES];
+  const result = run('node', [join(ci, 'secret-scan.ts'), ...args, ...list], {
     cwd,
     env: { ...NEUTRAL, ...env },
   });
@@ -603,6 +614,11 @@ describe('secret-scan: passwords of this stack', () => {
     ],
     ['a lower-case passphrase', () => form(lower(20), (v) => `{ "db_password": "${v}" }\n`)],
     [
+      'SQL with the value on the next line',
+      () => form(random(18), (v) => sql('CREATE ROLE app LOGIN', PASS) + `\n  '${v}';\n`),
+    ],
+    ['a word that was once exempt', () => form('rolled-back', (v) => sql(PASS, `'${v}';\n`))],
+    [
       'a URL password with a slash',
       () =>
         form(`${random(8)}/${random(8)}`, (v) => `${join_('postgres', '://')}app:${v}@db:5432/x\n`),
@@ -617,6 +633,7 @@ describe('secret-scan: passwords of this stack', () => {
     const r = repo();
     r.commit({ 'src/config.txt': content });
     const { status, output } = scan(r.dir, ['--tree']);
+    // The line of the keyword, also when the value is on the next one.
     expect(output).toContain('"src/config.txt":1 ');
     expect(output).not.toContain(value);
     expect(status).toBe(1);
@@ -631,7 +648,6 @@ describe('secret-scan: passwords of this stack', () => {
         sql('ALTER ROLE app', PASS, "'changeme';"),
         sql('ALTER ROLE app', PASS, ":'app_password';"),
         sql('ALTER ROLE app', PASS, "'${APP_PASSWORD}';"),
-        sql('ALTER ROLE current_user', PASS, "'rolled-back'"),
       ].join('\n'),
       '.env.example': 'DB_PASS=changeme\nPGPASSWORD=<password>\nPOSTGRES_PASSWORD=example\n',
       'compose.yml': [
@@ -665,6 +681,86 @@ describe('secret-scan: passwords of this stack', () => {
     const { status, output } = scan(r.dir, ['--tree']);
     expect(output).toContain('secret-scan: PASSED');
     expect(status).toBe(0);
+  });
+});
+
+describe('secret-scan: translation files', () => {
+  const PASS = join_('pass', 'word');
+  const texts = (first: string, second: string): string =>
+    JSON.stringify({ [PASS]: first, login: { [`new${PASS}`]: second } }, null, 2);
+  const PROMPTS = {
+    'apps/web/src/locales/tr.json': texts('Şifrenizi girin', 'Yeni şifrenizi tekrar yazın'),
+    'apps/web/i18n/en/auth.json': texts('Enter your password', 'Choose a new password'),
+  };
+
+  it('passes a password prompt in Turkish and in English', SLOW, () => {
+    const r = repo();
+    r.commit(PROMPTS);
+    const { status, output } = scan(r.dir);
+    expect(output).toContain('secret-scan: PASSED');
+    expect(status).toBe(0);
+  });
+
+  it.each(['apps/web/src/texts/tr.json', 'apps/web/locales/tr.ts', 'locales.json'])(
+    'still judges the name in %s',
+    SLOW,
+    (file) => {
+      const r = repo();
+      r.commit({ [file]: texts('Şifrenizi girin', 'x') });
+      expect(scan(r.dir, ['--tree']).output).toContain('rule=aibos-password-quoted');
+    },
+  );
+
+  it.each<[string, string, () => [value: string, content: string]]>([
+    ['a provider token', 'aibos-github-token', () => same(key.github())],
+    [
+      'a private key header',
+      'aibos-private-key',
+      () => same(join_('-----BEGIN ', 'RSA PRIVATE', ' KEY-----')),
+    ],
+    [
+      'a URL with a password',
+      'aibos-url-password',
+      () => {
+        const value = key.password();
+        return [value, `{ "url": "${join_('postgres', '://', 'app:', value, '@db/x')}" }`];
+      },
+    ],
+    [
+      'a high-entropy key',
+      'generic-api-key',
+      () => {
+        const value = random(40);
+        return [value, `{ "${join_('api', '_key')}": "${value}" }`];
+      },
+    ],
+  ])('still reports %s in a locale file', SLOW, (_, rule, make) => {
+    const [value, content] = make();
+    const r = repo();
+    r.commit({ 'apps/web/locales/en.json': content });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain(`rule=${rule} value=****`);
+    expect(output).not.toContain(value);
+    expect(status).toBe(1);
+  });
+});
+
+describe('secret-scan: templated URLs', () => {
+  const url = (rest: string): string => `${join_('http', '://')}localhost:${rest}`;
+
+  it('passes a dev server URL whose port is a placeholder', SLOW, () => {
+    const r = repo();
+    r.commit({ 'a.ts': `export const u = \`${url('${port}/@vite/client')}\`;\n` });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('secret-scan: PASSED');
+    expect(status).toBe(0);
+  });
+
+  it('still reports a password that only begins like one', SLOW, () => {
+    const r = repo();
+    const value = `\${x}${key.password()}`;
+    r.commit({ 'a.txt': `${join_('postgres', '://')}app:${value}@db/x\n` });
+    expect(scan(r.dir, ['--tree']).output).toContain('rule=aibos-url-password');
   });
 });
 

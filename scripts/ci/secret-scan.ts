@@ -65,6 +65,14 @@ const NAME_RULES = new Set(
   ].map((rule) => `aibos-${rule}`),
 );
 
+/**
+ * In source code an unquoted `name: value` is an expression: `password: hashedPassword` names a
+ * variable. Everywhere else (YAML, env files, scripts, documents) it is the value itself.
+ */
+const SOURCE = /\.[cm]?[jt]sx?$/;
+const EXPRESSION =
+  /^(?:[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+(?:\(.*)?)[,;)]*$/;
+
 interface Item {
   path: string;
   /** Commit the content comes from, or "worktree" for the tracked files. */
@@ -310,6 +318,8 @@ function detect(items: Item[]): Finding[] {
         const { item, linesBefore } = owner;
         const prompt = NAME_RULES.has(raw.RuleID) && !/\d/.test(raw.Secret);
         if (prompt && LOCALE.test(item.path)) continue;
+        const named = raw.RuleID === 'aibos-password-yaml' && SOURCE.test(item.path);
+        if (named && EXPRESSION.test(raw.Secret)) continue;
         const line = linesBefore + Math.max(1, raw.StartLine - 1);
         const hash = createHash('sha256').update(raw.Secret).digest('hex');
         const where = `${item.commit} ${hash} ${item.path}`;

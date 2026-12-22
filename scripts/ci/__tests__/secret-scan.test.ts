@@ -617,8 +617,6 @@ describe('secret-scan: passwords of this stack', () => {
       'a Bearer header',
       () => form(random(40), (v) => `headers = { Authorization: 'Bearer ${v}' }\n`),
     ],
-    // With a digit: eight random letters can read as a camelCase name, which the rule lets pass.
-    ['an 8-character PGPASSWORD', () => form(random(8), (v) => `PGPASSWORD=${v} psql -h db\n`)],
     ['an 8-character password', () => form(`aaaa${chars(4)}`, (v) => `password: "${v}"\n`)],
     [
       'an 8-character env file line',
@@ -789,6 +787,71 @@ describe('secret-scan: templated URLs', () => {
     const value = `\${x}${key.password()}`;
     r.commit({ 'a.txt': `${join_('postgres', '://')}app:${value}@db/x\n` });
     expect(scan(r.dir, ['--tree']).output).toContain('rule=aibos-url-password');
+  });
+});
+
+describe('secret-scan: a password name, whatever the value looks like', () => {
+  const PASS = join_('PASS', 'WORD');
+  // Fixed values: each mix of characters is tried every time.
+  const VALUES: [string, string][] = [
+    ['lower-case letters', ['qzvkt', 'mwrxa'].join('')],
+    ['camelCase letters', ['qzvKt', 'mwRxa'].join('')],
+    ['mixed characters', ['qZ7vk', 'T2mw!'].join('')],
+  ];
+  const FORMS: [string, string, (value: string) => string][] = [
+    ['PG' + PASS + '=', 'run.sh', (v) => `PG${PASS}=${v} psql -h db\n`],
+    ['_' + PASS + '=', '.env.example', (v) => `DB_${PASS}=${v}\n`],
+    ['_PASS=', 'run.sh', (v) => `DB_PASS=${v}\n`],
+    ['password: in YAML', 'compose.yml', (v) => `  ${PASS.toLowerCase()}: ${v}\n`],
+    ['password: in a document', 'notes.md', (v) => `${PASS.toLowerCase()}: ${v}\n`],
+    ['password: quoted in code', 'a.ts', (v) => `const a = { ${PASS.toLowerCase()}: '${v}' };\n`],
+    ['a shell command in code', 'a.ts', (v) => `run('PG${PASS}=${v} psql');\n`],
+    ['SQL', 'a.sql', (v) => `ALTER ROLE app ${PASS} '${v}';\n`],
+  ];
+
+  it.each(FORMS)('reports every mix after %s', SLOW, (_, file, content) => {
+    const r = repo();
+    const files = VALUES.map(([, value], i) => [`${String(i)}/${file}`, content(value)] as const);
+    r.commit(Object.fromEntries(files));
+    const { status, output } = scan(r.dir, ['--tree']);
+    const missed = files.filter(([path]) => !output.includes(`"${path}":1 `)).map(([path]) => path);
+    expect(missed, output).toEqual([]);
+    for (const [, value] of VALUES) expect(output).not.toContain(value);
+    expect(status).toBe(1);
+  });
+
+  it('passes placeholders, references and file names after the same names', SLOW, () => {
+    const r = repo();
+    const stands = [
+      '<password>',
+      '${DB_PASSWORD}',
+      '$DB_PASSWORD',
+      'changeme',
+      'example',
+      'password',
+      join_('sec', 'ret'),
+      'xxxxxxxxxx',
+    ];
+    const lines = stands.flatMap((v) => [`PG${PASS}=${v}`, `DB_PASS=${v}`]);
+    r.commit({
+      'run.sh': `${lines.join('\n')}\n`,
+      'compose.yml': [
+        ...stands.map((v) => `  ${PASS.toLowerCase()}: ${v}`),
+        `  POSTGRES_${PASS}_FILE: /run/secrets/db_password`,
+        `  DB_${PASS}: \${DB_${PASS}}`,
+      ].join('\n'),
+      'a.ts': [
+        `const a = { ${PASS.toLowerCase()}: hashedSecretValue };`,
+        'const b = {',
+        `  ${PASS.toLowerCase()}: enteredPassword,`,
+        `  old${PASS}: request.body.current,`,
+        '};',
+        `const url = process.env.DB_${PASS};`,
+      ].join('\n'),
+    });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('secret-scan: PASSED');
+    expect(status).toBe(0);
   });
 });
 

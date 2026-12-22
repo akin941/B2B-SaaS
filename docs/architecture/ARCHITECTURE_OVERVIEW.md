@@ -57,13 +57,13 @@ Tam liste [RISK_REGISTER](RISK_REGISTER.md) içindedir. Kararı en çok etkileye
 
 ### A.5 Önerilen başlangıç kapsamı
 
-Owner kararı (D-107): ilk dikey profesyonel hizmet şirketleridir; pilot owner'ın mevcut şirketidir, ancak ona özgü analiz araçları ve denetim algoritmaları kapsam dışıdır.
+Owner kararları (D-107, D-110): ürün mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir. **Ortak çekirdek** sektörden bağımsız yeteneklerden oluşur: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon ve audit. Sektör dili ve sektöre özgü yapı pack'te yaşar. İlk Industry Pack profesyonel hizmet şirketleri içindir; pilot şirket V1 tamamlanınca kendi verisiyle test eder.
 
-- **M1 — ince dikey dilim:** tenant, kimlik, rol ve kapsam; iki modül (karşı taraf firmalar; iş dosyası ve görevler); action/query kaydı; modüller arası soruları yanıtlayan ve üç yazma işlemini önizlemeyle öneren/gerçekleştiren asistan; audit; kullanım defteri; sızıntı testleri ve eval kapıları.
-- **M2 — ilk satılabilir akış:** belgeler, beklenen belge takibi, Document Intelligence, inceleme ve bulgu; özel alanlar; ilk Industry Pack "profesyonel hizmetler".
-- **M3 — pilot:** zamanlanmış ve olay tetiklemeli ajanlar; e-posta; dış paydaşın belge yüklemesi; AI destekli kurulum; operasyon kapıları.
+- **M1 — ince dikey dilim:** tenant, kimlik, rol ve kapsam; iki çekirdek modül (CRM; iş yönetimi); action/query kaydı; modüller arası soruları yanıtlayan ve üç yazma işlemini önizlemeyle öneren/gerçekleştiren asistan; audit; kullanım defteri; sızıntı testleri ve eval kapıları.
+- **M2 — ilk satılabilir akış:** belge yönetimi, belge talepleri, Document Intelligence, genel inceleme ve onay; özel alanlar; ilk Industry Pack "profesyonel hizmetler" (terminoloji etiketleri ve şablonlar).
+- **M3 — V1 ve pilot testi:** zamanlanmış ve olay tetiklemeli ajanlar; e-posta; dış kullanıcının belge yüklemesi; AI destekli kurulum; güvenli kip ve kurtarma mekanizmaları. V1 tamamlanınca pilot şirket kendi verisiyle test eder.
 
-Stok, satış ve satın alma modülleri ikinci pack'e ertelendi. Yol haritası insan-hafta tahmini içermez; iş artımlara bölünmüştür ve takvim ilk artımlarda ölçülen hızdan üretilecektir (D-108).
+Stok, satış ve satın alma modülleri ikinci pack'e; zaman kaydı, hizmet faturası ve e-belge entegrasyonu V1 sonrasına ertelendi. Yol haritası insan-hafta tahmini içermez; iş artımlara bölünmüştür ve takvim ilk artımlarda ölçülen hızdan üretilecektir (D-108).
 
 Ayrıntı ve kabul kapıları: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md).
 
@@ -165,12 +165,10 @@ flowchart TB
     RUN["AgentRunExecutor<br/>adım günlüğü"]
   end
   subgraph Mods["İş modülleri"]
-    CRM["Parties ve CRM"]
-    INV["Catalog ve Inventory"]
-    SAL["Sales"]
-    PRC["Procurement"]
-    FIN["Finance-lite"]
-    DMS["Documents"]
+    CRM["CRM<br/>firma, ilişki, kişi"]
+    WRK2["İş yönetimi<br/>proje, görev"]
+    DMS["Belge yönetimi<br/>belge, belge talebi, inceleme"]
+    NXT["Sonraki pack modülleri<br/>stok, satış, finans ..."]
   end
   subgraph Hub["Integration Hub"]
     CON["Connector çerçevesi"]

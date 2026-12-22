@@ -45,9 +45,9 @@ type AgentDefinition = {
 
 | Ajan | İşi |
 |---|---|
-| Eksik belge takip ajanı | İş dosyasında beklenen ama gelmeyen belgeleri kontrol eder, müşteri firmaya hatırlatma taslağı hazırlar |
+| Eksik belge takip ajanı | İstenmiş ama gelmemiş belge taleplerini kontrol eder, ilgili firmaya hatırlatma taslağı hazırlar |
 | Son tarih ajanı | Yaklaşan ve geçen görevleri sorumlularına bildirir |
-| Haftalık durum raporu ajanı | Firma ve dönem bazında kaynak gösteren özet çıkarır |
+| Haftalık durum ajanı | Firma, proje ve dönem bazında kaynak gösteren özet çıkarır |
 
 Yayın akışı: taslak → doğrulama (izin, araç, bütçe tutarlılığı) → dry-run/eval → onay → etkin. Ajan **kendi tanımını, izinlerini veya politikasını değiştiremez**.
 
@@ -160,7 +160,7 @@ Güvenlik ayarı, sürüm bayrağı ve tenant entitlement'ı ayrı kavramlardır
 - Sink argümanları (alıcı, URL, IBAN) yalnız güvenilir kaynaktan (kullanıcı girdisi, ana veri, allowlist) gelirse temiz sayılır; aksi onay ekranında vurgulanır.
 - Okuma-ağırlıklı izolasyon (öneri): güvenilmeyen belgeyi tool'suz bir extraction çağrısı okur ve yalnız şemalı çıktı verir.
 - Dayanak: untrusted input + hassas veri + dış iletişim üçlüsü aynı run'da insan onayı olmadan bulunmamalı ([N09](../research/notes/09-integration-hub-and-marketing-repos.md) §9).
-- Risk: her şey taint'lenirse onay yorgunluğu oluşur. Ölçülür (onaysız tamamlanan görev oranı); temizleme yalnız **deterministik doğrulamayla** tanımlanan alanlarda düşünülür (ör. karşı taraf firma kaydıyla exact eşleşen VKN). Bu bir öneridir ve varsayılan kapalıdır.
+- Risk: her şey taint'lenirse onay yorgunluğu oluşur. Ölçülür (onaysız tamamlanan görev oranı); temizleme yalnız **deterministik doğrulamayla** tanımlanan alanlarda düşünülür (ör. firma kaydıyla exact eşleşen VKN). Bu bir öneridir ve varsayılan kapalıdır.
 
 ---
 
@@ -322,7 +322,9 @@ Süre hedefleri öneridir. Testler geçilemezse D-054 yeniden açılır ve V1'de
 | Pause | Run veya ajan | Adım sınırında durur; devam edilebilir |
 | Stop | Run | İptal; durum dürüstçe kaydedilir |
 | Disable | Ajan | Yeni trigger kabul etmez; bekleyenler askıda |
-| Kill switch | Ajan, tool, connector, tenant, platform | ToolExecutor her araç, gateway her süreç içi model çağrısından önce okur; harici runtime'da süreç iptal edilir ve uç nokta izni geri alınır |
+| Kill switch (güvenli kip dahil) | Ajan, tool, connector, tenant, platform | ToolExecutor her araç, gateway her süreç içi model çağrısından önce okur; harici runtime'da süreç iptal edilir ve uç nokta izni geri alınır |
+
+**Güvenli kip (D-109).** Tek komutla ve belirli alarmlarda kendiliğinden devreye girer: bütün ajanlar durur, yazma kapanır, okuma sürer. ToolExecutor yazma ve dış eylemleri reddeder, yeni run açılmaz, bekleyen onaylar yürütülmez; kullanıcı nedenini görür. Güvenli kipten çıkış yalnız owner'ın işlemidir; ajan veya otomasyon çıkaramaz. Hangi alarmların kipi tetiklediği açıktır.
 
 - Her run için görünür: tetikleyen, aktör, sürüm, adımlar, tool argüman ve sonuç referansları (kimlikle), karar ve gerekçesi, onaylayan, taint, maliyet, sonuç.
 - Kullanıcıya "ne yapıyor, neden bekliyor, neden durdu" neden koduyla gösterilir.
@@ -359,7 +361,7 @@ Studio arayüzü M5'tir (D-055). Kilometre taşları [DELIVERY_ROADMAP](../roadm
 | Aşama (yol haritası artımı) | Kapsam |
 |---|---|
 | M1: A5, A6 | PoC-1 ile seçilen `AgentRuntime` bağdaştırıcısıyla asistan (okuma, sonra `ProposedAction` ile yazma); ajan tanımı arayüzü yok |
-| M2: B5 | Industry Pack v0 "profesyonel hizmetler": roller, izinler; ajan tanım şeması taslağı (öneri) |
+| M2: B5 | Industry Pack v0 "profesyonel hizmetler": terminoloji etiketleri, roller, proje ve belge talebi şablonları; ajan tanım şeması taslağı (öneri) |
 | M3: C1, C2 | Zamanlanmış ve olay tetiklemeli ajanlar, ince adım günlüğü, durdurma, iptal, bütçe; risk kademeleri ve taint |
 | M3: C3 | E-posta kimlikleri; gelen e-posta tetiği ve hatırlatma gönderimi |
 | M4 | Kullanım, bütçe ve plan görünümü (D-004); BYOK |
@@ -372,6 +374,7 @@ Agent Studio kod veya serbest script alanı sunmaz (D-003, D-070).
 
 ## Açık noktalar
 
+- Güvenli kipi kendiliğinden tetikleyen alarmlar ve eşikleri (D-109).
 - Yüksek riskli alan tanımına hangi iş action'ları girer (D-053, DECISION_REVIEW Ek B)? Netleşene kadar şüpheli action onaylı sayılır (öneri).
 - Hangi `AgentRuntime` bağdaştırıcısı (veya iş türüne göre hangi ikisi) seçilecek (PoC-1, D-040)?
 - V1 için tek worker process yeterli mi, HA ne zaman?

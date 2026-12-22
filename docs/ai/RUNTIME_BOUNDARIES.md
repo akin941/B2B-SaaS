@@ -11,7 +11,7 @@ Kapsam ve ayrıntı için: [AI_ARCHITECTURE](AI_ARCHITECTURE.md), [AGENT_ARCHITE
 ```mermaid
 flowchart TB
   subgraph Domain["İş modülleri - AI'dan habersiz"]
-    MOD["Parties, Inventory, Sales, ..."]
+    MOD["CRM, iş yönetimi, belge yönetimi, ..."]
     MAN["Modül manifestleri<br/>entity, query, action, event, izin"]
   end
   subgraph Core["AI Core - bize ait, framework'süz"]

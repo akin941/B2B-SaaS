@@ -47,9 +47,9 @@ flowchart TB
   DOM --> DB[("PostgreSQL + RLS")]
 ```
 
-İlk dikey profesyonel hizmet şirketleridir (D-107). Alan: çok seviyeli ilişkili karşı taraf firmalar, firma ve dönem bazında iş dosyaları, görevler ve kontrol listeleri, beklenen ve gelen belgeler (geldi / eksik / uygulanamaz), inceleme bulguları, raporlar. Tipik asistan istekleri:
+Çekirdek sektörden bağımsızdır: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon ve audit (D-107, D-110). Nötr kavramlar: firma (türü olan ilişkilerle), kişi, proje ve görev (kontrol listeli; dönemsel iş şablondan açılan projedir), belge, belge talebi listesi (istendi / geldi / uygulanamaz), notlu inceleme ve onay. İlk Industry Pack profesyonel hizmetlerdir. Tipik asistan istekleri:
 
-- "Teslim tarihi geçen görevleri müşteri firmalarıyla göster."
+- "Teslim tarihi geçen görevleri ilgili firmalarla göster."
 - "Bu dönem eksik belgeler hangileri?"
 - "Bu görevleri şu uzmana ata."
 - "Dönem özet raporunu kaynaklarıyla taslak olarak hazırla."
@@ -136,12 +136,12 @@ Hangi modelin hangi kademede olduğuna PoC-1 ve sürekli eval karar verir. Probe
 
 ```ts
 defineModule({
-  id: "engagements", version: "1.0.0", dependsOn: ["core", "parties"],
-  entities: [Engagement, Task, ChecklistItem, ExpectedDocument], // alan, ilişki, hassasiyet, etiket
-  queries:  [overdueTasks, missingDocuments],   // adlandırılmış, ölçü tanımlı okumalar
-  actions:  [createTask, assignTask, updateEngagementStatus],
-  events:   ["engagements.document.received"],
-  permissions: ["engagements.task.read", "engagements.task.assign"],
+  id: "work", version: "1.0.0", dependsOn: ["core", "crm"],
+  entities: [Project, Task, ChecklistItem],     // alan, ilişki, hassasiyet, etiket anahtarı
+  queries:  [overdueTasks, projectStatus],      // adlandırılmış, ölçü tanımlı okumalar
+  actions:  [createTask, assignTask, updateProjectStatus],
+  events:   ["work.task.overdue"],
+  permissions: ["work.task.read", "work.task.assign"],
   migrations: "./migrations",
 });
 ```
@@ -179,6 +179,8 @@ Model şemayı tahmin etmez; yetkiye göre süzülmüş meta araçlarla öğreni
 - `catalog.search(text)`: etkin ve yetkili modüllerdeki entity, query, action araması.
 - `catalog.describe(entity)`: alanlar, tipler, ilişkiler, özel alanlar (değişmez alan kimliği + etiket, D-071).
 - `catalog.relationships(entity)`: izinli ilişki yolları.
+
+**Terminoloji metadata'dan gelir.** Tool adları ve şemalar kararlı, nötr tanımlayıcılar kullanır (ör. `Project`); kullanıcıya gösterilen ve konuşmada kullanılan etiketler etkin pack ve locale'den gelir. Böylece asistan tenant'ın dilini konuşur (ör. bir pack projeye "iş dosyası" diyebilir), sektör terimi çekirdeğe girmez. Katalog etiketi ve eş anlamlıları verir; etiket yetki veya davranış değiştirmez.
 
 Kullanıcının göremediği alan ve entity katalogda **hiç görünmez**. Özel alan etiketleri tenant girdisidir; uzunluk sınırlı veri olarak sunulur, talimat olarak değil.
 
@@ -224,7 +226,7 @@ Kurallar:
 ### 4.5 Modüller arası sorgu ve analitik
 
 - Join yalnız manifest'lerdeki ilan edilmiş ilişkiler üzerinden yapılır. Devre dışı modülün entity'si görünmez (D-073).
-- İş metrikleri (gecikmiş görev sayısı, eksik belge oranı, iş dosyası tamamlanma süresi) modelin ürettiği aggregate'ler değil, modülün ilan ettiği **adlandırılmış ölçülerdir**; tanım tek yerdedir (P4).
+- İş metrikleri (gecikmiş görev sayısı, bekleyen belge talebi oranı, proje tamamlanma süresi) modelin ürettiği aggregate'ler değil, modülün ilan ettiği **adlandırılmış ölçülerdir**; tanım tek yerdedir (P4).
 - Büyük analiz SQL tarafında toplanır; satırlar context'e dökülmez.
 - Ağır analitik için ayrı depo V1'de yoktur.
 
@@ -376,7 +378,7 @@ Sıra, prompt cache'in değişmeyen öneki yeniden kullanabilmesi için sabitten
 
 ## 7. Document Intelligence (D-052, PoC-6)
 
-Tek hat; her modül aynı servisi kullanır. İlk dikeydeki ana kullanım (B3), dönemsel incelemeler için müşteri firmalardan toplanan belgelerdir: belge türüne sınıflandırma, şemaya çıkarım, iş dosyasının beklenen belge listesiyle karşılaştırma ve inceleme kuyruğu. Fatura bu türlerden yalnız biridir. Bulgu ve risk işaretleri tenant'ın yapılandırdığı kurallardan gelir; pilot şirkete özgü analiz ve denetim algoritmaları kapsam dışıdır (D-107).
+Tek hat; her modül aynı servisi kullanır (B3). Akış geneldir: belgeyi tenant veya pack'in tanımladığı belge türlerine sınıflandırma, pack'in tanımladığı şemaya çıkarım, belge talepleriyle eşleştirme ve inceleme kuyruğu. İnceleme, çekirdeğin genel inceleme ve onay adımıdır (B4). Sektöre özgü bulgu ve risk işaretleri çekirdek kaydı veya AI mantığı değildir; pack konfigürasyonudur (özel alan, etiket, kontrol listesi maddesi). Pilot şirkete özgü analiz ve denetim algoritmaları kapsam dışıdır (D-107, D-110).
 
 ```mermaid
 flowchart TB
@@ -387,7 +389,7 @@ flowchart TB
   K --> X["LLM extraction, şemaya"]
   X --> V["Deterministik doğrulama"]
   DET --> V
-  V --> BL["Beklenen belge listesiyle eşleştirme"]
+  V --> BL["Belge talepleriyle eşleştirme"]
   BL --> E["Kanıt ve konum"]
   E --> Q{"Güven yeterli mi"}
   Q -->|"hayır"| R["İnceleme kuyruğu"]
@@ -402,10 +404,10 @@ flowchart TB
 2. **Parse/convert:** format tablosu aşağıda.
 3. **Sınıflandırma:** tenant'ın belge tipi kataloğuna göre; bilinmiyorsa insana.
 4. **Extraction:** tenant/belge türü başına şema. Bu çağrıya **tool verilmez**; çıktı yalnız şemadır; belge içeriği güvenilmeyen veridir (taint).
-5. **Doğrulama:** belge türünün zorunlu alanları, dönem ve firma eşleşmesi, geçerlilik tarihi; duplicate (dosya hash, tür + firma + dönem). Fatura ve ekstre türlerinde ayrıca aritmetik (decimal; satır, matrah, KDV, toplam, tevkifat, ekstre açılış/kapanış); format (VKN/TCKN checksum, IBAN mod-97, ETTN, tarih, oran allowlist) ve duplicate anahtarı (`tenant + ETTN`, yoksa düzenleyen VKN + belge no). Entity eşleme: karşı taraf firma VKN exact, unvan fuzzy; yeni firma otomatik açılmaz; IBAN değişikliği her zaman insan onayı. Sonuç beklenen belge listesiyle eşleştirilir: geldi, eksik veya uygulanamaz (uygulanamaz kararı insanındır, öneri).
+5. **Doğrulama:** belge türünün zorunlu alanları, proje ve firma eşleşmesi, geçerlilik tarihi; duplicate (dosya hash, tür + firma + dönem). Fatura ve ekstre türlerinde ayrıca aritmetik (decimal; satır, matrah, KDV, toplam, tevkifat, ekstre açılış/kapanış); format (VKN/TCKN checksum, IBAN mod-97, ETTN, tarih, oran allowlist) ve duplicate anahtarı (`tenant + ETTN`, yoksa düzenleyen VKN + belge no). Entity eşleme: firma VKN exact, unvan fuzzy; yeni firma otomatik açılmaz; IBAN değişikliği her zaman insan onayı. Sonuç belge talebiyle eşleştirilir: istendi, geldi veya uygulanamaz ("eksik", istenmiş ama gelmemiş talebin görünümüdür; uygulanamaz kararı insanındır, öneri).
 6. **Kanıt:** alan başına sayfa + kaynak parça/bbox; parça text layer'da doğrulanır. Taranmış belgede bu doğrulama yapılamaz; modelin citation'ı kanıt sayılmaz. Scanned PDF alıntılanamaz ve citations ile structured outputs aynı çağrıda kullanılamaz ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §5.1).
 7. **Güven:** modelin öz beyanı tek başına kullanılmaz; doğrulama sonuçları ve kaynaklar arası uyumdan türetilir, holdout'ta kalibre edilir.
-8. **Öneri:** çıktı kayıt değil `ProposedAction`'dır (ör. beklenen belgeyi "geldi" işaretleme); finansal kayıt onaysız oluşmaz (V1 önerisi). İnceleme düzeltmeleri etiketli veri olur; geçen belgelerden rastgele %2–5 denetlenir.
+8. **Öneri:** çıktı kayıt değil `ProposedAction`'dır (ör. belge talebini "geldi" işaretleme); kayıt, politika izin vermedikçe onaysız oluşmaz. İnceleme düzeltmeleri etiketli veri olur; geçen belgelerden rastgele %2–5 denetlenir.
 
 ### 7.2 Format sorumluluk tablosu
 
@@ -438,7 +440,7 @@ Türk e-Fatura / e-Arşiv / e-İrsaliye **UBL-TR XML'i ve karekod payload'ı det
 
 ### 7.4 OCR bağımlılığı benchmark'ı
 
-V1'de ayrı OCR motoru yoktur; bu bir hipotezdir. [N07](../research/notes/07-observability-evals-document-parsing.md) §6: 515 belgelik set (dev %30, kilitli holdout %70), pipeline'lar P0 deterministik … P5 OCR→LLM. Ana metrik **silent error rate**. Nottaki sınıf dağılımı fatura ağırlıklıdır; müşteri firmalardan toplanan belge türlerine göre yeniden ağırlıklandırılmalıdır (öneri; kanonik liste PoC planında). OCR, en iyi LLM hattı bir iş sınıfında aşağıdakileri sağlayamıyor **ve** OCR'lı hat anlamlı iyileştiriyorsa (hatada en az %30 göreli düşüş veya eşiğin geçilmesi) eklenir:
+V1'de ayrı OCR motoru yoktur; bu bir hipotezdir. [N07](../research/notes/07-observability-evals-document-parsing.md) §6: 515 belgelik set (dev %30, kilitli holdout %70), pipeline'lar P0 deterministik … P5 OCR→LLM. Ana metrik **silent error rate**. Nottaki sınıf dağılımı fatura ağırlıklıdır; firmalardan toplanan belge türlerine göre yeniden ağırlıklandırılmalıdır (öneri; kanonik liste PoC planında). V1 geliştirme ve değerlendirmesi yalnız sentetik veri kullanır. OCR, en iyi LLM hattı bir iş sınıfında aşağıdakileri sağlayamıyor **ve** OCR'lı hat anlamlı iyileştiriyorsa (hatada en az %30 göreli düşüş veya eşiğin geçilmesi) eklenir:
 
 | Metrik | Başlangıç eşiği |
 |---|---|
@@ -458,7 +460,7 @@ Ek tetikleyiciler: verinin buluta çıkması yasak; maliyet hedefi aşımı; gü
 
 ### 8.1 Fixture formatı
 
-Vitest ve üstünde ince bir katman (tohum verisi ve durum doğrulamaları). Fixture = **tohumlanmış iki tenant'lı profesyonel hizmet verisi (firmalar, iş dosyaları, görevler, beklenen belgeler, bulgular) + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
+Vitest ve üstünde ince bir katman (tohum verisi ve durum doğrulamaları). Fixture = **tohumlanmış iki tenant'lı sentetik veri (firmalar ve ilişkileri, projeler, görevler, belge talepleri, inceleme notları; profesyonel hizmetler pack etiketleriyle) + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
 
 ```ts
 type Scenario = {
@@ -506,7 +508,7 @@ Hard %100 kapıları: authorization, tenant isolation, duplicate action (D-056);
 | **Model, runtime, prompt veya module manifest değişikliği** | Tam canlı suite, `trials ≥ 5`, eski/yeni yan yana |
 | Gece | Sağlayıcı drift kontrolü |
 
-Sonuçlar model ID, prompt hash, tool schema hash ve commit ile saklanır. Üretim hatası anonimleştirilip senaryo olur. promptfoo yalnız model karşılaştırma/red-team aracı olabilir; regresyon kapısı ona bağlanmaz ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.1).
+Sonuçlar model ID, prompt hash, tool schema hash ve commit ile saklanır. V1 geliştirmede ve eval'de yalnız sentetik veri kullanılır; pilot şirket platformu V1 sonrasında kendi verisiyle test eder. Gerçek kullanımda görülen hata sentetik veriyle senaryoya çevrilir. promptfoo yalnız model karşılaştırma/red-team aracı olabilir; regresyon kapısı ona bağlanmaz ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.1).
 
 ---
 
@@ -544,7 +546,7 @@ Açık sorular:
 2. BYOK anahtarını saklayıp adına çağrı yapmak sağlayıcı koşullarında açıkça izinli mi [UNVERIFIED].
 3. AI kullanımını müşteriye kalem kalem yansıtan fiyatlandırma OpenRouter §7'ye girer mi?
 4. Standart API saklama süresi: iki resmi metin farklı ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7).
-5. KVKK yurt dışı aktarım mekanizması (D-090); hukuk danışmanlığı şimdi başlar, gerçek müşteri verisinden (M3) önce tamamlanır.
+5. KVKK yurt dışı aktarım mekanizması (D-090); hukuk danışmanlığı şimdi başlar, gerçek veriyle pilot testinden önce tamamlanır.
 6. Connector veri politikası (D-082) uygulaması: öneri, her veri parçasında `llmAllowed` ve saklama etiketi; context engine'e girişte uygulanır ([N10](../research/notes/10-platform-api-access-constraints.md) §F4).
 7. Türkçe belge ve sorgu kalitesi hiçbir araçta ölçülmedi.
 8. Yüksek riskli alan tanımı hangi iş action'larını kapsıyor (D-053, DECISION_REVIEW Ek B)?

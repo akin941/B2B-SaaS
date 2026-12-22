@@ -14,18 +14,18 @@ Brief'teki tipler ayrı depolar değildir; çoğu aynı tabloların `type`/`scop
 
 | Tip | Bu üründe nedir | Nerede | Aşama (öneri) |
 |---|---|---|---|
-| Organizational | Şirketin kendine özgü bilgisi: politika, terim, çalışma biçimi | `memory_fact` scope=organization + doğrulanmış politika kayıtları + belgeler | M2 (B7) |
-| Semantic | Zamana görece dayanıklı olgular ("X müşteri firması belgelerini ayın ilk haftasında toplu gönderir") | `memory_fact` type=semantic | M2 (B7) |
-| Episodic | Ne oldu: konuşma, e-posta, belge, iş dosyası geçmişi | `episode` (kaynak kaydı); run günlüğü ayrı | M2 (B7), sınırlı: konuşma ve belge referansı |
+| Organizational | Şirketin kendine özgü bilgisi: politika, terim, çalışma biçimi | `memory_fact` scope=organization + doğrulanmış politika kayıtları + belgeler | M2 (B6) |
+| Semantic | Zamana görece dayanıklı olgular ("X firması belgelerini ayın ilk haftasında toplu gönderir") | `memory_fact` type=semantic | M2 (B6) |
+| Episodic | Ne oldu: konuşma, e-posta, belge, proje geçmişi | `episode` (kaynak kaydı); run günlüğü ayrı | M2 (B6), sınırlı: konuşma ve belge referansı |
 | Procedural | İş nasıl yapılır: adımlar, tercih edilen yöntem | `memory_fact` type=procedural; yürütülen kurallar ise kontrol listesi, workflow ve politika konfigürasyonudur | M3, yalnız insan onaylı |
-| Operational | Güncel iş durumu: görev durumu, son tarih, belge durumu, açık bulgu | **Memory değil**; domain tabloları + query layer | Memory değil; SQL ile M1'den |
-| User | Kullanıcı tercihi: dil, rapor biçimi | `memory_fact` scope=user veya yapılandırılmış ayar | M2 (B7) |
-| Customer | Müşteri firmaya dair nitel bilgi, inceleyen uzmanın notu | `memory_fact`, subject = karşı taraf firma veya iş dosyası referansı | M2 (B7) |
+| Operational | Güncel iş durumu: görev durumu, son tarih, belge talebi durumu, inceleme durumu | **Memory değil**; domain tabloları + query layer | Memory değil; SQL ile M1'den |
+| User | Kullanıcı tercihi: dil, rapor biçimi | `memory_fact` scope=user veya yapılandırılmış ayar | M2 (B6) |
+| Customer | Firmaya dair nitel bilgi, inceleyenin notu | `memory_fact`, subject = firma veya proje referansı | M2 (B6) |
 | Decision | Kim, neyi, neden karar verdi | `memory_fact` type=decision + onay/audit kaydı referansı | M3, basit |
-| Temporal | "Şu an" ve "X tarihinde" doğru olan | Ayrı depo değil; fact modelindeki iki zaman ekseni | M2 (B7), fact modeliyle |
+| Temporal | "Şu an" ve "X tarihinde" doğru olan | Ayrı depo değil; fact modelindeki iki zaman ekseni | M2 (B6), fact modeliyle |
 | Graph-based | Varlıklar arası çok adımlı ilişki (ör. firma ilişkileri) | İlişkiler zaten tablolarda; fact'te subject/object referansı + recursive CTE | Sonra; graph DB yok |
 
-Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) B7 artımı firma ve kullanıcı fact'lerini hybrid retrieval ile getirir; PoC-7'ye bağlıdır ve gecikirse M3'e kayar. Diğer tiplerin eşlemesi yol haritasında yazılı değildir.
+Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) B6 artımı "rapor ve hafıza"dır: rapor taslağı proje kayıtlarından üretilir ve hafızaya bağlı değildir; hafıza kısmı (firma ve kullanıcı fact'leri, hybrid retrieval) PoC-7'ye bağlıdır ve gecikirse M3'e kayar. Diğer tiplerin eşlemesi yol haritasında yazılı değildir.
 
 "Operational" ve ilişki bilgisinin büyük kısmı zaten normalize iş verisidir; bunları memory'ye kopyalamak bayat ve çelişkili ikinci kaynak üretir.
 
@@ -33,7 +33,7 @@ Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVE
 
 ## 2. Sert kural: iş olguları memory'den okunmaz
 
-**Görev durumu, son tarih, belge durumu, bulgu durumu, iş dosyası durumu ve her türlü tutar SQL kayıtlarından okunur; semantic memory'den asla.**
+**Görev durumu, son tarih, belge talebi durumu, inceleme durumu, proje durumu ve her türlü tutar SQL kayıtlarından okunur; semantic memory'den asla.**
 
 Uygulama (tek bir prompt cümlesine güvenilmez):
 
@@ -42,7 +42,7 @@ Uygulama (tek bir prompt cümlesine güvenilmez):
 3. Context engine memory'yi "arka plan bilgisi" etiketiyle verir; sayısal iddia `data.query` sonucuyla desteklenir.
 4. Eval: memory'de bilinçli eski bir son tarih veya belge durumu varken cevap güncel kayıttan gelmelidir.
 
-İstisna: bir **karar** veya **söz** olarak anılan değer ("Ekim toplantısında müşteri firmaya ek süre sözü verildi") decision fact olabilir; yürürlükteki son tarih yine görev kaydından gelir.
+İstisna: bir **karar** veya **söz** olarak anılan değer ("Ekim toplantısında firmaya ek süre sözü verildi") decision fact olabilir; yürürlükteki son tarih yine görev kaydından gelir.
 
 ---
 
@@ -297,7 +297,7 @@ Cognee, Letta, LangMem V1 bağımlılığı değildir ([N03](../research/notes/0
 
 ## 10. Evaluation ve PoC (PoC-7)
 
-Golden set: iki tenant'lı sentetik profesyonel hizmet verisi üzerinde, gerçek veri içermeyen TR, EN ve karışık senaryolar (firma olguları, iş dosyası geçmişi, inceleme notları); zamanla değişen olgular, çelişkiler, silme talepleri, çapraz tenant, departman ve ekip saldırı sorguları. Eşikler tahmindir, literatür standardı değildir ([N03](../research/notes/03-memory-and-retrieval.md) §7.3).
+Golden set: iki tenant'lı sentetik veri üzerinde TR, EN ve karışık senaryolar (firma olguları, proje geçmişi, inceleme notları); geliştirme ve değerlendirmede gerçek veri kullanılmaz; zamanla değişen olgular, çelişkiler, silme talepleri, çapraz tenant, departman ve ekip saldırı sorguları. Eşikler tahmindir, literatür standardı değildir ([N03](../research/notes/03-memory-and-retrieval.md) §7.3).
 
 | Metrik | Önerilen eşik |
 |---|---|

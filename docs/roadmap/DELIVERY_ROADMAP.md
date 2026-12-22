@@ -1,6 +1,6 @@
 # Revised Delivery Roadmap — AI Business OS
 
-Durum: Proposed — owner kararlarıyla (D-107, D-108) yeniden yazıldı, 2026-12-22
+Durum: owner kararları ve domain keşfi cevaplarıyla güncellendi (D-107 – D-110), 2026-12-22
 
 ## Özet
 
@@ -8,6 +8,7 @@ Bu sürüm iki owner kararına göre yeniden yazıldı:
 
 - **D-107:** ilk dikey profesyonel hizmet şirketleridir; pilot, mevcut şirkete benzeyen firmalardır. Mevcut iç sisteme özgü analiz araçları, denetim algoritmaları ve sektörel iş mantığı kapsam dışıdır.
 - **D-108:** tek insan geliştirici ve ürün sahibi vardır; geliştirme Claude Code ve paralel ajanlarla yürür; ChatGPT bağımsız inceleme desteği verir. Kesin pilot tarihi yoktur.
+- **D-110:** domain keşfi tamamlandı. Çekirdek sektörden bağımsızdır: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon ve audit. Sektör dili pack'te etiket olarak yaşar. Pilot şirket platformu geliştirme sırasında kullanmaz; V1 tamamlanınca kendi verisiyle test eder.
 
 Bu yüzden yol haritasında **insan-hafta tahmini yoktur**. İş, gösterilebilir küçük artımlara bölünmüştür; takvim tahmini ilk artımlarda ölçülen hızdan üretilecektir.
 
@@ -43,12 +44,11 @@ Bunların dışındaki her şey (uygulama, test, mekanik dönüşüm, doküman, 
 
 ```mermaid
 flowchart LR
-  P0["Phase 0<br/>Araştırma ve kararlar"] --> DK["Domain keşfi<br/>ve PRD"]
+  P0["Phase 0<br/>Araştırma, kararlar,<br/>domain keşfi, PRD"] --> M1
   P0 --> RP["Runtime PoC'si<br/>PoC-0 ve PoC-1"]
-  DK --> M1["M1<br/>İnce dikey dilim"]
-  RP -->|"yalnız AI artımları"| M1
+  RP -->|"yalnız AI artımları"| M1["M1<br/>İnce dikey dilim"]
   M1 --> M2["M2<br/>İlk satılabilir akış"]
-  M2 --> M3["M3<br/>Pilot"]
+  M2 --> M3["M3<br/>V1 ve pilot testi"]
   M3 --> M4["M4<br/>Ticari SaaS hazırlığı"]
   M4 --> M5["M5<br/>Otonom operasyonlar"]
   M5 --> M6["M6<br/>İkinci pack ve büyüme"]
@@ -59,35 +59,34 @@ flowchart LR
 | Faz | Amaç | Büyüklük | Önkoşul |
 |---|---|---|---|
 | Phase 0 | Araştırma, karar matrisi, planlar | Tamamlandı; kararlar tek tek değerlendiriliyor | — |
-| Domain keşfi ve PRD | İlk pack'in genel yeteneklerle tanımlanması | Küçük; insan zamanı ağırlıklı | D-107 |
 | Runtime PoC'si | Dört adaylı runtime karşılaştırması | Orta; M1'in platform artımlarıyla paralel | O-01, O-09, API bütçesi |
-| M1 | İnce dikey dilim | 6 artım | O-06, O-07, O-08; AI artımları için PoC-1 |
-| M2 | İlk satılabilir akış | 6–7 artım | M1 kapıları; PoC-5 ve PoC-6; hafıza için PoC-7 |
-| M3 | Pilot | 6–7 artım | M2 kapıları; PoC-8; hukuki hazırlık |
+| M1 | İnce dikey dilim | 6 artım | Teknoloji kararları verildi; AI artımları için PoC-1 ve API bütçesi |
+| M2 | İlk satılabilir akış | 6 artım | M1 kapıları; PoC-5 ve PoC-6; hafıza için PoC-7 |
+| M3 | V1'in tamamlanması ve pilot testi | 6 artım ve pilot testi | M2 kapıları; PoC-8; pilot testi için hukuki hazırlık |
 | M4 | Ticari SaaS hazırlığı | Pilot verisine göre | Pilot geri bildirimi |
 | M5 | Otonom operasyonlar | Pilot verisine göre | M4 |
 | M6 | İkinci pack ve büyüme paketi | — | Pazar ve platform onayları |
 
 Artım sayıları kapsam göstergesidir; süre değildir.
 
-## 3. Domain keşfi
+## 3. Domain keşfinin sonucu
 
-Owner'ın notu: mevcut şirket yalnız bir denetim firması değil, aracı ihracatçı ve dış ticaret sermaye şirketidir; bu kavram mevcut sistemde oturmamıştır. İlk pack bu hatayı tekrarlamamalıdır.
+Owner'ın düzeltmesi: ürün mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir; onun sektörel terminolojisi, analiz araçları, denetim algoritmaları ve özel iş mantığı çekirdeğe taşınmaz. Keşif soruları owner tarafından yanıtlandı (D-110).
 
-Keşfin amacı pilot şirketin süreçlerini ürüne taşımak değil, **başka profesyonel hizmet şirketlerinde de geçerli olan ortak çekirdeği** ayırmaktır. Beklenen çıktı: ortak yetenek listesi, pilot şirkete özgü olup konfigürasyonla karşılanacaklar ve kapsam dışı kalacaklar.
-
-Ön hipotez (keşifle doğrulanacak): ortak çekirdek altı yetenekten oluşur.
-
-| Yetenek | Genel karşılığı |
+| Konu | Karar |
 |---|---|
-| Karşı taraf firmalar | Müşteri ve ilişkili firmalar; çok seviyeli, türü olan ilişkiler; çalışma durumu |
-| İş dosyası | Bir firma için, bir dönemde yürütülen iş; ekip, durum, son tarih |
-| Beklenen ve gelen belgeler | İş dosyasına göre beklenen belge listesi; geldi, eksik, uygulanamaz |
-| İnceleme ve bulgu | Belge veya kayıt üzerinde inceleme, bulgu, risk işareti |
-| Görev ve atama | Kontrol listeleri, görevler, sorumlular |
-| Raporlama | Dönem ve firma bazında durum |
+| CRM | Firma kaydı ve firmalar arasında **türü olan ilişkiler**; çok seviyeli yapılar desteklenir; ilişki türleri konfigürasyondur |
+| İş yönetimi | Temel birim **proje ve görev**; kontrol listeleri; dönemsel işler şablondan tekrar eden proje olarak açılır |
+| Belge yönetimi | **Belge talebi listesi** çekirdekte, genel bir yetenek: herhangi bir projeye veya firmaya bağlanır; "istendi, geldi, uygulanamaz" durumları; hangi belgelerin isteneceği pack şablonundan gelir |
+| İnceleme | Çekirdekte yalnız sektörden bağımsız **inceleme ve onay adımı** ile notlar. Bulgu ve risk işareti çekirdek kaydı değildir; pack konfigürasyonudur (özel alan, etiket, kontrol listesi maddesi) |
+| Terminoloji | Çekirdek nötr adlar kullanır (firma, proje, görev, belge talebi). Sektör dili pack'te etiket olarak tanımlanır; örneğin profesyonel hizmetler pack'i projeye "iş dosyası" der |
+| Dış kullanıcı | M3'te, sınırlı: müşteri firmanın kullanıcısı yalnız kendi firmasının belge taleplerini görür ve belge yükler |
+| Zaman kaydı ve hizmet faturası | V1 kapsamı dışında; e-belge entegrasyonu da ertelendi |
+| Pilot | Pilot şirket platformu geliştirme sırasında kullanmaz; mevcut uygulamasıyla çalışmaya devam eder. V1 tamamlanınca kendi verisiyle test edilir |
+| Veri taşıma | Boş başlanır; mevcut sisteme özgü bir taşıma aracı yazılmaz |
+| Öncelikli sorunlar | Dördü de: işlerin durumunu görmek, görev dağıtımı ve takip, belge toplama ve eksik takibi, rapor ve özet hazırlamak |
 
-Her gereksinim şu sorudan geçer: **başka bir profesyonel hizmet şirketi de bunu ister mi?** Geçmeyen ya tenant konfigürasyonuna iner (özel alan, belge tipi, kontrol listesi şablonu) ya da kapsam dışı kalır. Pilot şirkete özgü analiz araçları kendi mevcut sisteminde kalır.
+Her yeni gereksinim şu sorudan geçmeye devam eder: **başka bir şirket de, başka bir sektörde de bunu ister mi?** Geçen çekirdeğe, yalnız profesyonel hizmetlerde geçerli olan pack'e, yalnız pilot şirkete özgü olan tenant konfigürasyonuna gider veya kapsam dışı kalır.
 
 ## 4. Runtime PoC'si ve M1'e hazırlık
 
@@ -97,24 +96,24 @@ Kapsam ve öncelik: [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md
 - **M1'e alınanlar:** tenant izolasyonu, modül sözleşmesi ve veri keşfi, `ProposedAction` ve auth denemesi M1'in artımlarıdır; kabul kriterleri M1 kapısıdır.
 - **Sonraki kapılar:** PoC-5 ve PoC-6 M2'yi, PoC-7 yalnız M2'nin hafıza özelliğini, PoC-8 M3'ü kapılar. PoC-9 sürekli ölçümdür.
 
-Aynı dönemde, koddan bağımsız ve insan zamanı gerektiren işler: Anthropic ve OpenRouter'a yazılı koşul soruları; KVKK danışmanlığı; belge benchmark'ı için örnek belgelerin toplanması.
+Aynı dönemde, koddan bağımsız ve insan zamanı gerektiren işler: runtime PoC'si için sağlayıcı hesapları ve API bütçesi ([RUNTIME_POC_BUDGET](../research/RUNTIME_POC_BUDGET.md)); Anthropic ve OpenRouter'a yazılı koşul soruları; belge benchmark'ı için örnek belgelerin toplanması. KVKK danışmanlığı pilot testinden önce tamamlanır.
 
-**M1 başlamadan hazır olması gerekenler:** kalan owner kararları (O-06, O-07, O-08); kabul edilen kararların ADR'leri; domain keşfinin çıktısı ve PRD; kabul kriterli M1 backlog'u; geliştirme işleyişi ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md)).
+**M1 başlamadan hazır olması gerekenler:** kabul edilen kararların ADR'leri; kabul kriterli M1 backlog'u; geliştirme işleyişi ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md)). Teknoloji kararları verildi ve [PRD](../product/PRD.md) ile [domain modeli](../data/DOMAIN_MODEL.md) keşif cevaplarıyla kesinleşti.
 
 ## 5. Kilometre taşları
 
 ### M1 — İnce dikey dilim
 
-**Gösterilecek senaryo:** İki ayrı şirket (tenant) sisteme girer ve birbirini göremez. Bir yönetici asistana "bu dönem teslim tarihi geçen görevleri ve ilgili müşteri firmaları göster" der; asistan iki modülden veri getirip tablo olarak sunar. "Bu görevleri şu uzmana ata" dediğinde asistan işlemi önizlemeyle önerir, yönetici onaylar, işlem gerçekleşir ve audit kaydına düşer. Yetkisi olmayan kullanıcı aynı isteği yaptığında asistan işlemi öneremez ve nedenini söyler.
+**Gösterilecek senaryo:** İki ayrı şirket (tenant) sisteme girer ve birbirini göremez. Bir yönetici asistana "teslim tarihi geçen görevleri ve ilgili firmaları göster" der; asistan iki modülden veri getirip tablo olarak sunar. "Bu görevleri şu uzmana ata" dediğinde asistan işlemi önizlemeyle önerir, yönetici onaylar, işlem gerçekleşir ve audit kaydına düşer. Yetkisi olmayan kullanıcı aynı isteği yaptığında asistan işlemi öneremez ve nedenini söyler.
 
 | Artım | İçerik | Gösterim | Ajan paralelliği |
 |---|---|---|---|
 | A1 İskelet | Monorepo, CI kapıları (hedefleme gölge modda), staging'e otomatik deploy ve rollback, tenant, kimlik doğrulama, organizasyon ağacı, sızıntı paketinin ilk hâli | İki tenant giriş yapar; biri diğerinin verisine ulaşamaz ve bunu test kanıtlar | Düşük |
 | A2 Yetki | Roller, izin kataloğu, veri kapsamı, "neden erişebiliyor" açıklaması | Aynı ekran iki farklı rolde farklı görünür; açıklama ekranı nedenini gösterir | Düşük |
-| A3 Kayıt ve ilk modül | Action/query kaydı; karşı taraf firmalar modülü (firma, çok seviyeli ilişki, kişi); REST ve arayüz | Firma ağacı tabloda ve detay panelinde | Orta |
-| A4 İkinci modül | İş dosyası ve görevler modülü (dönem, ekip, görev, kontrol listesi) | Bir firmaya iş dosyası açılır, görevler atanır | Orta |
+| A3 Kayıt ve CRM | Action/query kaydı; CRM modülü (firma, türü olan ilişkiler, kişi); REST ve arayüz | Firmalar ve ilişkileri tabloda ve detay panelinde | Orta |
+| A4 İş yönetimi | Proje ve görev modülü (firmaya bağlı proje, ekip, görev, kontrol listesi, son tarih) | Bir firmaya proje açılır, görevler atanır | Orta |
 | A5 Asistan: okuma | Seçilen runtime bağdaştırıcısı, model gateway, tipli sorgu, tablo çıktısı, kullanım defteri | Modüller arası soru yanıtlanır; maliyet defterde görünür | Düşük; PoC-1 sonucu gerekir |
-| A6 Asistan: yazma | `ProposedAction`, üç yazma action'ı (görev oluştur, görev ata, iş dosyası durumunu güncelle), audit | Senaryonun tamamı | Düşük |
+| A6 Asistan: yazma | `ProposedAction`, üç yazma action'ı (görev oluştur, görev ata, proje durumunu güncelle), audit | Senaryonun tamamı | Düşük |
 
 Hızın ilk ölçümü A1–A3 sonunda yapılır (§8).
 
@@ -127,52 +126,54 @@ Hızın ilk ölçümü A1–A3 sonunda yapılır (§8).
 
 ### M2 — İlk satılabilir akış
 
-**Gösterilecek senaryo:** Bir müşteri firma için yeni dönem iş dosyası açılır; sistem beklenen belgeleri listeler. Belgeler yüklendikçe sistem sınıflandırır, alanlarını çıkarır, eksik ve belirsiz olanları işaretler. Uzman belgeleri inceler ve bulgularını yazar. Yönetici asistandan dönem özet raporu ister; asistan iş dosyasındaki kayıtlardan taslağı hazırlar ve her ifadeyi kaynağına bağlar.
+**Gösterilecek senaryo:** Bir firma için şablondan yeni dönem projesi açılır; sistem istenen belgeleri listeler. Belgeler yüklendikçe sistem sınıflandırır, alanlarını çıkarır, eksik ve belirsiz olanları işaretler. Sorumlu kişi belgeleri inceler, onaylar veya geri çevirir ve not düşer. Yönetici asistandan dönem özeti ister; asistan projedeki kayıtlardan taslağı hazırlar ve her ifadeyi kaynağına bağlar.
 
 | Artım | İçerik |
 |---|---|
 | B1 Belgeler | Dosya, sürüm, önizleme, temiz portal rotaları, ön imzalı URL ile yükleme |
-| B2 Beklenen belgeler | Belge tipleri, iş dosyasına göre beklenen liste, "geldi, eksik, uygulanamaz" durumları |
+| B2 Belge talepleri | Belge tipleri; projeye veya firmaya bağlı belge talebi listesi; "istendi, geldi, uygulanamaz" durumları |
 | B3 Document Intelligence | Deterministik ayrıştırma, sınıflandırma, şemaya çıkarım, doğrulama, inceleme kuyruğu; güvenilmeyen içerik etiketi (taint) |
-| B4 İnceleme ve bulgu | İnceleme kaydı, bulgu, risk işareti (kurallar tenant konfigürasyonu; pilot şirkete özgü algoritma yok) |
-| B5 Konfigürasyon | Özel alanlar, görünüm ve form ayarları; **Industry Pack v0 "profesyonel hizmetler"** (roller, izinler, iş dosyası türleri, kontrol listesi şablonları, belge tipleri ve şemaları) |
-| B6 Veri içe aktarma | Firma, kişi ve açık iş dosyaları için CSV/Excel içe aktarma |
-| B7 Rapor ve hafıza | Kaynak gösteren dönem raporu taslağı: iş dosyası kayıtlarından üretilir, hafızaya bağlı değildir. Hafıza kısmı (firma ve kullanıcı fact'leri, hybrid retrieval) PoC-7'ye bağlıdır; gecikirse yalnız o kısım M3'e kayar |
+| B4 İnceleme ve onay | Belge veya kayıt üzerinde sektörden bağımsız inceleme ve onay adımı, notlar |
+| B5 Konfigürasyon ve pack | Özel alanlar, etiketler, görünüm ve form ayarları, proje şablonları ve tekrar; **Industry Pack v0 "profesyonel hizmetler"**: terminoloji etiketleri, roller, proje türleri, kontrol listesi ve belge talebi şablonları, bulgu ve risk için özel alan ve etiket tanımları |
+| B6 Rapor ve hafıza | Kaynak gösteren dönem özeti taslağı: proje kayıtlarından üretilir, hafızaya bağlı değildir. Hafıza kısmı (firma ve kullanıcı fact'leri, hybrid retrieval) PoC-7'ye bağlıdır; gecikirse yalnız o kısım M3'e kayar |
 
 **Kabul kapıları:**
 - Akış, asistanla ve asistansız uçtan uca tamamlanıyor.
 - Belge çıkarımı PoC-6'da belirlenen eşikleri tutuyor; her çıkarılan alan kaynağına bağlanıyor.
 - Pack kaldırılıp yeniden uygulandığında veri kaybı sıfır.
-- Pack içeriğinde pilot şirkete özgü hiçbir iş mantığı yok; "başka bir profesyonel hizmet şirketi de ister mi?" denetiminden geçmiş.
+- Çekirdekte sektöre özgü ad veya kavram yok; sektör dili yalnız pack etiketlerinde. Pack içeriğinde pilot şirkete özgü iş mantığı yok.
+- Pack kaldırıldığında çekirdek modüller nötr adlarıyla çalışmaya devam ediyor.
 
 Bu aşamada swarm gerçek hız verir: modüller ve ekranlar, sözleşmeleri hazır olduğu için paralel ilerler.
 
-### M3 — Pilot
+### M3 — V1'in tamamlanması ve pilot testi
 
-**Gösterilecek senaryo:** Pilot şirket sistemi kendi verisiyle kullanır. Kurulumda AI sorular sorarak bir konfigürasyon önerir; yönetici önizleyip onaylar. Eksik belge ajanı her sabah bekleyen belgeleri kontrol edip müşteriye gidecek hatırlatma e-postalarının taslağını hazırlar; son tarih ajanı yaklaşan görevleri sorumlulara bildirir; haftalık durum raporu ajanı yöneticiye özet çıkarır.
+**Gösterilecek senaryo:** Kurulumda AI sorular sorarak bir konfigürasyon önerir; yönetici önizleyip onaylar. Eksik belge ajanı her sabah bekleyen belge taleplerini kontrol edip müşteriye gidecek hatırlatma e-postalarının taslağını hazırlar; son tarih ajanı yaklaşan görevleri sorumlulara bildirir; haftalık durum ajanı yöneticiye özet çıkarır. Müşteri firmanın kullanıcısı giriş yapar, yalnız kendi firmasının belge taleplerini görür ve belge yükler.
 
 | Artım | İçerik |
 |---|---|
 | C1 Ajan çalıştırma | Zamanlanmış ve olay tetiklemeli ajanlar; ince adım günlüğü; durdurma, iptal, bütçe |
 | C2 Otonomi politikası | Risk kademeleri; taint ile birleşim; yüksek riskli alanlarda zorunlu insan onayı |
 | C3 E-posta | Microsoft 365 ve IMAP/SMTP; şirket ajan hesabı ve kullanıcı hesabı ayrı kimlikler |
-| C4 Dış paydaş girişi | Müşteri firmanın kendi belgelerini yüklemesi; yalnız kendi iş dosyalarını görmesi |
+| C4 Dış kullanıcı | Müşteri firmanın kullanıcısı yalnız kendi firmasının belge taleplerini görür ve belge yükler; ayrı yetki kapsamı ve sızıntı testi |
 | C5 Configuration Engine | AI destekli kurulum: pack ve tenant override, önizleme, onay |
-| C6 Operasyon | Otomatik yedek doğrulaması ve geri yükleme provası, tenant dışa aktarma ve kalıcı silme, izleme ve alarm |
-| C7 Hizmet faturası (pilot ihtiyacına bağlı) | Hizmet faturası ve tahsilat takibi; e-belge entegratörü; muhasebeciye dışa aktarım |
+| C6 Operasyon | Güvenli kip, bildirim ve kurtarma mekanizmaları (D-109); otomatik yedek doğrulaması ve geri yükleme provası; tenant dışa aktarma ve kalıcı silme |
 
-**Kabul kapıları:**
+**V1 kabul kapıları (sentetik veriyle):**
 - Dayanıklılık test paketi (çökme, yeniden başlatma, yinelenen yan etki) geçiyor.
-- [SECURITY_ARCHITECTURE](../security/SECURITY_ARCHITECTURE.md) içindeki "gerçek veri öncesi güvenlik kapıları" tamam; bağımsız güvenlik incelemesi yapılmış.
-- Hukuki hazırlık: veri işleme sözleşmeleri, alt işleyen listesi, aydınlatma metinleri.
-- Geri yükleme provası başarılı ve süresi kayıtlı.
-- Pilot başarı ölçütleri ([PRD](../product/PRD.md)) tanımlı ve ölçülüyor.
+- Üç senaryonun (M1, M2, M3) tamamı uçtan uca çalışıyor.
 
-Pilot şirkete özgü analiz araçları ve denetim algoritmaları kendi mevcut sisteminde kalır; pilot, platformun genel pack'ini kullanır.
+**Pilot testi.** Pilot şirket platformu geliştirme sırasında kullanmaz. V1 kabul kapıları geçildikten sonra kendi verisiyle test eder; boş başlanır, veri taşınmaz. Gerçek veri sisteme girmeden önce şunlar tamam olmalıdır:
+- [SECURITY_ARCHITECTURE](../security/SECURITY_ARCHITECTURE.md) içindeki "gerçek veri öncesi güvenlik kapıları"; bağımsız güvenlik incelemesi.
+- Hukuki hazırlık: veri işleme sözleşmeleri, alt işleyen listesi, aydınlatma metinleri.
+- Geri yükleme provası başarılı ve süresi kayıtlı; güvenli kip denenmiş.
+- Pilot başarı ölçütleri ([PRD](../product/PRD.md)) tanımlı.
+
+Pilot şirkete özgü analiz araçları ve denetim algoritmaları kendi mevcut sisteminde kalır.
 
 ### M4 — Ticari SaaS hazırlığı
 
-Self-service kayıt ve otomatik tenant kurulumu; planlar, kullanıcı ve modül hakları, kullanım bazlı faturalama; BYOK; süper admin paneli; SSO; destek süreçleri.
+Self-service kayıt ve otomatik tenant kurulumu; firma ve kişi kayıtları için CSV/Excel içe aktarma; planlar, kullanıcı ve modül hakları, kullanım bazlı faturalama; BYOK; süper admin paneli; SSO; destek süreçleri.
 
 **Kabul kapısı:** bir müşteri insan müdahalesi olmadan kayıt olup ilk iş senaryosunu tamamlayabiliyor; fatura kullanım defteriyle mutabık. **Ön koşul:** tek kişinin dış müşterilere hizmet taahhüdü verebilmesi için destek ve nöbet modeli tanımlanmış (§6).
 
@@ -188,10 +189,10 @@ Agent Studio arayüzü; kısıtlı workflow builder; ek tetikleyiciler; ek conne
 
 | Risk | Önlem |
 |---|---|
-| Tek kişiye bağımlılık: hastalık, izin, olay sırasında ulaşılamama | Yazılı kılavuzlar; otomatik yedek doğrulaması; acil durumda sistemi güvenli duruma alan (ajanları durduran, yazmayı kapatan) tek komut; ikinci bir erişim sahibi belirlenmesi |
+| Tek kişiye bağımlılık: hastalık, izin, olay sırasında ulaşılamama | Güvenli kip, bildirim ve kurtarma mekanizmaları (D-109); yazılı kılavuzlar; ikinci erişim sahibi kararı M4 öncesi yeniden açılır |
 | İnceleme kuyruğunun birikmesi | Eşzamanlı iş sınırı; risk sınıfı; düşük riskli işlerde kapı ve ajan incelemesiyle birleşme |
 | Ajanların makul görünen ama yanlış kod üretmesi | Önce kabul testi; bağımsız inceleyen ajan; test kurcalama denetimi; yüksek riskli yollarda insan incelemesi |
-| Gerçek müşteri verisiyle üretim işletmenin yükü | Pilot önce sahibin kendi şirketiyle; dış müşteri taahhüdü M4'teki destek modeli tanımlanmadan verilmez; özel kurulum ertelenir |
+| Gerçek müşteri verisiyle üretim işletmenin yükü | Geliştirme boyunca yalnız sentetik veri; gerçek veri ilk kez V1 sonrası pilot testinde; dış müşteri taahhüdü M4'teki destek modeli tanımlanmadan verilmez; özel kurulum ertelenir |
 | Veritabanını kendi yönetmenin yükü | Yedek ve geri yükleme provası otomatik; sonuç alarmla bildirilir; yük taşınamaz hâle gelirse yönetilen veritabanına geçiş (O-18) |
 | Karar ve bağlam kaybı (oturumlar arası) | Kararlar ADR'de, görev durumu issue ve PR'da; sohbet hafızasına dayanılmaz |
 | Kapsamın pilot şirkete doğru kayması | D-107'deki genellik sorusu; pack içeriğinin M2 kabul kapısında denetlenmesi |
@@ -235,6 +236,9 @@ Tahmin yöntemi: kalan artım sayısı × ölçülen artım süresi; çekirdek a
 | İşlev | Ertelendiği yer | Neden |
 |---|---|---|
 | Stok, satış, satın alma modülleri | İkinci pack (M6) | İlk dikey profesyonel hizmetler (D-107) |
+| Zaman kaydı, hizmet faturası, e-belge entegrasyonu | V1 sonrası, pilot geri bildirimine göre | Owner kararı (D-110) |
+| Veri içe aktarma | M4 | Pilot boş başlar (D-110) |
+| Bulgu ve risk işareti için çekirdek kayıt türleri | Kapsam dışı; pack konfigürasyonu | Çekirdek sektörden bağımsız (D-110) |
 | Pilot şirkete özgü analiz araçları ve denetim algoritmaları | Kapsam dışı | D-107 |
 | Özel kurulum | Pilot sonrası | Tek kişilik modelde destek yükü |
 | Faturalama arayüzü, self-service kayıt | M4 | Ölçüm ilk günden var; arayüz pilot sonrası |
@@ -254,7 +258,7 @@ Tahmin yöntemi: kalan artım sayısı × ölçülen artım süresi; çekirdek a
 |---|---|
 | Phase 1 Platform Foundation | M1'in A1–A3 artımları, yalnız ilk senaryonun gerektirdiği kadar |
 | Phase 2 AI Core | M1 (runtime, gateway, veri erişimi), M2 (belge, hafıza) |
-| Phase 3 Business Core | M1 ve M2: karşı taraf firmalar, iş dosyası, belgeler. CRM, stok, teklif ve satın alma ikinci pack'e |
+| Phase 3 Business Core | M1 ve M2: CRM, iş yönetimi, belge yönetimi. Stok, teklif ve satın alma ikinci pack'e |
 | Phase 4 Autonomous Operations | M3 (ajan çalıştırma, e-posta), M5 (Studio, workflow builder) |
 | Phase 5 Growth Suite | M6 |
 | Phase 6 Commercial Platform | Pack M2'ye, Configuration Engine M3'e, faturalama M4'e |

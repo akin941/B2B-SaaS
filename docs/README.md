@@ -29,6 +29,7 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 | Build vs adopt | [architecture/BUILD_VS_ADOPT.md](architecture/BUILD_VS_ADOPT.md) |
 | Dağıtım planı | [architecture/DEPLOYMENT_PLAN.md](architecture/DEPLOYMENT_PLAN.md) |
 | Geliştirme işleyişi (CI, tren, swarm) | [process/DEVELOPMENT_WORKFLOW.md](process/DEVELOPMENT_WORKFLOW.md) |
+| Runtime PoC'si API bütçesi | [research/RUNTIME_POC_BUDGET.md](research/RUNTIME_POC_BUDGET.md) |
 
 ## Araştırma notları (ham kaynak)
 
@@ -69,10 +70,14 @@ Owner, 70 kararın toplu onayını vermedi ve sekiz konunun yeniden değerlendir
 
 ## Owner kararları (2026-12-22)
 
-- **D-107 — İlk dikey ve pilot:** profesyonel hizmet şirketleri; pilot owner'ın mevcut şirketi, ona özgü analiz ve denetim mantığı kapsam dışı.
-- **D-108 — Ekip modeli:** tek insan geliştirici ve ürün sahibi, Claude Code ajanları, ChatGPT bağımsız inceleme; pilot tarihi yok, takvim ölçülen hızdan üretilir.
+Kabul edilen kararların tam listesi [DECISION_REVIEW](architecture/DECISION_REVIEW.md) başındadır. Özet:
 
-Bu iki karara göre yol haritası, PRD, domain modeli ve PoC planı yeniden yazıldı. Diğer kararlar Proposed durumundadır.
+- **Kapsam (D-107, D-110):** ürün mevcut iç sistemin yeniden tasarımı değildir. Ortak çekirdek sektörden bağımsızdır: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon, audit. İlk Industry Pack profesyonel hizmet şirketleri içindir; sektör dili pack'te etiket olarak yaşar.
+- **Ekip (D-108):** tek insan geliştirici ve ürün sahibi, Claude Code ajanları, ChatGPT bağımsız inceleme; takvim ölçülen hızdan üretilir.
+- **Teknoloji:** dört adaylı runtime PoC'si (D-040), düz PostgreSQL (D-025), Fastify + Zod (D-021), Vite SPA + React (D-023), OpenRouter birincil aday (D-043), Hetzner Cloud + Docker Compose (D-034), pilotta güvenli kip (D-109).
+- **V1 dışında (D-085, D-110):** zaman kaydı, hizmet faturası, e-belge entegrasyonu, veri taşıma.
+
+[PRD](product/PRD.md) ve [domain modeli](data/DOMAIN_MODEL.md) owner'ın keşif cevaplarıyla kesinleşti. Onay bekleyen tek kalem runtime PoC'sinin ürün API bütçesidir: [RUNTIME_POC_BUDGET](research/RUNTIME_POC_BUDGET.md).
 
 ## Karar durumları
 

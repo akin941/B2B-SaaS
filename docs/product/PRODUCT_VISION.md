@@ -1,6 +1,6 @@
 # Product Vision — AI Business OS (geçici ad)
 
-Durum: Proposed — owner kararlarıyla (D-107, D-108) güncellendi, 2026-12-22
+Durum: owner kararlarıyla (D-107, D-108, D-110) güncellendi, 2026-12-22
 
 ## Vizyon
 
@@ -35,15 +35,21 @@ Araştırma, ajanların iş kayıtlarını oluşturup güncellemesinin büyük E
 
 Bu bir hipotezdir. Pilot şirketin dışında en az birkaç profesyonel hizmet şirketiyle de doğrulanmalıdır; pilot sahibin kendi şirketi olduğu için tek başına yeterli kanıt değildir.
 
-## Hedef müşteri ve pilot (owner kararı, D-107)
+## Çekirdek, pack ve pilot (owner kararları, D-107 ve D-110)
 
-İlk dikey profesyonel hizmet şirketleridir: denetim, danışmanlık, mali müşavirlik gibi, müşteri firmalar için dönemsel iş yürüten, belge toplayıp inceleyen ve bunu bugün dağınık klasörler, e-posta ve Excel ile yapan firmalar. İlk Industry Pack bu firmalar içindir.
+**Bu ürün, mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir.** O sistemin sektörel terminolojisi, analiz araçları, denetim algoritmaları ve özel iş mantığı platformun çekirdeğine taşınmaz.
 
-Pilot, owner'ın mevcut şirketidir ve yalnız gerçek ihtiyacı anlamak ve platformu test etmek içindir. Ürün o şirketin mevcut sisteminin kopyası olmaz: ona özgü analiz araçları, denetim algoritmaları ve sektörel iş mantığı kapsam dışıdır. Pack, pilot şirketin süreçleriyle değil genel yeteneklerle tanımlanır; geliştirilen ortak modüller (karşı taraf firmalar, iş dosyası, belgeler, görevler) başka sektörlerde de yeniden kullanılabilir olmalıdır.
+**Ortak çekirdek** farklı sektörlerde kullanılabilecek yeteneklerden oluşur: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon ve audit. Çekirdek nötr adlar kullanır: firma, kişi, proje, görev, belge, belge talebi.
+
+**Sektör dili pack'te yaşar.** Bir Industry Pack; terminoloji etiketlerini, rolleri, proje türlerini, kontrol listesi ve belge talebi şablonlarını ve sektöre özgü alanları veri olarak taşır. İlk pack profesyonel hizmet şirketleri içindir: müşteri firmalar için dönemsel iş yürüten, belge toplayıp inceleyen ve bunu bugün dağınık klasörler, e-posta ve Excel ile yapan firmalar.
+
+**Pilot.** Owner'ın mevcut şirketi pilottur, ancak platformu geliştirme sırasında kullanmaz; V1 tamamlanınca kendi verisiyle test eder. Amaç gerçek ihtiyacı anlamak ve platformu sınamaktır; o şirkete özgü araçlar kendi mevcut sisteminde kalır.
+
+Bir gereksinimin nereye gideceği üç soruyla belirlenir: başka sektörlerde de geçerliyse çekirdeğe; yalnız profesyonel hizmetlerde geçerliyse pack'e; yalnız tek bir şirkete özgüyse tenant konfigürasyonuna gider veya kapsam dışı kalır.
 
 ## Başarı nasıl görünür
 
-- **Pilot (M3):** pilot şirket dönemsel iş dosyalarını, beklenen belgelerin takibini ve incelemelerini sistemde yürütüyor; ajanların hazırladığı hatırlatma ve rapor taslaklarının kabul oranı ile kazanılan süre ölçülüyor.
+- **V1 ve pilot testi (M3):** işlerin durumu tek yerden görülüyor, görevler dağıtılıp izleniyor, belge talepleri ve eksikler takip ediliyor, rapor ve özet taslakları kayıtlardan üretiliyor. Pilot testinde ajanların hazırladığı hatırlatma ve özet taslaklarının kabul oranı ile kazanılan süre ölçülüyor.
 - **Ticari (M4):** bir müşteri insan müdahalesi olmadan kayıt olup ilk iş senaryosunu tamamlıyor; görev başına AI maliyeti fiyatlandırmayla uyumlu.
 - **Platform:** ikinci dikey (ör. ticaret ve dağıtım), çekirdeğe dokunmadan yalnız yeni modüller ve yeni bir pack ile eklenebiliyor. Ortak modüllerin yeniden kullanılabilirliği ancak o zaman kanıtlanmış olur.
 

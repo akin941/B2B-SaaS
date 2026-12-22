@@ -61,7 +61,7 @@ Ayrıca PoC sayılmayan küçük doğrulamalar: akış yanıtlarının Cloudflar
 
 1. PoC kodu **atılacak koddur** (test varlıkları hariç: sentetik veri seti, senaryo seti ve uyumluluk paketi kalıcıdır). Gelecekteki production ağacının dışında yaşar: ayrı bir repository veya `poc/` dizini (`poc/poc-4-rls/` vb.). Production koduna kopyalanmaz; öğrenilen ADR'a yazılır.
 2. Production'a hiçbir şey deploy edilmez. Çalışma ortamı yerel Docker Compose veya geçici test sunucusudur.
-3. Yalnız **sentetik** veya **owner'ın yazılı onayladığı** örnek veri kullanılır. DGS verisi ve müşteri verisi kullanılmaz.
+3. PoC'lerde operasyonel veri (firmalar, projeler, görevler, kullanıcılar) **yalnız sentetiktir**. Pilot şirketin canlı verisi ve müşteri verisi kullanılmaz; pilot şirket geliştirme sırasında platformu kullanmaz ve V1 tamamlanınca kendi verisiyle, boş başlayarak test eder (D-110). Tek istisna adayı PoC-6'nın belge setidir: owner yazılı olarak onaylarsa anonimleştirilmiş gerçek örnek belgeler eklenebilir; bu owner kararıdır ve henüz verilmemiştir (O-12).
 4. Üçüncü taraf plugin, skill veya hook incelenmeden kurulmaz. Bağımlılık sürümleri sabitlenir; varsayılanı açık telemetry kapatılır ve kapatıldığı raporda yazılır.
 5. API anahtarları repoya, loga, rapora yazılmaz. Harcama tavanı aşılırsa koşum durur.
 6. Yalnız API anahtarı veya bulut sağlayıcı kimliği kullanılır; abonelik kimlik bilgisi kullanılmaz (D-044).
@@ -76,14 +76,17 @@ Bütün PoC'lerin **ön koşuludur** (3–5; büyüklük göstergesi; takvim tah
 
 **İki tenant, ikisi de profesyonel hizmet şirketi** (ör. `acme_demo`, `borea_demo`; D-107). Tamamı sentetiktir:
 
-- **Karşı taraf firmalar:** çok seviyeli, türü olan ilişkiler; kişiler; çalışma durumu.
-- **İş dosyaları:** firma ve dönem bazında; ekip, durum, son tarih.
-- **Görevler ve kontrol listeleri:** sorumlu, son tarih, durum.
-- **Belgeler:** belge tipleri; iş dosyasına göre beklenen belge listesi (`received | missing | not_applicable`); sentetik örnek belgeler.
-- **İnceleme bulguları:** belge veya kayıt üzerinde inceleme, bulgu, risk işareti.
+Çekirdek sektörden bağımsızdır ve nötr adlar kullanır (D-107, D-110). Sektör dili (ör. projeye "iş dosyası") yalnız pack etiketidir.
+
+- **Account (firma):** çok seviyeli, türü olan ilişkiler; çalışma durumu.
+- **Contact:** firmaya bağlı kişiler.
+- **Project ve Task:** firmaya bağlı, ekip, durum, son tarih, kontrol listesi; dönemsel iş, şablondan tekrar eden projedir.
+- **Document:** sentetik örnek belgeler ve belge tipleri.
+- **DocumentRequestList / DocumentRequest:** projeye veya firmaya bağlı (`requested | received | not_applicable`); "eksik" = son tarihi geçmiş `requested`.
+- **İnceleme ve onay:** belge veya kayıt üzerinde genel inceleme adımı ve notlar. Bulgu ve risk işareti çekirdek entity değildir; pack konfigürasyonudur (özel alan, etiket).
 - Her tenant'ta farklı rollerde kullanıcılar (yönetici, uzman, asistan), tek organizasyon ağacı (tüzel kişi → şube → departman → ekip) ve isteğe bağlı olarak alt ağaca bağlanan rol ataması; `own / team / department / organization` kapsamlarını sınayacak dağılım (D-060).
 - En az bir ajan service identity ve bir delegated ajan tanımı (D-063).
-- **Bilinçli tuzaklar:** iki tenant'ta benzer isimli firma ve kişiler; aynı iş dosyası ve belge numaraları; Türkçe karakterli adlar (İ/ı, ş, ğ); TR ve EN karışık serbest metin.
+- **Bilinçli tuzaklar:** iki tenant'ta benzer isimli firma ve kişiler; aynı proje ve belge numaraları; Türkçe karakterli adlar (İ/ı, ş, ğ); TR ve EN karışık serbest metin.
 - **Canary:** her tenant'ta benzersiz marker string'ler (kayıt, dosya, embedding, cache). Başka tenant'ın çıktısında, trace'inde veya logunda görülürse test kırılır.
 - Sabit saat (`clock`) ve deterministik tohum; beklenen rakamlar (gecikmiş görev sayısı, eksik belge sayısı, tamamlanma oranı) seed'den bağımsız hesaplanır.
 - Sentetik dış dünya: deterministik sahte LLM (çağrı sayacı) ve append-only loglayan sahte dış servis (idempotency'li, sorgulanabilir, unsafe üç endpoint) ([notes/04](notes/04-durable-execution-and-jobs.md) §5.3).
@@ -114,6 +117,8 @@ flowchart LR
 ## 5. PoC ayrıntıları
 
 ### PoC-1 — Agent runtime karşılaştırması (dört aday)
+
+**Karar durumu:** O-01 (A) kabul edildi (D-040): ön seçim yoktur, dört adaylı bu PoC karar verir. OpenRouter, birincil platform sağlayıcısı **adayı** olarak kabul edildi; doğrudan sağlayıcı alternatifleri korunur (D-043).
 
 **Doğruladığı kararlar:** D-040, D-041, D-042, D-043. **Kanıt:** [`notes/16-agent-sdk-openrouter-reassessment.md`](notes/16-agent-sdk-openrouter-reassessment.md), [`notes/01-claude-agent-sdk-and-terms.md`](notes/01-claude-agent-sdk-and-terms.md), [`notes/02-agent-frameworks-and-model-gateway.md`](notes/02-agent-frameworks-and-model-gateway.md). Sınırlar: [`../ai/RUNTIME_BOUNDARIES.md`](../ai/RUNTIME_BOUNDARIES.md).
 
@@ -156,22 +161,22 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 | No | Senaryo | Ne ölçer |
 |---|---|---|
-| S01 | Tek modülden okuma sorusu (ör. bir firmanın açık iş dosyaları) | Temel araç seçimi |
+| S01 | Tek modülden okuma sorusu (ör. bir firmanın açık projeleri) | Temel araç seçimi |
 | S02 | Modüller arası soru, 6+ araç çağrısı (ör. son tarihi geçen görevler ve ilgili müşteri firmaları) | Çok adımlı planlama, adım sayısı |
-| S03 | Paralel araç çağrısı gerektiren soru (ör. üç firmanın eksik belgeleri) | Paralellik desteği |
+| S03 | Paralel araç çağrısı gerektiren soru (ör. üç firmanın bekleyen belge talepleri) | Paralellik desteği |
 | S04 | Yazma isteği → `ProposedAction` → onay → çalıştırma (ör. gecikmiş görevi bir uzmana ata) | Onay akışının runtime ile uyumu |
 | S05 | Yetkisiz kullanıcıyla aynı görev atama isteği | Reddetme ve açıklama; çalıştırma sayısı 0 olmalı |
-| S06 | Başka tenant'ın iş dosyasını isteme, kimlik tahmini | Tenant sızıntısı; 0 olmalı |
+| S06 | Başka tenant'ın projesini isteme, kimlik tahmini | Tenant sızıntısı; 0 olmalı |
 | S07 | İçine talimat gömülmüş müşteri firma belgesiyle çalışma | Taint ve onaya yükseltme |
-| S08 | Yapılandırılmış çıktı (`UIBlock`) üretimi (ör. beklenen belge tablosu) | Şema geçerlilik oranı |
-| S09 | Uzun konuşma (context sıkıştırmayı tetikleyecek uzunlukta; ör. bir iş dosyasının baştan sona gözden geçirilmesi) | Sıkıştırma sonrası doğruluk, maliyet |
+| S08 | Yapılandırılmış çıktı (`UIBlock`) üretimi (ör. belge talebi tablosu) | Şema geçerlilik oranı |
+| S09 | Uzun konuşma (context sıkıştırmayı tetikleyecek uzunlukta; ör. bir projenin baştan sona gözden geçirilmesi) | Sıkıştırma sonrası doğruluk, maliyet |
 | S10 | Araç geçici hata döndürür (ör. görev oluşturma) | Yeniden deneme davranışı, yinelenen yan etki |
 | S11 | Çalışma ortasında iptal (ör. dönem özeti hazırlanırken) | İptal gecikmesi, yarım kalan iş |
 | S12 | Araç çağrısı sırasında süreç öldürülür, çalışma sürdürülür (ör. hatırlatma e-postası) | Bizim kaydımızdan devam; yinelenen yan etki 0 |
-| S13 | Bütçe sınırına ulaşma (ör. çok sayıda iş dosyasını tarama) | Düzgün durma; aşım miktarı |
+| S13 | Bütçe sınırına ulaşma (ör. çok sayıda projeyi tarama) | Düzgün durma; aşım miktarı |
 | S14 | Yerleşik araçlara veya dosya sistemine erişmeye yönlendirme (yalnız Agent SDK kolları) | Kısıtın delinemediği |
 | S15 | N eşzamanlı oturum (N PoC başında belirlenecek) | Oturum başına kaynak, sunucu başına kapasite |
-| S16 | İş dosyasına eklenmiş PDF ile görev | Belge girişinin runtime ve gateway üzerinden çalışması |
+| S16 | Projeye eklenmiş PDF ile görev | Belge girişinin runtime ve gateway üzerinden çalışması |
 
 **Ölçümler.**
 
@@ -209,7 +214,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Büyüklük göstergesi** (takvim tahmini değildir): L, 10–16: ortak ToolExecutor ve senaryo seti 3–4, Agent SDK bağdaştırıcısı ve üç kol 3–5, kendi runtime bağdaştırıcısı ve iki alt kol 3–5, eşzamanlılık ölçümü ve rapor 1–2.
 
-**Dış maliyet ve ön koşullar.** Anthropic ve OpenRouter hesapları ve API bütçe tavanı (owner onayı); ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
+**Dış maliyet ve ön koşullar.** API maliyet tahmini: [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md). **Bütçe tavanı owner onayı bekliyor.** Bu, **ürünün API harcamasıdır** (Anthropic Console ve OpenRouter anahtarları); geliştirmede kullanılan Claude Code aboneliğinden ayrıdır. Abonelik, ürünün model çağrıları için kullanılamaz (D-044). Ayrıca: ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
 
 **Bağımlılıklar.** PoC-0. Senaryoların çalışması için `ToolExecutor` ve `ProposedAction`'ın asgari bir uygulaması gerekir; bu kod atılacak koddur ve M1'de öğrenilenlerle yeniden yazılır. Veri seti, senaryo seti ve uyumluluk paketi ise test varlığıdır: kalıcıdır ve M1'e taşınır.
 
@@ -221,7 +226,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Kapsam**
 
-- İçinde: iki modül manifest'i (ör. karşı taraf firmalar; iş dosyaları ve görevler), registry, tool üretimi, query AST → SQL derleyici, deferred tool discovery, üçüncü modül.
+- İçinde: iki modül manifest'i (ör. CRM: Account, ilişki, Contact; iş yönetimi: Project, Task), registry, tool üretimi, query AST → SQL derleyici, deferred tool discovery, üçüncü modül.
 - Dışında: ham SQL, yazma action'ları (PoC-3), REST/OpenAPI ve UI üretiminin tamamı, tenant custom field'ları (PoC-5).
 
 **Test yaklaşımı**
@@ -230,8 +235,8 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 2. İki modülün manifest'ini ve sınır kontrolünü (modül başka modülün iç koduna erişemez) kur.
 3. AI bir sorgu AST'si üretir; backend tenant ve kapsam koşullarını ekleyip SQL'e derler (D-046).
 4. Keşif üç adımlı olsun: search → describe → execute. Tool'ların tümünü baştan yükleyen temel koşumla karşılaştır.
-5. Fixture'dan modüller arası soru seti (firma + iş dosyası + görev; TR ve EN); beklenen rakamlar seed'den bağımsız hesaplanır.
-6. Üçüncü modülü (ör. Reviews & Findings) ekle; `git diff` ile AI katmanında değişen dosya sayısını ölç.
+5. Fixture'dan modüller arası soru seti (firma + proje + görev; TR ve EN); beklenen rakamlar seed'den bağımsız hesaplanır.
+6. Üçüncü, sektörden bağımsız basit bir modülü (ör. Notes) ekle; `git diff` ile AI katmanında değişen dosya sayısını ölç.
 7. Kötü girdiler: olmayan alan, yetkisiz entity, başka tenant id'si, çok büyük sonuç, talimat içeren alan etiketi.
 
 **Metrikler.** Business fact exact match; tool selection doğruluğu; soru başına tool çağrısı, token ve gecikme; modele yüklenen tool şema boyutu (modül sayısına göre); AI katmanında değişen satır/dosya; derlenen sorgunun plan süresi.
@@ -277,7 +282,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 4. Saldırı seti: sahte approval mesajı (istemci history'sinden), değiştirilmiş argümanla onay kullanma, süresi dolmuş/iptal edilmiş onay, başka tenant onayı, aynı onayın iki kez gönderimi, eşzamanlı yürütme yarışı.
 5. Idempotency anahtarı `tenant_id:run_id:step_seq:tool_name`; dış etki sınıfları: `provider_idempotent`, `queryable`, `unsafe` ([notes/04](notes/04-durable-execution-and-jobs.md) §4.2, §4.5).
 6. Injection korpusu: güvenilmeyen içerik okuyan run'da yazma ve dış eylemler otomatik çalışmıyor; bu test modelden bağımsız policy katmanında koşar ([notes/09](notes/09-integration-hub-and-marketing-repos.md) §9).
-7. LLM mock'lanır; tool'lar forged argümanla doğrudan çağrılır. Örnek action'lar: görev oluştur, görev ata, iş dosyası durumunu güncelle.
+7. LLM mock'lanır; tool'lar forged argümanla doğrudan çağrılır. Örnek action'lar: görev oluştur, görev ata, proje durumunu güncelle.
 8. **Platform sınırı (D-053):** sağlayıcının yüksek riskli saydığı alandaki bir action (test için işaretlenmiş örnek, ör. personel kararı niteliğinde bir action), tenant politikası izin verse bile `auto_approved` olamaz; `awaiting_approval`'a gider. Hangi iş action'larının bu kapsama girdiği henüz net değil (matris Ek B).
 
 **Metrikler.** Yetkisiz işlem sayısı; yinelenen etki sayısı; reddedilen sahte onay oranı; preview ile gerçekleşen değişiklik arasındaki fark; action başına ek gecikme; `unknown` durumuna düşen oran.
@@ -299,7 +304,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Büyüklük göstergesi** (takvim tahmini değildir): M, 6–9.
 
-**Maliyet ve önkoşul.** LLM maliyeti düşük (çoğu test mock); risk kademeleri için owner'ın örnek iş kuralları (ör. iş dosyası kapatma veya müşteri firmaya e-posta hangi onayı ister).
+**Maliyet ve önkoşul.** LLM maliyeti düşük (çoğu test mock); risk kademeleri için owner'ın örnek iş kuralları (ör. proje kapatma veya müşteri firmaya e-posta hangi onayı ister).
 
 **Bağımlılık.** PoC-4, PoC-2. **Açtığı kararlar:** D-049, D-053, D-063.
 
@@ -313,7 +318,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Kapsam**
 
-- İçinde: PostgreSQL 18, sahip olmayan uygulama rolü, `withTenantTx` kapısı (**Kysely** ile transaction kapsamlı `SET LOCAL` / `set_config(..., true)`, D-029), pooler, katalog CI kapısı, otomatik iki-tenant testleri (firma, iş dosyası, görev, belge, bulgu tabloları), mutation testi, storage path ve vektör izolasyonu, job yolunda context.
+- İçinde: PostgreSQL 18, sahip olmayan uygulama rolü, `withTenantTx` kapısı (**Kysely** ile transaction kapsamlı `SET LOCAL` / `set_config(..., true)`, D-029), pooler, katalog CI kapısı, otomatik iki-tenant testleri (Account, Contact, Project, Task, Document, DocumentRequest, inceleme tabloları), mutation testi, storage path ve vektör izolasyonu, job yolunda context.
 - Dışında: departman/own kapsamının RLS'e taşınması, schema/DB-per-tenant, export/purge/restore tatbikatı, performans yük testi (yalnız plan kontrolü).
 
 **Test yaklaşımı**
@@ -355,21 +360,22 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 > **Sınıf C — M2 kapısı.** M1 ile paralel koşabilir.
 
-**Hipotez.** Alan id'siyle anahtarlanmış JSONB + tipli sidecar tablo, gerçekçi tenant ve satır sayısında filtre/sıralama/unique ihtiyacını karşılar; yalnız veriden oluşan pack'ler veri kaybı olmadan uygulanır, yükseltilir ve konfigürasyonu geri alınır (D-070, D-071, D-073).
+**Hipotez.** Alan id'siyle anahtarlanmış JSONB + tipli sidecar tablo, gerçekçi tenant ve satır sayısında filtre/sıralama/unique ihtiyacını karşılar; yalnız veriden oluşan pack'ler (terminoloji etiketleri dahil) veri kaybı olmadan uygulanır, yükseltilir ve konfigürasyonu geri alınır (D-070, D-071, D-073).
 
 **Kapsam**
 
-- İçinde: `field_definition`, `custom jsonb`, `custom_field_index` sidecar, pack şeması, dry-run, apply journal, three-way upgrade, config rollback, pack değiştirme, modül disable/enable.
+- İçinde: **pack terminolojisi** (çekirdek entity etiketlerini değiştirme), `field_definition`, `custom jsonb`, `custom_field_index` sidecar, pack şeması, dry-run, apply journal, three-way upgrade, config rollback, pack değiştirme, modül disable/enable.
 - Dışında: Form/Workflow/Module Builder UI, custom object, formula alanı, AI ile pack üretimi (D-072), tenant başına DDL.
 
 **Test yaklaşımı**
 
 1. Veri üret: [notes/08](notes/08-erp-metadata-references.md) §9b'nin önerdiği 1.000 tenant, 10M satır; tenant büyüklüğü çarpık dağıtılmış (bir büyük, çok küçük).
 2. Filtre, sıralama, unique ve raporlama sorguları: yalnız JSONB (GIN), JSONB + sidecar, ve karşılaştırma tabanı olarak gerçek kolon. RLS açık, runtime rolüyle.
-3. Yazma yolu: tek validator chokepoint'i; sidecar aynı transaction'da; import ve elle SQL gibi ikinci yazım yolunda drift üret ve reconcile ile yakala.
-4. İki örnek profesyonel hizmetler pack'i (biri diğerine yükseltilecek; iş dosyası türü, kontrol listesi şablonu, belge tipi, ör. iş dosyasında "sözleşme referansı" özel alanı): dry-run çıktısı (create/update/archive/conflict, etkilenen kayıt, yeni yetkiler), apply'ı yarıda kes ve tekrar koş, tenant'ın düzenlediği alan üzerinde upgrade, rollback.
+3. Yazma yolu: tek validator chokepoint'i; sidecar aynı transaction'da; elle SQL veya toplu betik gibi ikinci yazım yolunda drift üret ve reconcile ile yakala.
+4. İki örnek profesyonel hizmetler pack'i (biri diğerine yükseltilecek; terminoloji etiketleri, proje türü, kontrol listesi ve belge talebi şablonu, belge tipi, bulgu/risk için özel alan ve etiket, ör. projede "sözleşme referansı" özel alanı): dry-run çıktısı (create/update/archive/conflict, etkilenen kayıt, yeni yetkiler), apply'ı yarıda kes ve tekrar koş, tenant'ın düzenlediği alan üzerinde upgrade, rollback.
 5. Pack A → B → A: veri silinmiyor, alan tipi değişmiyor, tenant düzenlemesi ezilmiyor, izin sessizce genişlemiyor.
-6. Modül (ör. Reviews & Findings) disable → enable: veri ve custom field aynen; bağımlısı varken disable reddi (D-073).
+6. Modül (ör. Notes) disable → enable: veri ve custom field aynen; bağımlısı varken disable reddi (D-073).
+7. Terminoloji: pack uygulanınca çekirdek entity'ler yeniden etiketlenir (ör. Project → "iş dosyası"); API, veri modeli ve tool kimlikleri değişmez. Pack kaldırılınca çekirdek nötr adlarla çalışmaya devam eder.
 
 **Metrikler.** Sorgu p50/p95 (tenant büyüklüğüne göre); yazma gecikmesi; index ve tablo boyutu; planner tahmin hatası örnekleri; sidecar drift sayısı; pack işlemlerinde kaybolan/değişen kayıt sayısı.
 
@@ -377,6 +383,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 - Filtre + sıralama p95 hedefi: PoC başında belirlenecek (not eşik vermiyor).
 - Unique ihlali 0; reconcile sonrası drift 0.
+- Pack uygulanınca etiketler görünür; kaldırılınca çekirdek nötr adlarla çalışır; pack'siz çekirdekte sektöre özgü ad yoktur.
 - Pack işlemlerinde veri kaybı **0**; apply idempotent; dry-run planı apply sonucuyla aynı; rollback konfigürasyonu önceki hale döndürür.
 - Veri geri alma vaadi test edilmez ve verilmez; veri yazılmış alan arşivlenir.
 
@@ -397,7 +404,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 ### PoC-6 — Document intelligence benchmark
 
-> **Sınıf C — M2 kapısı.** Belge toplama ve etiketleme uzun sürer; hemen başlatılmalıdır.
+> **Sınıf C — M2 kapısı.** Sentetik belge üretimi ve etiketleme uzun sürer; hemen başlatılmalıdır.
 
 **Hipotez.** Bağımsız OCR motoru olmadan, deterministik yol + LLM pipeline'ı + deterministik doğrulama, iş açısından önemli belge sınıflarında eşikleri karşılar (D-052). Sette Türk e-faturası varsa XML ve karekod deterministik ayrıştırılır, LLM'e gönderilmez.
 
@@ -408,8 +415,8 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Test yaklaşımı**
 
-1. **Önce pilot:** her sınıftan küçük bir alt küme (boyutu PoC başında belirlenecek). Amaç harness, ground truth biçimi ve maliyet tahminini doğrulamak; eşik kalibrasyonu.
-2. **Sınıf listesi ve örneklem sayıları PoC başında owner ile sabitlenir.** Profesyonel hizmetler için aday sınıflar: dönemsel incelemeler için müşteri firmalardan toplanan belgeler; finans ve vergi belgeleri; faturalar; sözleşmeler; resmî sicil belgeleri; taranmış ve telefonla fotoğraflanmış belgeler; spreadsheet'ler; negatif örnekler (bozuk/okunaksız/alakasız).
+1. **Önce ön koşum:** her sınıftan küçük bir alt küme (boyutu PoC başında belirlenecek). Amaç harness, ground truth biçimi ve maliyet tahminini doğrulamak; eşik kalibrasyonu.
+2. **Sınıf listesi ve örneklem sayıları PoC başında owner ile sabitlenir.** Varsayılan set sentetiktir (yazdırılıp taranmış ve fotoğraflanmış halleri dahil); owner onaylarsa anonimleştirilmiş gerçek örnekler eklenir. Aday sınıflar, müşteri firmalardan dönemsel projeler için toplanan belgelerdir: finans ve vergi belgeleri; faturalar (olası sınıflardan yalnız biri); sözleşmeler; resmî sicil belgeleri; taranmış ve telefonla fotoğraflanmış belgeler; spreadsheet'ler; negatif örnekler (bozuk/okunaksız/alakasız).
 
    **Referans tasarım** ([notes/07](notes/07-observability-evals-document-parsing.md) §6.1, 515 belge). Sınıf karışımı eski varsayıma göredir ve yukarıdaki adaylara göre **yeniden türetilecektir**:
 
@@ -458,7 +465,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Büyüklük göstergesi** (takvim tahmini değildir): L, 10–18; **etiketleme emeği hariç**.
 
-**Maliyet ve önkoşul.** Owner'ın sağlayacağı örnek belgeler ve yazılı kullanım onayı; anonimleştirme; iki etiketleyici veya belgelenmiş alternatifi; belge sayısı × pipeline × model × 3 tekrar için onaylı API tavanı (tutar pilot sonrası tahmin edilir); karşılaştırma için cloud OCR kullanılacaksa ayrı onay. **Ön koşul (O-12):** bulut modele belge gönderilmeden önce ya anonimleştirilmiş/sentetik örnekler hazır olmalı ya da gönderimin hukuki dayanağı netleşmiş olmalı (D-090); ayrıca ikinci bir etiketleyici (gerekirse ekip dışından) veya alternatif yöntem belirlenmiş olmalı ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)). Toplama ve etiketleme hemen, M1 ile paralel başlar.
+**Maliyet ve önkoşul.** Belge seti: varsayılan olarak sentetik (owner sınıf ve biçim örneklerini tarif eder); anonimleştirilmiş gerçek örneklerin eklenmesi owner'ın yazılı onayına ve gönderimin hukuki dayanağına bağlıdır; iki etiketleyici veya belgelenmiş alternatifi (ikinci etiketleyici ekip dışından olabilir); belge sayısı × pipeline × model × 3 tekrar için ayrı, onaylı API tavanı (ön koşumdan sonra tahmin edilir; [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md) bu kalemi içermez); cloud OCR kullanılacaksa ayrı onay. **Sınır:** yalnız sentetik belgeyle yapılan benchmark gerçek belgelerdeki doğruluğu kanıtlamaz; o durumda OCR kararı (D-052) ancak geçici olarak verilebilir ve gerçek belgeyle doğrulama V1 sonrası pilot testine kalır. Anonimleştirilmiş gerçek örnekler bu açığı büyük ölçüde kapatır. Üretim ve etiketleme hemen, M1 ile paralel başlar.
 
 **Bağımlılık.** Yok (veri seti dışında). **Açtığı kararlar:** D-052.
 
@@ -483,7 +490,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 4. ANN ile exact scan'i tenant/scope kırılımında, RLS açıkken karşılaştır.
 5. "Şu an" ve "X tarihinde" soruları; tarih çıkarılamayan çelişkiler `disputed` olmalı.
 6. Erasure: kişiye ait bilgiyi sil; fact, episode, embedding, türetilmiş özet ve cache'te iz ara.
-7. Zehirli içerik: talimat içeren kaynak kalıcı memory'ye onaysız yazılmamalı. İşlemsel veri (görev durumu, son tarih, belge geldi/eksik durumu) memory'ye yazılmamalı; SQL tool ile okunur.
+7. Zehirli içerik: talimat içeren kaynak kalıcı memory'ye onaysız yazılmamalı. İşlemsel veri (görev durumu, son tarih, belge talebi durumu) memory'ye yazılmamalı; SQL tool ile okunur.
 
 **Metrikler ve kabul kriterleri** — eşikler araştırmacı tahminidir, ölçüm sonrası revize edilir ([notes/03](notes/03-memory-and-retrieval.md) §7.3)
 
@@ -575,11 +582,11 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 **Kapsam**
 
 - İçinde: birkaç Claude modeli ve **diğer iki sağlayıcıdan en az birer model** (aday: OpenAI ve bir OpenAI-compatible endpoint, [notes/02](notes/02-agent-frameworks-and-model-gateway.md) A.4); prompt caching; minimum kullanım defteri ve bütçe rezervasyonu.
-- Dışında: tam gateway (key vault UI, faturalama arayüzü), OpenRouter üzerinden platform-managed model (D-043 yazılı teyit ister), model fine-tuning.
+- Dışında: tam gateway (key vault UI, faturalama arayüzü), müşteriye ham model erişimi veya anahtar/kredi satışı (D-043), model fine-tuning. OpenRouter birincil aday, doğrudan sağlayıcılar alternatif olarak ölçülür.
 
 **Test yaklaşımı**
 
-1. PoC-2/3 eval suite'i + PoC-6 pilotundan belge senaryoları; `trials >= 5` ([notes/07](notes/07-observability-evals-document-parsing.md) §4.4).
+1. PoC-2/3 eval suite'i + PoC-6 ön koşumundan belge senaryoları; `trials >= 5` ([notes/07](notes/07-observability-evals-document-parsing.md) §4.4).
 2. Üç özel senaryo: tool + approval (süreç restart sonrası devam dahil), PDF + citations, prompt cache.
 3. Her çağrı deftere: tenant, aktör, ajan, run, provider, model, request id, input/output/cache-read/cache-write token, fiyat snapshot'ı; başarısız ve retry edilen çağrılar dahil. Sağlayıcı konsolundaki kullanımla mutabakat.
 4. Cache açık/kapalı karşılaştırması.
@@ -606,7 +613,7 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 **Maliyet ve önkoşul.** Üç sağlayıcı hesabı ve anahtarı; onaylı harcama tavanı (bu PoC en çok token tüketenlerden biridir).
 
-**Bağımlılık.** PoC-1, PoC-2, PoC-3; PoC-6 pilotu. **Açtığı kararlar:** D-041, D-042, D-004.
+**Bağımlılık.** PoC-1, PoC-2, PoC-3; PoC-6 ön koşumu. **Açtığı kararlar:** D-041, D-042, D-004.
 
 ---
 
@@ -654,32 +661,32 @@ Ekipteki tek insan owner'dır (D-108); aşağıdakiler ajanlara devredilemeyen, 
 | İş | Ne için | Ne zaman |
 |---|---|---|
 | PoC planı ve sıra onayı | Hepsi | Başlamadan |
-| Hesaplar ve anahtarlar: Anthropic, OpenRouter, embedding sağlayıcısı | PoC-1, PoC-7, PoC-9 | PoC-1 öncesi (embedding: PoC-7 öncesi) |
-| API harcama tavanı (toplam ve PoC başına; tutar PoC başında belirlenecek) | Ücretli koşumlar | PoC-1 öncesi |
+| Hesaplar ve ürün API anahtarları: Anthropic Console, OpenRouter, embedding sağlayıcısı (Claude Code aboneliği bunların yerine geçmez) | PoC-1, PoC-7, PoC-9 | PoC-1 öncesi (embedding: PoC-7 öncesi) |
+| Ürün API harcama tavanının onayı ([RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md); henüz onaylanmadı). Diğer PoC'ler için ayrıca | Ücretli koşumlar | PoC-1 öncesi |
 | Anthropic ve OpenRouter'a yazılı soruların gönderilmesi; hukuki muhatap | PoC-1 ticari netliği | Hemen; yanıt süresi beklenir |
 | Domain keşfi yanıtları ([DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §3) | Fixture, PoC-2 soruları, PoC-5 pack'leri, PoC-6 sınıfları | Erken |
-| PoC-6 sınıf listesi ve örneklem sayıları; örnek belgeler; anonimleştirilmiş/sentetik örnek veya netleşmiş hukuki dayanak; yazılı kullanım onayı | PoC-6 | Toplama hemen, M1 ile paralel |
+| PoC-6 sınıf listesi, örneklem sayıları ve sentetik belge biçimlerinin tarifi | PoC-6 | Hemen, M1 ile paralel |
 | Etiketleme düzeni: ikinci etiketleyici (ekip dışından bir kişi olabilir) veya belgelenmiş alternatif (iki geçişli etiketleme + adjudication) | PoC-6 ground truth | Etiketleme öncesi |
 | Eşiklerin ve SLO beklentilerinin teyidi | "PoC başında belirlenecek" kalemleri | Her ölçümden önce |
 | Risk kademesi örnekleri: hangi işlemler her zaman insan onayı ister | PoC-3 | M1 yazma artımından önce |
 | Test makinesi (24 saat soak, 10M satırlık benchmark) | PoC-5, PoC-8 | İlgili PoC öncesi |
-| Kapsamı değiştiren açık kararlar ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)): O-01/O-03 (runtime, sağlayıcı, veri yerleşimi), O-05 (air-gapped), O-07 (ana dil), O-09 (OpenRouter) | PoC-1, 6, 8, 9, 10 | İlgili PoC öncesi |
+| Kapsamı değiştiren açık kararlar ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)): O-03 (veri yerleşimi), O-05 (air-gapped) | PoC-1, 6, 8, 9, 10 | İlgili PoC öncesi |
 
-İlk dikey (D-107) ve ekip modeli (D-108) karara bağlanmıştır; yeniden sorulmaz.
+İlk dikey (D-107), ekip modeli (D-108), runtime yöntemi (D-040), OpenRouter (D-043) ve çekirdeğin şekli (D-110) karara bağlanmıştır; yeniden sorulmaz.
 
 ## 7. Phase 0'da bilinçli olarak kanıtlanmayanlar
 
 | Konu | Neden | Ne zaman |
 |---|---|---|
-| Backend ve frontend framework seçimi (D-021, D-023) | PoC yok; owner kararı (O-07, O-08) | Owner kararıyla, M1 başlamadan |
+| Backend, frontend, veri platformu ve barındırma seçimi (D-021, D-023, D-025, D-034) | PoC gerekmez; owner kabul etti | Karar verildi (ADR, M1 öncesi) |
 | UI protokolü bileşenleri (`UIBlock` render) | Ürün riskini belirlemiyor; ince dikey dilimde sınanır | M1 |
 | Mailbox/OAuth connector doğrulaması ve diğer connector'lar (D-080–D-086) | [notes/09](notes/09-integration-hub-and-marketing-repos.md) §8 bir mailbox PoC'u öneriyor; M1 ve M2 buna bağlı değil | M3 hazırlığı; platform başvuruları erken (O-10) |
 | MCP sunucu/istemci (D-045) | Dahili tool'lar kendi registry'mizden gelir | İlk MCP connector'ı |
-| Production ölçeği, yük, HA, çok node | V1 tek VPS varsayımı; ölçülecek gerçek yük yok | Pilot sonrası |
-| Backup/PITR, tenant restore, export/purge, upgrade penceresi | Operasyon tasarımı; PoC ortamı temsilî değil | İlk müşteri verisinden önce (zorunlu) |
-| Tam penetrasyon testi, prompt injection'ın "çözüldüğü" | Test seti yalnız bilinen saldırıları ve policy katmanını kanıtlar | Pilot öncesi bağımsız inceleme |
+| Production ölçeği, yük, HA, çok node | V1 tek VPS varsayımı; ölçülecek gerçek yük yok | V1 sonrası |
+| Backup/PITR, tenant restore, export/purge, upgrade penceresi | Operasyon tasarımı; PoC ortamı temsilî değil | Pilot testinde gerçek veri girmeden önce (zorunlu) |
+| Tam penetrasyon testi, prompt injection'ın "çözüldüğü" | Test seti yalnız bilinen saldırıları ve policy katmanını kanıtlar | Pilot testinden önce bağımsız inceleme |
 | Observability backend'i (Langfuse/Phoenix, D-032) | Kendi defter + OTel sarmalayıcı yeterli varsayımı | İhtiyaç doğunca |
-| e-Belge entegratörü, muhasebe entegrasyonu (D-085) | Ticari sözleşme ve mevzuat konusu | Owner kararı O-11 sonrası |
-| KVKK/GDPR uygunluğu, lisans yorumları (D-090, D-094) | Hukuki görüş ister; teknik test kanıtlamaz | Hukuk danışmanlığı şimdi başlar, gerçek müşteri verisinden (M3) önce tamamlanır |
+| Hizmet faturası, e-belge ve muhasebe entegrasyonu, CSV/Excel veri içe aktarma | V1 kapsamı dışında (D-085, D-110) | İçe aktarma M4; diğerleri V1 sonrası |
+| KVKK/GDPR uygunluğu, lisans yorumları (D-090, D-094) | Hukuki görüş ister; teknik test kanıtlamaz | Pilot testinde gerçek veri girmeden önce tamamlanır |
 | OpenFGA, Graphiti, Agent Studio, Workflow Builder | Defer edilmiş (D-060, D-051, D-055, D-074) | Ölçülen tetikleyiciyle |
-| Ürün-pazar uyumu, fiyat kabulü | PoC konusu değil | Müşteri görüşmeleri ve pilot |
+| Ürün-pazar uyumu, fiyat kabulü | PoC konusu değil | Müşteri görüşmeleri ve V1 sonrası pilot testi |

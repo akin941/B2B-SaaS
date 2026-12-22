@@ -2,7 +2,7 @@
 
 Durum: Proposed — Phase 0 revizyonu, 2026-12-22
 
-Önem sırasına göre listelenmiştir. M1'in başlaması için kalan kararlar: O-06, O-07, O-08. Runtime PoC'si için: O-01, O-09 ve API bütçesi (O-12'nin açık kısmı). Her kararın ayrıntılı gerekçesi [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) içindeki ilgili satırdadır. Cevap gelene kadar "Varsayım" satırıyla ilerlenir.
+Önem sırasına göre listelenmiştir. M1'in başlaması için gereken teknoloji kararları verildi. Kalanlar: domain keşfinin sonucu, runtime PoC'si için API bütçe onayı ve aşağıdaki açık kararlar.
 
 ---
 
@@ -12,31 +12,31 @@ Aşağıdaki tablo ilk 16 kararı ve sonradan eklenen üç kararı (O-17, O-18, 
 
 | # | Karar | Seçenekler ve ürüne etkisi | Öneri |
 |---|---|---|---|
-| O-01 | Agent runtime | **A** Ön seçim yok, dört adaylı PoC karar verir: M1'in AI kısmı PoC'yi bekler, karar ölçümle verilir<br>**B** Claude Agent SDK şimdi: hızlı başlangıç; kaynak maliyeti ve ticari belirsizlik ölçülmeden üstlenilir<br>**C** AI SDK üstünde kendi runtime'ımız şimdi: hafif ve ölçülebilir; Agent SDK'nın hazır yetenekleri denenmeden dışarıda kalır | **A** |
+| O-01 | Agent runtime | **Karar verildi:** A — ön seçim yok; dört adaylı runtime PoC'si karar verir | ✔ D-040 |
 | O-02 | İlk dikey ve pilot | **Karar verildi:** profesyonel hizmet şirketleri; pilot mevcut şirkete benzeyen firmalar; ona özgü analiz ve denetim mantığı kapsam dışı. Etkisi: ilk modüller karşı taraf firmalar, iş dosyası, belge takibi ve görevler olur; stok, satış ve satın alma ikinci pack'e kalır | ✔ D-107 |
 | O-03 | Veri yerleşimi ve LLM erişimi | **A** Bulut LLM, mümkün olan yerde AB içi yönlendirme: en iyi kalite, hukuki hazırlık gerekir<br>**B** AB yerleşimi zorunlu: daha güçlü uyum konumu; bazı model ve özellikler eksik<br>**C** Yerel model V1 şartı: veri müşteride; kalite belirsiz, kapsam büyür | **A** |
 | O-04 | Fikri mülkiyet | **A** Mevcut iç sistemden yalnız gereksinim ve ders; kod ve metin taşınmaz: temiz mülkiyet<br>**B** Yazılı izinle seçili parçalar: sınırlı zaman kazancı, hukuki düzenleme | **A** |
 | O-05 | Özel kurulumun zamanı | **A** Önce SaaS, özel kurulum provası pilot sonrasında: odak korunur<br>**B** İlk günden özel kurulum: erken kurumsal satış; her sürümde iki ortam<br>**C** Air-gapped destek: bulut LLM kullanılamaz | **A** |
-| O-06 | Supabase'in rolü | **A** Düz PostgreSQL sözleşmesi: taşınabilir, özel kurulum sade<br>**B** Supabase'e tam bağlanma: hızlı başlangıç; özel kurulumda ağır, kilitlenme | **A** |
-| O-07 | Backend çatısı | **A** Fastify + Zod: hafif, sınırlar paketle zorlanır<br>**B** NestJS: tanıdık yapı; araç zinciri sürtünmesi<br>**C** ASP.NET Core: güçlü; iki dil, paylaşılan tip kaybı | **A** |
-| O-08 | Uygulama arayüzü kabuğu | **A** Vite SPA: özel kurulumda küçük saldırı yüzeyi, basit dağıtım<br>**B** Next.js: tek çatı; yavaş güncellenen kurulumlarda sunucu açığı riski | **A** |
-| O-09 | Model sağlayıcı yolu | **A** OpenRouter birincil, doğrudan Anthropic hazır: tek entegrasyon, AB uç noktası; %5,5 ücret ve aracı riski<br>**B** Doğrudan sözleşmeler birincil: ücret yok, kayıpsız yetenek; çok entegrasyon, AB bölgesi yok<br>**C** Yalnız BYOK: maliyet riski müşteride; kurulum sürtünmesi | **A** (PoC-1'e bağlı) |
+| O-06 | Supabase'in rolü | **Karar verildi:** A — düz PostgreSQL; Supabase'e bağımlılık yok | ✔ D-025 |
+| O-07 | Backend çatısı | **Karar verildi:** A — Fastify + Zod | ✔ D-021 |
+| O-08 | Uygulama arayüzü kabuğu | **Karar verildi:** A — Vite SPA + React | ✔ D-023 |
+| O-09 | Model sağlayıcı yolu | **Karar verildi:** A — OpenRouter birincil aday; doğrudan sağlayıcı alternatifleri korunur | ✔ D-043 |
 | O-10 | Entegrasyon başvuruları | **A** M2'de başlat: büyüme paketi onay beklemez; şirket doğrulaması ve olası denetim ücreti<br>**B** M6'ya kadar bekle: şimdi yük yok; büyüme paketi aylarca gecikebilir | **A** (yalnız hedeflenen platformlar) |
-| O-11 | Finans modülünün derinliği | **A** Ön muhasebe + e-belge entegratörü: yönetilebilir kapsam; "tek sistem" vaadi finans tarafında eksik<br>**B** Tam genel muhasebe: tam ürün; büyük kapsam ve mevzuat yükü | **A** |
+| O-11 | Finans modülünün derinliği | **Karar verildi:** V1'de zaman kaydı, hizmet faturası ve e-belge entegrasyonu yok; pilot geri bildirimine göre sonraya planlanır | ✔ D-085, D-110 |
 | O-12 | Ekip, takvim, bütçe | **Karar verildi:** tek insan geliştirici + Claude Code ajanları + ChatGPT bağımsız inceleme; pilot tarihi yok, tahminler hız ölçülünce. Açık kalan: API ve hukuk bütçesi, benchmark belgeleri | ✔ D-108 (bütçe açık) |
 | O-13 | Otonomi varsayılanı | **A** Yeni tenant'ta bütün yazma işlemleri onaylı başlar: güvenli ilk izlenim; ilk değer daha yavaş<br>**B** Düşük riskli işlemler baştan otomatik: hızlı değer; hata riski müşteride | **A** |
 | O-14 | Yedekleme hedefleri | Kabul edilebilir veri kaybı ve kesinti süresi altyapı maliyetini belirler; SaaS ve özel kurulum için ayrı hedef olabilir | M3 öncesi belirlensin |
 | O-15 | Audit içeriği | **A** İş kaydı değişiklikleri alan düzeyinde, AI içeriği yalnız referansla: silme hakkıyla uyumlu<br>**B** AI içeriği de audit'e kopyalanır: tam iz; veri minimizasyonuyla çatışır | **A** |
 | O-16 | Ürün adı ve dil | Kritik değil; geçici ad sürer, arayüz TR + EN | — |
 | O-17 *(yeni)* | GitHub planı ve tren | **A** Pro + gerekince Mergify Free: en ucuz; üçüncü tarafa yazma yetkisi<br>**B** Organizasyon + Enterprise Cloud: yerleşik kuyruk; kullanıcı başına $21<br>**C** Kendi tren betiğimiz: bağımsız; zayıf zorlama | **A** |
-| O-18 *(yeni)* | Veritabanı barındırma | **A** Hetzner'de kendi PostgreSQL'imiz: en ucuz; yedek ve geri yükleme bizim işimiz<br>**B** Baştan AWS RDS: yönetilen yedek; iki–dört kat maliyet<br>**C** Hetzner + harici yönetilen veritabanı: ek alt işleyen, gecikme | **A**, ilk ücretli müşteri öncesi yeniden bakılır |
-| O-19 *(yeni)* | İkinci erişim sahibi | **A** güvenilen ikinci kişi, sınırlı acil durum erişimi: kesintide müdahale; erişim yönetimi yükü<br>**B** ikinci kişi yok, sistem kendini güvenli kipe alır: ek kişi gerekmez; owner dönene kadar hizmet kısıtlı<br>**C** yönetilen servislerle ihtiyacı azaltmak: daha az operasyon, daha yüksek maliyet | **B** pilot için; M4 öncesi **A** |
+| O-18 | Veritabanı barındırma | **Karar verildi:** A — Hetzner Cloud + Docker Compose; kendi yönettiğimiz PostgreSQL, otomatik yedek doğrulaması ve geri yükleme provasıyla | ✔ D-034 |
+| O-19 | İkinci erişim sahibi | **Karar verildi:** pilot sırasında kontrollü güvenli kip, bildirim ve kurtarma mekanizmaları; ikinci erişim sahibi M4 öncesi yeniden ele alınır | ✔ D-109 |
 
-Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda öneri değişenler: O-01 (ön seçim kaldırıldı), O-03 (AB içi yönlendirme eklendi), O-09 (OpenRouter isteğe bağlı bağdaştırıcıdan birincil adaya çıktı).
+Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11, O-12, O-18, O-19**; domain keşfi tamamlandı (D-110). Açık kalanlar: O-03, O-04, O-05, O-10, O-13, O-14, O-15, O-16, O-17 ve runtime PoC'si için ürün API bütçesi.
 
 ---
 
-## O-01 — Agent runtime
+## O-01 — Agent runtime — KARAR VERİLDİ (D-040)
 
 **Neden karar gerekiyor:** İlk değerlendirmem Claude Agent SDK'yı çekirdek runtime olmaktan çıkarıyordu ve gerekçelerinden biri (Claude dışı modelle çalışmaması) eksikti: SDK bir gateway üzerinden başka modellere yönlenebiliyor; eksik olan satıcı desteğidir ([not 16](../research/notes/16-agent-sdk-openrouter-reassessment.md)). Kalan sorular (oturum başına kaynak, ölçüm doğruluğu, ticari koşul) ölçülmeden yanıtlanamaz.
 
@@ -97,7 +97,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 **Öneri:** A. Air-gapped vaat edilmesin. Tek insanlı modelde (D-108) özel kurulum provası pilot sonrasına bırakılır; mimari yine de aynı image'larla özel kurulumu mümkün tutar.
 **Varsayım:** A; V1'de tek sunucu yeterli.
 
-## O-06 — Supabase'in rolü
+## O-06 — Supabase'in rolü — KARAR VERİLDİ (D-025)
 
 **Neden karar gerekiyor:** Brief'in stack önerisi Supabase'i merkeze alıyor; araştırma bağımlılığın özel kurulum ve vendor bağımsızlığı hedefleriyle çeliştiğini gösterdi.
 
@@ -109,7 +109,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 **Öneri:** A.
 **Varsayım:** A.
 
-## O-07 — Backend çatısı ve ekibin ana dili
+## O-07 — Backend çatısı ve ekibin ana dili — KARAR VERİLDİ (D-021)
 
 **Neden karar gerekiyor:** Ekibin deneyimi kararı değiştirir.
 
@@ -122,7 +122,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 **Öneri:** A; ekip NestJS'i iyi biliyorsa B kabul edilebilir; ekip esasen C# biliyorsa C yeniden değerlendirilir.
 **Varsayım:** A, ekip TypeScript.
 
-## O-08 — Uygulama arayüzü kabuğu
+## O-08 — Uygulama arayüzü kabuğu — KARAR VERİLDİ (D-023)
 
 **Neden karar gerekiyor:** Next.js önerisi ile araştırmanın SPA önerisi ayrışıyor.
 
@@ -134,7 +134,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 **Öneri:** A.
 **Varsayım:** A.
 
-## O-09 — Model sağlayıcı yolu: OpenRouter, doğrudan sözleşme, BYOK
+## O-09 — Model sağlayıcı yolu: OpenRouter, doğrudan sözleşme, BYOK — KARAR VERİLDİ (D-043)
 
 **Neden karar gerekiyor:** Fiyatlandırma, marj, veri yerleşimi ve sağlayıcı riski buna bağlı. İlk değerlendirmede OpenRouter'ı yalnız isteğe bağlı bağdaştırıcı olarak önermiştim; koşulları yeniden okuyunca bu gereğinden temkinli çıktı: §5.1 hizmeti kendi ürünümüze gömmeyi öngörüyor, §7 yalnız ham model API erişiminin satışını yasaklıyor ([not 16](../research/notes/16-agent-sdk-openrouter-reassessment.md)).
 
@@ -155,7 +155,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 **Öneri:** A, yalnız gerçekten hedeflenen platformlar için. Ücretli denetimler (ör. yıllık güvenlik denetimi) ayrı onayla.
 **Varsayım:** B'ye kadar hiçbir başvuru yapılmaz.
 
-## O-11 — Finans modülünün derinliği
+## O-11 — Finans modülünün derinliği — KARAR VERİLDİ (D-085, D-110)
 
 **Neden karar gerekiyor:** Resmî muhasebe ve Türkiye mevzuatı ayrı bir uzmanlık ve sürekli bakım yüküdür.
 
@@ -173,7 +173,7 @@ Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda �
 
 **Kayıt:** Karar D-108 olarak işlendi. Yol haritasındaki insan-hafta tahminleri kaldırıldı.
 
-**Hâlâ açık olanlar:** PoC'ler ve eval için API bütçe tavanı; hukuk danışmanlığı bütçesi; belge benchmark'ı için örnek belgelerin kaynağı ve gönderimin hukuki dayanağı (gerçek belgeler bulut modele gidecekse anonimleştirilmiş veya sentetik olmalı ya da dayanak önceden netleşmelidir).
+**Hâlâ açık olanlar:** runtime PoC'si için **ürün API bütçesi** ([RUNTIME_POC_BUDGET](../research/RUNTIME_POC_BUDGET.md)). Bu, Claude Code aboneliğinden ayrı bir kalemdir: abonelik kod yazan ajanları karşılar; ürünün kendi asistanı ve ajanları ise çalışırken modele API anahtarıyla çağrı yapar ve bu çağrılar token başına faturalanır. Ayrıca: hukuk danışmanlığı bütçesi; **belge benchmark'ı (PoC-6) için belge kaynağı**: yalnız sentetik belgeler mi, yoksa owner'ın onaylayacağı anonimleştirilmiş gerçek örnekler de mi. Yalnız sentetik belgeyle benchmark gerçek belgelerdeki doğruluğu kanıtlamaz ve OCR kararı pilot testine kadar geçici kalır; gerçek örnekler eklenirse gönderimin hukuki dayanağı önceden netleşmelidir.
 
 ## O-13 — Otonomi varsayılanları
 
@@ -216,7 +216,7 @@ Kritik değil. Geçici ad "AI Business OS". Arayüz TR + EN birlikte geliştiril
 **Öneri:** A. Tren ilk haftalarda gerekmez; yaklaşık on paralel ajan ölçeğinde devreye girer.
 **Varsayım:** A.
 
-## O-18 — Veritabanının barındırılması
+## O-18 — Veritabanının barındırılması — KARAR VERİLDİ (D-034)
 
 **Neden karar gerekiyor:** Hetzner'de yönetilen PostgreSQL yok ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)). Kim yedekler, kim geri yükler sorusu ürünün veri kaybı ve kesinti taahhüdünü belirler.
 
@@ -229,7 +229,7 @@ Kritik değil. Geçici ad "AI Business OS". Arayüz TR + EN birlikte geliştiril
 **Öneri:** Geliştirme ve pilot için A. İlk ücretli müşteriden önce geri yükleme provasının sonucuna bakılarak A'da kalma veya B'ye geçme kararı yeniden verilir.
 **Varsayım:** A.
 
-## O-19 — İkinci erişim sahibi
+## O-19 — İkinci erişim sahibi — KARAR VERİLDİ (D-109)
 
 **Neden karar gerekiyor:** Tek insanlı modelde (D-108) owner'a ulaşılamadığında üretim sistemine müdahale edebilecek kimse yoktur. Gerçek müşteri verisi barındırılmaya başlamadan önce bu açık kapatılmalıdır.
 

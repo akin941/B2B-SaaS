@@ -1,6 +1,6 @@
 # Deployment Plan — Hetzner Cloud, Docker Compose, Cloudflare
 
-Durum: Proposed — Phase 0 revizyonu, 2026-12-22
+Durum: Accepted (owner, 2026-12-22; D-034, O-18) — Hetzner Cloud + Docker Compose + Cloudflare, kendi yönettiğimiz PostgreSQL
 
 Owner'ın istediği başlangıç: Hetzner Cloud VPS, Docker Compose ve Cloudflare; AWS'ye taşınabilirlik korunacak; özel kurulum aynı container image'larını kullanacak. Bu doküman o başlangıcı değerlendirir ve somut bir plana çevirir. Kanıt ve kaynaklar: [`../research/notes/13-deployment-hetzner-cloudflare-aws.md`](../research/notes/13-deployment-hetzner-cloudflare-aws.md). Fiyatlar ve süreler tahmindir; hiçbir şey kurulmamış ve ölçülmemiştir.
 
@@ -10,7 +10,7 @@ Başlangıç tercihi uygun: maliyeti düşük, operasyonu sade ve mimarinin zoru
 
 > **Hetzner'de yönetilen PostgreSQL yok.** Veritabanının yedeği, anlık geri dönüşü (PITR), yükseltmesi ve izlenmesi bizim işimiz olur. Geri yükleme düzenli olarak prova edilmezse yedek var sayılmaz.
 
-Tek insanın işlettiği bir sistemde (D-108) bu yük ancak otomasyonla taşınabilir: yedek doğrulaması ve geri yükleme provası betikle ve zamanlanmış olarak koşar, sonucu alarmla bildirilir; insan yalnız alarmı ve provanın sonucunu görür. Bu yük böyle kabul edilirse Hetzner doğru başlangıçtır. Kabul edilmezse veritabanı için AWS Frankfurt'ta RDS ile başlamak daha dürüst seçenektir. Karar owner'dadır ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-18).
+Tek insanın işlettiği bir sistemde (D-108) bu yük ancak otomasyonla taşınabilir: yedek doğrulaması ve geri yükleme provası betikle ve zamanlanmış olarak koşar, sonucu alarmla bildirilir; insan yalnız alarmı ve provanın sonucunu görür. Owner bu seçeneği kabul etti (O-18: A). Geri yükleme provasının sonucu pilot testinden önce gözden geçirilir; yük taşınamaz hâle gelirse yönetilen veritabanına geçiş seçeneği açık kalır.
 
 ## 2. Başlangıç topolojisi
 

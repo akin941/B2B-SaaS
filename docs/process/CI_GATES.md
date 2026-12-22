@@ -38,14 +38,36 @@ Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz
 `scripts/ci/select-targets.ts`, değişikliğin **hedefli bir koşumda hangi paketleri** sınayacağını hesaplar ve iş özetine ve `selection` artifact'ine yazar. **Gölgedir: PR kapısı tam paketi koşmaya devam eder, hiçbir iş sonucu okumaz ve onun tavsiyesiyle atlanamaz** (yapı testi bunu zorlar). İş yalnız betiğin kendisi hata verirse kırmızıdır.
 
 - Seçilen paketler: değişen paketler ve onlara doğrudan ya da dolaylı bağımlı olanlar (`devDependencies` dahil). Yeniden adlandırmanın iki tarafı da değişmiş sayılır.
-- `alwaysRun`: sızıntı kapısı (`packages/testing`, `packages/db`, `*.db.test.ts`), yetki testleri (`packages/authz`) ve migration denetimi. Her iki modda listededir; daraltılamaz.
-- Tam paketi zorlayan kurallar (`scripts/ci/full-suite-rules.ts`): `toolchain`, `ci`, `database`, `security-core`, `shared-core`, `registry` (modül manifesti adı `manifest` olan dosya veya klasör), `critical-path` (`critical-paths.txt`), `package-graph` (eklenen veya silinen paket, değişen bağımlılık bloğu, değişen workspace kalıpları), `unknown` (hiçbir pakete ait olmayan, `docs/**` veya `*.md` de olmayan dosya) ve `label` (`ci:full` etiketi). PR olmayan koşumda `no-pull-request` yazılır.
+- `alwaysRun`: sızıntı kapısı (`packages/testing`, `packages/db`, `*.db.test.ts`), yetki testleri (`packages/authz`), migration denetimi ve **kök testler** (`//#test:root`, `scripts/**`; hiçbir pakete ait olmadıkları için paket seçimi onları adlandıramaz). Her iki modda listededir; daraltılamaz.
+- Tam paketi zorlayan kurallar (`scripts/ci/full-suite-rules.ts`): `toolchain`, `ci`, `database`, `security-core`, `shared-core`, `registry` (modül manifesti ve modül girişi, aşağıya bakın), `critical-path` (`critical-paths.txt`), `package-graph` (eklenen veya silinen paket, değişen bağımlılık bloğu, değişen workspace kalıpları), `symlink` (farktaki her sembolik bağ), `submodule` (her gitlink değişikliği; `.gitmodules` `ignore` ayarı gizleyemez), `unknown` (hiçbir pakete ait olmayan, `docs/**` veya `*.md` de olmayan dosya) ve `label` (`ci:full` etiketi). PR olmayan koşumda `no-pull-request` yazılır.
 - Fail-closed: boş fark, okunamayan ref, sığ klon, bozuk paket listesi veya betik hatası sıfırdan farklı çıkış kodudur.
 - Yerelde: `node scripts/ci/select-targets.ts --base <ref> --head <ref> [--label ci:full]`.
 
 **Kaçak (escape) okuma.** Merge sonrası `tests` ve gecelik `stability` işleri kırmızı olunca `scripts/ci/measure-escape.ts`, kırılan test dosyalarından **seçimde olmayanları** iş özetine yazar. Bir kaçak, bir kuralın ya da bağımlılık grafiğinin hatasıdır ve düzeltilmeden kapanmaz. Merge sonrasında seçim o push'un farkından (`github.event.before..sha`), gecelik koşumda son commit'ten (`HEAD~1..HEAD`) hesaplanır: gecelikte daha eski bir değişikliğin bozduğu test de kaçak görünebilir; o PR'ın `selection` artifact'iyle karşılaştırın. Veritabanı testleri her zaman koşan pakettedir, kaçak sayılmaz.
 
-**Hedeflemenin açılma koşulu:** kaçak ölçümleri temiz çıktıktan sonra **koordinatör kararıyla**, ayrı ve kritik yoldaki bir PR'la. Açıldığında da sızıntı, yetki, migration denetimi ve yukarıdaki "her zaman tam" kuralları daraltılmaz.
+**Kaydın toplanması (`selection-record`).** `ci.yml`'deki bu iş **her** koşumda (iptal edilenler hariç) küçük bir JSON kaydını `selection-record` artifact'ine ve iş özetine yazar: `mode` (`full`, `targeted`; hesaplanamadıysa veya PR değilse `unknown`), tetiklenen kurallar, seçilen paketler, başarısız işler, başarısız paketler ve `escape`: `yes` (hedefli koşum, kırılanı koşmazdı), `no`, `not-measurable` (söylenemiyor: typecheck, lint veya sınır denetimi kırmızı, iş atlanmış ya da `test` başarısız paket adlandıramadan kırılmış). `test` işinin başarısız paketleri `turbo --summarize` özetinden gelir (sonuç yazmadan çöken paket dahil). İş `gate.needs` içinde değildir ve hiçbir iş ona bağlı değildir: hiçbir sonuç bu kayda dayanmaz. Sayımı sonraki bir görev yapar.
+
+**Ölçülemeyen koşum.** `measure-escape`, hiçbir başarısız test bırakmadan kırılan bir paketi veya paketi `not measurable` olarak yazar ve sayar; bu koşum "kaçak yok" sayılmaz. Orada yalnız test başarısızlıkları ölçülür: typecheck, lint, format, sınır ve `build` hataları, veritabanı işleri ve migration denetimi ölçülmez.
+
+**Hedeflemenin açılma koşulu:** seçimi gölgeden bağlayıcıya çevirmek **ayrı, kritik yoldaki bir değişikliktir ve owner'ın açık onayını** ister; yalnız şunların **tümü** sağlanınca önerilir:
+
+- inceleme bulguları giderilmiş;
+- modül manifesti adlandırma kuralı yürürlükte;
+- kök testler her zaman koşuyor;
+- üzerinde anlaşılmış bir örneklem: `targeted` çıkacak **en az 50 değişiklik**, **sıfır kaçak ve sıfır ölçülemeyen kırmızı koşum**, PR başına tam paket koşumuna karşı kaydedilmiş;
+- tam paket merge sonrasında ve gecelik koşmaya devam ediyor ve **kırmızı bir merge sonrası koşum terfiyi durdurur**.
+
+Açıldığında da sızıntı, yetki, migration denetimi, kök testler ve yukarıdaki "her zaman tam" kuralları daraltılmaz.
+
+**Modül manifesti adlandırması.** Bir modülün manifesti `modules/<ad>/src/manifest.ts` dosyasıdır. Bu dosyaya, paketin girişine (`modules/*/src/index.ts`, manifesti dışa verir) ve `modules/` altında adında `manifest` geçen her dosya veya klasöre dokunan değişiklik tam pakettir.
+
+**Gölge seçimin bilinen sınırları.** Bir PR kendi kapılarını düzenleyebilir. Bağımlılık grafiği çalışma zamanı bağlarını göremez (başka paketin dosyalarını okuyan test). Merge train olmadığı için PR farkına dayanan seçim, tabandaki daha yeni commit'lerle etkileşimi kaçırır. Gecelik koşum yalnız varsayılan dalı sınar ve ancak iş akışı dosyası o dalda olunca başlar; GitHub etkin olmayan açık depolarda zamanlanmış koşumları durdurabilir.
+
+**Birleştirme sırası.** Merge sonrası ve gecelik `database` işleri `pnpm test:leak` çağırır; bu betiği katalog sızıntı kapısı değişikliği ekler ve **o değişiklik önce birleşir**.
+
+## Paket düzeyinde Turborepo yapılandırması yasaktır
+
+Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo.json` veya `turbo.jsonc`, o paketin testlerini hiçbir iz bırakmadan `gate`'ten çıkarabilir. `scripts/ci/workspace.test.ts` kök dışındaki her böyle dosyayı reddeder ve `turbo run --dry=json` ile `test`, `typecheck` ve `lint` görevlerinin **her** workspace paketi için koştuğunu doğrular; `turbo.jsonc` kritik yoldadır ve `test-tamper` için kapı dosyasıdır.
 
 ## `db-integration`
 

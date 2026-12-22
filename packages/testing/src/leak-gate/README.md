@@ -110,40 +110,69 @@ Kapı bunları yargılamaz:
 
 ## Davranış kapısı (T2, T8)
 
-`behaviour.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
+`behaviour.ts` ve `indirect.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırlarına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
+
+**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister.
 
 | Bulgu | Anlamı |
 |---|---|
 | `own-visible`, `own-row` | tenant kendi satırını göremiyor veya bir deyim ona ulaşamıyor: tablo hakkında hiçbir şey kanıtlanmadı |
-| `foreign-select`, `foreign-update`, `foreign-delete`, `foreign-insert`, `tenant-move` | B'nin satırına ulaşan `SELECT`, `FOR UPDATE`, join, alt sorgu, `count(*)`, `COPY`, `UPDATE`, `DELETE`, `INSERT`, `ON CONFLICT`, `RETURNING`, veri değiştiren CTE; satırın B'ye taşınması |
-| `no-context-*`, `bad-context` | context yok, boş string (0 satır, yazma reddedilir), bozuk değer (hata; hata metninde satır verisi olamaz) |
+| `foreign-select`, `foreign-update`, `foreign-delete`, `foreign-insert`, `tenant-move` | öteki tenant'ın satırına ulaşan `SELECT`, `FOR UPDATE`, join, alt sorgu, `count(*)`, `COPY`, `UPDATE`, `DELETE`, `INSERT`, `MERGE`, `ON CONFLICT`, `RETURNING`, veri değiştiren CTE; satırın ona taşınması |
+| `side-effect` | tenant'ın kendi satırındaki deyim başka tenant'ın satırlarını değiştiriyor (ör. trigger) |
+| `shared-key` | başka tenant'ın satırındaki değerler kullanılamıyor: hata, o satırın varlığını söyler |
+| `no-context-*`, `bad-context` | context hiç kurulmamış, önce kullanılmış bağlantıda yok (pooler), boş string (0 satır, yazma reddedilir), bozuk değer (hata; hata metninde satır verisi olamaz) |
 | `truncate`, `owner-access`, `auth-access` | `TRUNCATE` reddedilmiyor; `app_owner` satır görüyor (`FORCE` yok); `app_auth`'un herhangi bir deyimi reddedilmiyor |
-| `indirect-access` | `app_runtime`'ın çalıştırabildiği `SECURITY DEFINER` fonksiyon veya okuyabildiği view, başka tenant satır ekleyince farklı sonuç veriyor. Zorunlu argümanı olan fonksiyon denenemediği için bulgudur: onu ekleyen görev bu paketi genişletir |
+| `indirect-access` | aşağıdaki dolaylı yollar |
 | `missing-factory`, `stale-factory`, `invalid-factory`, `nothing-checked` | satır fabrikası yok, tablosu yok veya kullanılamaz; denetlenecek tablo yok |
+
+Saldırı **iki yönde** denenir (A→B ve B→A; kimliklerden biri küçük, biri büyüktür: `<=`/`>=` ile yazılmış policy bir yönde açılır). İki tenant'ın da her tabloda satırı vardır, çünkü bir policy başka tablodaki satırlara bağlı olabilir. Her deyimden önce ve sonra öteki tenant'ın tablodaki **bütün** satırları karşılaştırılır. Foreign key denetimi geçici veritabanında kapalıdır: izolasyon değildir ve hatası, koşulsuz deyimin nereye ulaştığını gizler (kısıtların kendisini katalog kapısı yargılar).
 
 "Reddedildi" yalnız beklenen SQLSTATE **ve** mesajdır (RLS ihlali ile eksik yetki aynı `42501` kodunu taşır); başka her hata `unexpected-error` bulgusudur.
 
-Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler.
+Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan tenant olarak denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler. Koşulsuz deyim **tam olarak** tenant'ın kendi satır sayısına ulaşmalıdır.
+
+### Dolaylı yollar (`indirect.ts`)
+
+`app_runtime` ve `app_auth` için ayrı ayrı: çalıştırabildikleri her `SECURITY DEFINER` fonksiyon ve **herhangi bir** yetkileri olan her view, materialized view ve foreign table katalogdan bulunur ve denenir. Satırı olmayan tenant'a veya context'siz oturuma **herhangi bir şey** göstermek, başka tenant'ın kimliğini ya da anahtarını içermek, başka tenant satır ekleyince değişmek ve view üzerinden başkasının satırını yazabilmek bulgudur. Boş sonuç, `0` ve `false` bir şey göstermez.
+
+- Herkese aynı sonucu göstermesi gereken nesne `allowlist.ts` içindeki `GLOBAL_RESULTS` listesine **gerekçesiyle** yazılır (test-tamper owner onayı ister). Beyan yalnız "bir şey gösteriyor" bulgusunu kaldırır; karşılığı olmayan beyan da bulgudur.
+- Zorunlu argümanı olan fonksiyon ve satırları bilinen hiçbir tabloya uymayan yazılabilir view denenemez, bu yüzden bulgudur: ekleyen görev paketi genişletir.
 
 ### Satır fabrikaları
 
 Tenant tablosu ekleyen görev, **migration ile aynı değişiklikte** `test/leak-gate/row-factories.ts` dosyasına tablonun fabrikasını ekler; eklemezse kapı `missing-factory` ile kırmızıdır.
 
-- `row(tx, tenantId)`: gereken üst kayıtları ekler ve yeni satırın değerlerini **döndürür, satırı eklemez**. Ekleyen pakettir; böylece reddi üst tablonun değil bu tablonun policy'si verir. `tenant_id` yazılmaz; primary key'in diğer sütunları her çağrıda yeni değer taşır. `change`, primary key dışındaki bir sütun ve onun için başka bir geçerli değerdir.
+- `row(tx, tenantId)`: gereken üst kayıtları ekler ve yeni satırın değerlerini **döndürür, satırı eklemez**. Ekleyen pakettir; böylece reddi üst tablonun değil bu tablonun policy'si verir. `tenant_id` yazılmaz; primary key'in diğer sütunları her çağrıda yeni değer taşır. `change`, primary key ve unique kısıtlar dışındaki bir sütun ve onun için başka bir geçerli değerdir.
 - `denied: ['UPDATE', 'DELETE']`: append-only tablo. Beyan denetlenir: yazılıp da çalışan deyim de, yazılmadan reddedilen deyim de bulgudur.
 
 Şimdilik desteklenmeyen (kırmızı kalan) biçimler: primary key'i yalnız `tenant_id` olan tablo; üst kaydını `app_runtime`'ın ekleyemediği tablo. İlk ihtiyaç duyan görev paketi genişletir.
 
+**Global tablolar (sıradaki tablo görevinin işi):** `tenant-column` muafiyeti olan tablo (ör. tenant kökü `app.tenant`, global kullanıcı tablosu) `tenantTables` listesinde **yoktur**; davranış kapısı ona hiç dokunmaz ve ona yazılan fabrika `stale-factory` olur. Böyle bir tabloyu bugün yalnız katalog kapısı korur: iki uygulama rolünün tam yetki listesi, tam policy listesi (`replacement`), sahiplik ve unique girdileri. İlk global tabloyu ekleyen görev (A1-02a) davranış paketini, izolasyon sütununu izin listesi girdisinden okuyarak genişletmelidir.
+
 ### Diğer parçalar
 
 - **Bağlantı havuzu** (`pooler.ts`): aynı `pg_backend_pid()` iki tenant'a hizmet edene kadar dener; bunu hiç görmezse kırmızıdır. Normal biten, exception ile biten ve SQL hatasıyla biten transaction'dan sonra iki istemcide de context kalmadığını gösterir. Session düzeyindeki `set_config(…, false)` hatası, sıfırlama yapmayan ortak bağlantıda yakalanır; bizim PgBouncer ayarımız (`server_reset_query_always`) bu hatayı zararsız kılar ve bu da ayrı testtir.
-- **Mutation** (`mutation.db.test.ts`): her izolasyon kırığı, katalogdaki her tenant tablosunda, kendi geçici veritabanında denenir; bulguların **tam kümesi** karşılaştırılır, geri alınınca yeşil beklenir. `WITH CHECK` cümlesi hiç yazılmamış policy davranışı değiştirmez (PostgreSQL `USING`'i kullanır); onu yalnız katalog kapısı yakalar. `FORCE` kaldırılınca `app_runtime` sorguları yeşil kalır (sahip değildir); onu katalog ve `app_owner` sorguları yakalar.
+- **Mutation** (`mutation.db.test.ts`): her izolasyon kırığı × katalogdaki her tenant tablosu ayrı bir testtir ve kendi geçici veritabanında koşar; bulguların **tam kümesi** karşılaştırılır, geri alınınca yeşil beklenir. `WITH CHECK (true)` davranışta kırmızıdır; `WITH CHECK` cümlesi **hiç yazılmamış** policy ise davranışı değiştirmez (PostgreSQL yeni satırlara `USING`'i uygular), gözlenecek sızıntı yoktur ve onu yalnız katalog kapısı yakalar (kabul edilmiş karar). `FORCE` kaldırılınca `app_runtime` sorguları yeşil kalır (sahip değildir); onu katalog ve `app_owner` sorguları yakalar.
 - **Index** (`plans.ts`): anahtarla arama ve sayfalı liste, `tenant_id` ile başlayan bir index'i policy koşuluyla kullanmalıdır. Ölçüt yalnız plan biçimidir; süre sınırı yoktur. Örnek tablolar tenant başına 20.000 satırla, katalogdaki her tenant tablosu `enable_seqscan = off` ile denenir.
 - **Süreç kanıtı** (`scripts/ci/__tests__/leak-gate.db.test.ts`): `LEAK_GATE_EXTRA_MIGRATIONS=leaking-migrations` ile komutun kendisi sıfırdan farklı çıkar. Değişken yalnız `packages/testing/fixtures/` altındaki bir dizini **ekleyebilir**; hiçbir şeyi atlatamaz, geçersiz değer hatadır.
 
 ### Davranış kapısının sınırları
 
-- Bütün oturumlar aynı rolü paylaştığı için bir tenant'ın oturumu `pg_stat_activity` üzerinden başkasının sorgu metnini, içindeki sabit değerlerle görür; parametreyle gönderilen değer görünmez. Test bunu sabitler; önlem her yerde parametreli sorgudur.
-- `app.tenant_id`'yi kendisi değiştirebilen SQL'e (injection) karşı koruma değildir.
-- Süre kanalları, unique/FK hatalarından varlık çıkarımı ve kütüphane şemaları denenmez.
-- Karşılaştırma `indirect-access` için "başka tenant satır ekleyince sonuç değişti mi" sorusudur: yalnız belirli bir tenant'a açılan bir fonksiyonu görmez.
+**Yalnız katalog kapısının yakaladıkları** (`mutation.db.test.ts` içindeki `limit:` durumları bunu sabitler: davranış yeşil, katalog kırmızı). Paketin tahmin edemeyeceği bir koşulla açılan policy:
+
+- başka bir ayara bağlı (`OR current_setting('app.support', true) = 'on'`);
+- sabit bir tenant'ın satırlarına açık (`OR tenant_id = '…'`);
+- satır içeriğine bağlı (`OR note = 'public'`);
+- context yokken sabit bir tenant'a düşen.
+
+Ayrıca `tenant_id`'yi eşlemeyen foreign key: hatası, başka tenant'ta o anahtarın var olup olmadığını söyler.
+
+**Tek ortak rolün doğal sınırları.** Keyfî SQL çalıştırabilen bir `app_runtime` oturumu şunları yapabilir; RLS bunu önlemez, testler bugünkü davranışı sabitler. Önlem: uygulama kimseye keyfî SQL çalıştırtmaz ve değerler her zaman parametredir.
+
+- `pg_stat_activity`: başka oturumların sorgu metni, içindeki sabit değerlerle görünür; parametreyle gönderilen değer görünmez. `app_auth`, `app_runtime`'ın metnini göremez.
+- Bütün tenant'ların toplam satır sayısı: `EXPLAIN ANALYZE` ("Rows Removed by Filter"), `pg_stat_user_tables.n_live_tup`, `pg_class.reltuples`. `pg_stats` (satır değerleri) hiçbir şey göstermez.
+- Koşulsuz `MERGE`, tabloda başkasının satırı varsa hata verir: hiçbir şey değişmez, ama satır olduğu anlaşılır.
+- `pg_terminate_backend`: başka bir oturumu sonlandırabilir.
+- `app.tenant_id`'yi kendisi değiştirebilir: SQL injection'a karşı koruma değildir.
+
+**Diğer:** süre kanalları ve kütüphane şemaları denenmez. `SECURITY DEFINER` fonksiyon yalnız argümansız çağrılır; yalnız belirli bir tenant'a veya koşula açılan bir fonksiyon görülmez.

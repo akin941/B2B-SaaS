@@ -1,4 +1,5 @@
 /** One migrated template and copies of it, with the executors the behaviour suite needs. */
+import type { Db } from '@aibos/db';
 import { findMigrationRoots } from '@aibos/db/migrate';
 import { createScratchDatabase, repositoryRoot, type ScratchDb } from '@aibos/db/test-support';
 import { statSync } from 'node:fs';
@@ -15,6 +16,7 @@ import { runPolicyBehaviour, runRoleBehaviour } from '../../src/leak-gate/behavi
 import { runIndirectAccess } from '../../src/leak-gate/indirect.ts';
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
 import { rowFactories, type RowFactories } from '../../src/leak-gate/rows.ts';
+import { applicationOr, openDb, throughWithTenantTx } from './application.ts';
 import { sampleRoot, type Client } from './database.ts';
 import './row-factories.ts';
 
@@ -41,7 +43,11 @@ export const createTemplate = async (extra: string[] = []): Promise<ScratchDb> =
     migrationRoots: [...(await findMigrationRoots(repositoryRoot)), sampleRoot, ...extra],
   });
 
-/** One transaction on `client`. `sessionLevel` is the mistake the pooler suite must notice. */
+/**
+ * One transaction on `client` with any setting: the raw executor. Nothing outside packages/testing
+ * may use it (boundary rule `leak-gate-restricted`). `sessionLevel` is the mistake the pooler suite must
+ * notice.
+ */
 export const transactions =
   (client: Client, { sessionLevel = false } = {}): RunWith =>
   async (setting, work) => {
@@ -83,13 +89,14 @@ END $$`;
 export async function openCopy(template: ScratchDb) {
   const scratch = await createScratchDatabase({ template });
   const clients: Client[] = [];
+  const dbs: Db[] = [];
   const connect = async (...target: Parameters<ScratchDb['connect']>): Promise<Client> => {
     const client = await scratch.connect(...target);
     clients.push(client);
     return client;
   };
   const dispose = async () => {
-    await Promise.all(clients.map((client) => client.end()));
+    await Promise.all([...dbs.map((db) => db.close()), ...clients.map((client) => client.end())]);
     await scratch.drop();
   };
   try {
@@ -122,12 +129,21 @@ export async function openCopy(template: ScratchDb) {
     /** Every tenant table of the catalog; `only` one of them is judged. */
     const asRuntime = executors(runtime, 'app_runtime');
     const asAuth = executors(auth, 'app_auth');
+    /** A `Db` of the application on this copy. */
+    const application = async (target: Parameters<typeof openDb>[1]): Promise<Db> => {
+      const db = await openDb(scratch.name, target);
+      dbs.push(db);
+      return db;
+    };
+    /** With `db`, the statements of a tenant run through its `withTenantTx`. */
     const options = async (
       only?: string,
       factories: RowFactories = rowFactories,
+      db?: Db,
     ): Promise<BehaviourOptions> => ({
       factories,
       ...asRuntime,
+      ...(db && { runAs: throughWithTenantTx(db) }),
       enforceForeignKeys: async (on) => {
         await superuser.query(foreignKeyTriggers(on ? 'ENABLE' : 'DISABLE'));
       },
@@ -139,18 +155,22 @@ export async function openCopy(template: ScratchDb) {
       only?: string,
       globalResults?: readonly GlobalResult[],
       factories?: RowFactories,
+      db?: Db,
     ) =>
       runIndirectAccess({
-        ...(await options(only, factories)),
+        ...(await options(only, factories, db)),
         roles: [
-          { role: 'app_runtime', runWith: asRuntime.runWith },
+          {
+            role: 'app_runtime',
+            runWith: db ? applicationOr(db, asRuntime.runWith) : asRuntime.runWith,
+          },
           { role: 'app_auth', runWith: asAuth.runWith },
         ],
         ...(globalResults !== undefined && { globalResults }),
       });
     /** The whole behaviour suite, by part. */
-    const behaviour = async (only?: string, factories?: RowFactories) => {
-      const base = await options(only, factories);
+    const behaviour = async (only?: string, factories?: RowFactories, db?: Db) => {
+      const base = await options(only, factories, db);
       const roles = [
         { ...base, role: 'app_owner', runRole: transactions(owner) },
         { ...base, role: 'app_auth', runRole: transactions(auth) },
@@ -159,14 +179,14 @@ export async function openCopy(template: ScratchDb) {
         runtime: await runPolicyBehaviour(base),
         owner: await runRoleBehaviour(roles[0]),
         auth: await runRoleBehaviour(roles[1]),
-        indirect: await indirect(only, undefined, factories),
+        indirect: await indirect(only, undefined, factories, db),
       };
     };
     const problems = await populate(await options());
     if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
     return {
       ...{ owner, superuser, runtime, auth, connect, tenants, dispose },
-      ...{ audit, executors, options, behaviour, indirect },
+      ...{ audit, application, executors, options, behaviour, indirect },
     };
   } catch (error) {
     await dispose().catch(() => undefined);

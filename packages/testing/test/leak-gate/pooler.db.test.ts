@@ -6,6 +6,7 @@ import type { ScratchDb } from '@aibos/db/test-support';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runPolicyBehaviour } from '../../src/leak-gate/behaviour.ts';
 import { NoReuseError, runPoolerReuse } from '../../src/leak-gate/pooler.ts';
+import { applicationOr } from './application.ts';
 import { createTemplate, openCopy, transactions, type Copy } from './behaviour-database.ts';
 
 let template: ScratchDb;
@@ -29,6 +30,20 @@ afterAll(async () => {
 const checks = (findings: { check: string }[]) => [...new Set(findings.map((f) => f.check))].sort();
 
 describe('connection reuse', () => {
+  // The transactions without a context are raw: `withTenantTx` has none.
+  it('leaves no context behind through withTenantTx and the pooler', async () => {
+    const client = async () =>
+      applicationOr(
+        await copy.application({ via: 'pooler', poolSize: 1 }),
+        transactions(await copy.connect('app_runtime', 'pooler')),
+      );
+    const clients = [await client(), await client()] as const;
+    const { pid, steps, findings } = await runPoolerReuse({ clients, ...subject });
+    console.log(steps.join('\n'));
+    expect(pid).toBeGreaterThan(0);
+    expect(findings).toEqual([]);
+  });
+
   it('leaves no context behind through the pooler', async () => {
     const clients = [
       transactions(await copy.connect('app_runtime', 'pooler')),

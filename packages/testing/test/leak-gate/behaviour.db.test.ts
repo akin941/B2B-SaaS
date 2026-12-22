@@ -1,9 +1,11 @@
 /** The behaviour gate: every tenant table of the migrated schema, through the real pooler. */
+import { TenantTxRefusedError } from '@aibos/db';
 import type { ScratchDb } from '@aibos/db/test-support';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MIN_TENANT_TABLES } from '../../src/leak-gate/allowlist.ts';
-import { tableName } from '../../src/leak-gate/bench.ts';
+import { tableName, tableSql } from '../../src/leak-gate/bench.ts';
+import { throughWithTenantTx } from './application.ts';
 import { createTemplate, extraRoots, openCopy, type Copy } from './behaviour-database.ts';
 
 const SAMPLES = ['app.leak_sample', 'app.leak_sample_child'];
@@ -44,10 +46,24 @@ describe('the migrated schema with the sample tables', () => {
     }
   });
 
-  it('keeps every tenant table apart in every statement', async () => {
+  // The first two prove the path the product uses, the last one that the database keeps the
+  // tenants apart also when that path is not taken.
+  it.each([
+    'through withTenantTx and the pooler',
+    'through withTenantTx, without a pooler',
+    'by the database alone',
+  ])('keeps every tenant table apart in every statement: %s', async (path) => {
     const { tenantTables } = await copy.audit();
     const names = tenantTables.map(tableName);
-    const result = await copy.behaviour();
+    const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
+    const db = path.startsWith('through') ? await copy.application({ via }) : undefined;
+    const withTenantTx = db && vi.spyOn(Object.getPrototypeOf(db) as typeof db, 'withTenantTx');
+    const result = await copy.behaviour(undefined, undefined, db);
+    if (withTenantTx) {
+      console.log(`${path}: ${String(withTenantTx.mock.calls.length)} transactions`);
+      expect(withTenantTx.mock.calls.length).toBeGreaterThan(100 * names.length);
+      withTenantTx.mockRestore();
+    }
     for (const part of ['runtime', 'owner', 'auth', 'indirect'] as const) {
       const { checked, findings } = result[part];
       console.log(`${part}: checked ${String(checked.length)} table(s): ${checked.join(', ')}`);
@@ -55,6 +71,22 @@ describe('the migrated schema with the sample tables', () => {
       expect(checked).toEqual(names);
     }
     expect(names.length).toBeGreaterThanOrEqual(MIN_TENANT_TABLES + SAMPLES.length);
+  });
+
+  // Why these alone run on the raw executor also for a valid tenant.
+  it('has no COPY and no TRUNCATE through withTenantTx', async () => {
+    const run = throughWithTenantTx(await copy.application({ via: 'pooler' }));
+    const { tenantTables } = await copy.audit();
+    for (const table of tenantTables.map(tableSql)) {
+      for (const sql of [
+        `COPY ${table} TO STDOUT`,
+        `COPY ${table} FROM STDIN`,
+        `TRUNCATE ${table}`,
+      ]) {
+        const call = run(copy.tenants[0], (tx) => tx.query(sql));
+        await expect(call, sql).rejects.toThrow(TenantTxRefusedError);
+      }
+    }
   });
 });
 

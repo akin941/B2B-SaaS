@@ -71,9 +71,12 @@ export interface BehaviourResult {
 }
 
 export interface BehaviourOptions {
-  /** As `app_runtime`. */
+  /**
+   * As `app_runtime`: every statement with a valid tenant except COPY and TRUNCATE. This is where
+   * the application's own path, `withTenantTx`, is put to the test.
+   */
   runAs: RunAs;
-  /** As `app_runtime`. */
+  /** As `app_runtime`, straight to the database: the second line of defence on its own. */
   runWith: RunWith;
   /** As `app_runtime`, without a context, on a session that has served tenants before. */
   runUnset: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;

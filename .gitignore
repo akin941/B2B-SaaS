@@ -13,3 +13,5 @@ dist/
 .superpowers
 .env*
 !.env.example
+# Generated database passwords (scripts/dev/gen-dev-secrets).
+/infra/compose/.secrets/

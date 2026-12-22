@@ -13,6 +13,8 @@
     "isolatedModules": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noEmit": true
+    "noEmit": true,
+    // Node runs the sources directly, so relative imports name the `.ts` file.
+    "allowImportingTsExtensions": true
   }
 }

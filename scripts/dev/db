@@ -1,0 +1,34 @@
+#!/bin/sh
+# Start, stop or wipe the local database environment: db up|down|reset
+set -eu
+
+root="$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
+
+compose() {
+  docker compose -f "$root/infra/compose/compose.dev.yml" "$@"
+}
+
+case "${1:-}" in
+up)
+  "$root/scripts/dev/gen-dev-secrets"
+  compose up --detach --build --wait
+  ;;
+down)
+  compose down
+  ;;
+reset)
+  # Ask Compose which project it would act on, whatever set the name.
+  project="$(compose config | sed -n 's/^name: //p')"
+  case "$project" in
+  *-dev | *-ci) compose down --volumes ;;
+  *)
+    echo "refusing to delete the volume of project '$project': the name must end in -dev or -ci" >&2
+    exit 1
+    ;;
+  esac
+  ;;
+*)
+  echo "usage: db up|down|reset" >&2
+  exit 2
+  ;;
+esac

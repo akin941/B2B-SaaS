@@ -18,7 +18,11 @@
     "boundaries": "depcruise --config .dependency-cruiser.cjs --output-type err-long .",
     "typecheck:root": "tsc -p tsconfig.json",
     "lint:root": "eslint . --max-warnings 0 --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" --ignore-pattern \"modules/**\"",
-    "test:root": "vitest run --dir scripts"
+    "test:root": "vitest run --dir scripts",
+    "db:up": "scripts/dev/db up",
+    "db:down": "scripts/dev/db down",
+    "db:reset": "scripts/dev/db reset",
+    "test:db": "pnpm --filter @aibos/db test:db"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

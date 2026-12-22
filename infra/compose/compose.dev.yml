@@ -1,0 +1,76 @@
+# The one definition of the local database environment, for developers and CI alike.
+# Override the project name with COMPOSE_PROJECT_NAME and the ports with infra/compose/.env.
+name: aibos-dev
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    entrypoint: ['/bin/sh', '/usr/local/bin/aibos-entrypoint.sh']
+    command: ['postgres']
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: aibos
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+      - app_owner_password
+      - app_runtime_password
+      - app_auth_password
+    ports:
+      - '127.0.0.1:${AIBOS_DB_PORT:-55432}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+      - ./postgres-entrypoint.sh:/usr/local/bin/aibos-entrypoint.sh:ro
+    tmpfs:
+      - /run/db-secrets
+    healthcheck:
+      # TCP, because the temporary server used during init listens on the socket only.
+      # Looks for the app schema, so a half-initialised cluster never becomes healthy.
+      test:
+        - CMD-SHELL
+        - >-
+          psql -h 127.0.0.1 -U app_runtime -d aibos -tAc
+          "SELECT 1 FROM pg_namespace WHERE nspname = 'app'" | grep -qx 1
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  pooler:
+    build:
+      context: ./pgbouncer
+      secrets:
+        - build_extra_ca
+    # Only the roles the application uses: migrations and administration connect directly.
+    secrets:
+      - app_runtime_password
+      - app_auth_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${AIBOS_POOLER_PORT:-56432}:6432'
+    tmpfs:
+      - /run/pgbouncer
+    healthcheck:
+      test: ['CMD', 'nc', '-z', '127.0.0.1', '6432']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+secrets:
+  postgres_password:
+    file: ./.secrets/postgres_password
+  app_owner_password:
+    file: ./.secrets/app_owner_password
+  app_runtime_password:
+    file: ./.secrets/app_runtime_password
+  app_auth_password:
+    file: ./.secrets/app_auth_password
+  # For building behind a TLS-inspecting proxy. It REPLACES the default CA bundle, so it must be a
+  # complete bundle (public CAs and the proxy's), not the proxy certificate alone. Empty by default.
+  build_extra_ca:
+    file: ${AIBOS_BUILD_CA_FILE:-/dev/null}
+
+volumes:
+  pgdata:

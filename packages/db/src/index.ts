@@ -1,5 +1,5 @@
 // What every package sees of the database: a gate it is given, never a way to make one.
-export type { Db } from './gate/db.ts';
+export type { Db } from './gate/contract.ts';
 export {
   NestedTenantTxError,
   TenantContextError,

@@ -27,12 +27,15 @@ const AI = [...packages('ai-ports', 'ai-core', 'model-gateway'), ...ANY_RUNTIME]
 const WORKSPACE = ['^(apps|packages|modules|poc)/', '^@aibos/'];
 // Who may import packages/testing is decided by `testing-only-from-tests` alone.
 const TESTING = packages('testing');
+// The helpers of a package's tests.
+const TEST_DIRECTORY = '^(apps|packages|modules)/[^/]+/test/';
 const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 
 // Subpath entries a package declares besides its root. Each needs a rule saying who may use it.
-const SUBPATH_ENTRIES = ['^packages/db/src/(migrate|test-support)/index\\.ts$'];
+const SUBPATH_ENTRIES = ['^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$'];
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
+const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -155,14 +158,34 @@ module.exports = {
     rule(
       'no-test-from-production',
       'Test files may use test-only code, so production code must not import them.',
-      { pathNot: TEST_FILE },
-      { path: TEST_FILE },
+      { pathNot: [TEST_FILE, TEST_DIRECTORY] },
+      { path: [TEST_FILE, TEST_DIRECTORY] },
     ),
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
       { pathNot: [TEST_FILE, '^packages/testing/'] },
       { path: TESTING },
+    ),
+    rule(
+      'db-bootstrap-restricted',
+      'Whoever opens the database or issues a tenant context can act as any tenant.',
+      {
+        pathNot: [
+          TEST_FILE,
+          '^apps/server/',
+          '^packages/(identity|platform|events|testing)/',
+          // Its own files; never the root entry, which every package may import.
+          '^packages/db/(src/bootstrap|test)/',
+        ],
+      },
+      { path: entry('bootstrap') },
+    ),
+    rule(
+      'leak-gate-restricted',
+      'The leak gate sets any tenant context it likes: nothing else may use it, tests included.',
+      { pathNot: LEAK_GATE },
+      { path: [LEAK_GATE, '^@aibos/testing/.*leak-gate'] },
     ),
     rule(
       'db-migrate-restricted',
@@ -186,7 +209,7 @@ module.exports = {
           TEST_FILE,
           '^packages/testing/',
           MIGRATION_CHECK,
-          '^packages/db/src/test-support/',
+          '^packages/db/(src/test-support|test)/',
         ],
       },
       { path: entry('test-support') },

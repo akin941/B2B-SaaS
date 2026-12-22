@@ -1,7 +1,7 @@
 /** Which context objects are real: made here, for one `Db`. */
 import { TenantContext, type Actor } from '@aibos/contracts';
 import { TenantContextError } from './errors.ts';
-import type { Db } from './db.ts';
+import type { Db } from './contract.ts';
 
 /** The fields of a `TenantContext`, before their format is checked. */
 export interface TenantContextInput {

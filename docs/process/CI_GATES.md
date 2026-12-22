@@ -27,20 +27,31 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 **Kırmızı olanlar (önceki sürüme göre):** silinen veya yeniden adlandırılan nesne; değişen tip; yeni zorunluluk veya kısıt; adı aynı kalıp tanımı değişen ya da silinen unique/primary key/exclusion; kaybolan varsayılan değer (nullable sütunda da); değişen fonksiyon argümanları veya sonuç tipi; policy, `CHECK` veya varsayılan değerin kullandığı fonksiyonun tanımı; mevcut tabloda yeni, değişen ya da silinen trigger veya rule; geri alınan yetki; açılan, zorlanan veya daraltılan RLS; her şemada `security_invoker = true` olmayan veya `scripts/ci/check-migrations/allowed-views.txt` içinde listelenmeyen view ve her materialized view.
 
-**Hiçbir ek açıklamayla kabul edilmeyenler:** mevcut tabloda RLS'in kapatılması, `FORCE`'un kaldırılması, yeni permissive policy.
+**Ek açıklamalar** dosyanın başındaki satırlardır (ilk başka satırdan sonrası okunmaz): `-- contract: …`, `-- isolation: …`, `-- supersedes: …`. Bir dosyada `contract` veya `isolation`'dan yalnız biri bulunur; ikisi de gerekiyorsa iki dosyaya bölünür. `supersedes` ikisinden biriyle birlikte yazılabilir.
 
-**Contract (bilinçli kaldırma):** yeni dosyanın **ilk satırı** `-- contract: <migration dosyası> covers <nesne>[; <nesne>] -- <gerekçe>` olur. Dosya hedef dalda veya aynı değişiklikte daha önceki bir migration'dır. Yalnız adı yazılan nesnelerin bulguları kabul edilir (`app.item.note`, `app.item`, `app.f(integer)`, `app.item.kisit_adi`; `db:check` eksik adları yazdırır). Aynı nesneyi yeniden değiştiren her dosya kendi açıklamasını taşır. Kabul edilenler her koşumda loga ve CI iş özetine yazılır.
+**İzolasyon kuralı (RLS'li mevcut tabloda; yeniden adlandırılsa da).**
+
+| Değişiklik | Kural |
+|---|---|
+| RLS kapatma veya `FORCE` kaldırma | Reddedilir; hiçbir açıklama kabul ettiremez |
+| Herhangi bir policy'nin eklenmesi, değiştirilmesi, yeniden adlandırılması, silinmesi (permissive veya restrictive) | `-- isolation: <önceki migration> covers policy app.t.ad -- <gerekçe>` |
+| Bir policy'nin kullandığı fonksiyonun değişmesi | Aynı `isolation` açıklaması (`covers function app.f()`) |
+| Diğer her şey | `contract` |
+
+`contract` hiçbir izolasyon değişikliğini kabul ettirmez. Kabul edilen izolasyon değişiklikleri logda ve iş özetinde ayrı başlık altında listelenir. **Açıklama, genişletilmiş bir policy'yi kabul edilebilir yapmaz:** son durumu katalog sızıntı kapısı (H-09) yargılar; H-09 birleşmeden hiçbir ürün tablosu eklenmez. Yeni bir tabloyu RLS, `FORCE` ve policy ile kurmak açıklama gerektirmez.
+
+**Contract (bilinçli kaldırma) ve `isolation` sözdizimi:** `-- <contract|isolation>: <migration dosyası> covers <tür> <ad>[; <tür> <ad>] -- <gerekçe>`. Dosya hedef dalda veya aynı değişiklikte daha önceki bir migration'dır. Türler: `table`, `foreign table`, `view`, `materialized view`, `sequence`, `composite type` (hepsi `şema.ad`); `column şema.tablo.sütun`; `constraint şema.tablo.ad`; `index şema.ad`; `function şema.ad(tipler)`; `type şema.ad` (enum, domain); `trigger`, `rule`, `policy` `şema.tablo.ad`; `schema ad`. Yalnız yazılan nesnelerin bulguları kabul edilir (`db:check` eksikleri yazdırır); kendi dosyasının yaptığı hiçbir şeyle eşleşmeyen bir ad hatadır. Aynı nesneyi yeniden değiştiren her dosya kendi açıklamasını taşır. Kabul edilenler her koşumda loga ve CI iş özetine yazılır.
 
 **Sırası bozulan migration** (eski damgalı dosya `A`, yeni damgalı `B`'den sonra hedef dala ulaştıysa). `A` silinmez, yeniden adlandırılmaz, değiştirilmez. Tek onarım yolu:
 
-1. Zaman damgası hepsinden sonra olan yeni bir dosya `C` eklenir; ilk satırı `-- supersedes: <A dosyasının adı> -- <gerekçe>`.
+1. Zaman damgası hepsinden sonra olan yeni bir dosya `C` eklenir; başında `-- supersedes: <A dosyasının adı> -- <gerekçe>` satırı bulunur; `C` bir şey kaldırıyorsa altına `contract` satırı yazılır.
 2. `C`, `A`'nın yaptığını **idempotent** biçimde yapar (`IF NOT EXISTS`, koşullu `DO`): `A`'yı uygulamış veritabanında da uygulamamış olanda da aynı şema çıkmalıdır.
 3. Koşucu `A`'yı yalnız sırası geçmiş olduğu veritabanında atlar ve bunu loglar; sırası gelen veritabanında yine uygular. `db:check`, `A`'sız veritabanını ayrıca kurup aynı şemaya ulaştığını doğrular (sütun sırası hariç).
 4. PR kritik yoldadır; inceleyen `C`'nin `A`'yı gerçekten karşıladığına (veri değişiklikleri dahil) bakar.
 
 İşaret silmeyi gizleyemez: `A` depoda durmak zorundadır (yoksa `db:check` ve koşucu reddeder). `A`'ya bağımlı bir sonraki migration varsa onarım ondan önce yapılmalıdır.
 
-**Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği ya da tabanda hiç migration olmaması. Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
+**Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği, tabanda hiç migration olmaması ya da `next`/`main` dışında, kendi commit'i olmayan bir dalın `push` koşumu ("nothing to check" yazılır). Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
 
 **Sınırlar.** `db:check` yalnız kataloğa bakar; şunları görmez: değişen view sorgusu; policy, `CHECK` ve varsayılan değerin kullanmadığı fonksiyonların gövdesi (trigger fonksiyonları dahil); değişen (kaldırılmayan) varsayılan değer; silinen unique olmayan index; mevcut veriye veya kilitlere bağlı hatalar. Bootstrap dosyası `initdb/per-database/database.sql` önceki sürümle karşılaştırılmaz. `app_owner` her korumayı kaldırabilir: denetimi aldatmak için yazılmış bir migration'ı yalnız inceleme yakalar.
 

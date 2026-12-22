@@ -81,6 +81,8 @@ export interface Snapshot {
   functions: Map<string, FunctionShape>;
   /** Signatures a policy, CHECK or column default calls. */
   usedFunctions: Set<string>;
+  /** Which of those each table's policies call. */
+  policyCalls: { relation: Relation; signature: string }[];
   /** Enum or domain name to its enum labels, or its domain constraints. */
   types: Map<string, { kind: 'enum' | 'domain'; members: string[] }>;
   /** `role privilege object`, for the application roles, however it is granted. */
@@ -172,6 +174,15 @@ const QUERIES = {
     WHERE d.refclassid = 'pg_proc'::regclass AND ${USER_SCHEMA}
       AND d.classid IN ('pg_attrdef'::regclass, 'pg_constraint'::regclass,
                         'pg_policy'::regclass, 'pg_type'::regclass)`,
+  policyCalls: `
+    SELECT ${RELATION_KEY} AS relation,
+           pg_catalog.format('%I.%I(%s)', fn.nspname, f.proname,
+                             oidvectortypes(f.proargtypes)) AS key
+    FROM pg_depend d JOIN pg_policy y ON d.classid = 'pg_policy'::regclass AND d.objid = y.oid
+    JOIN pg_class c ON c.oid = y.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_proc f ON d.refclassid = 'pg_proc'::regclass AND f.oid = d.refobjid
+    JOIN pg_namespace fn ON fn.oid = f.pronamespace
+    WHERE ${USER_SCHEMA}`,
   triggers: `
     SELECT ${RELATION_KEY} AS relation, pg_catalog.quote_ident(g.tgname) AS name,
            pg_get_triggerdef(g.oid) AS definition, g.tgenabled AS enabled
@@ -291,6 +302,7 @@ export async function takeSnapshot(client: Client): Promise<Snapshot> {
     hooks: [],
     functions: new Map(),
     usedFunctions: new Set(),
+    policyCalls: [],
     types: new Map(),
     privileges: new Map(),
     blockedCalls: [],
@@ -417,6 +429,10 @@ export async function takeSnapshot(client: Client): Promise<Snapshot> {
     });
   }
   for (const { key } of await read(QUERIES.usedFunctions)) snapshot.usedFunctions.add(text(key));
+  for (const row of await read(QUERIES.policyCalls)) {
+    const relation = relationOf(row['relation']);
+    snapshot.policyCalls.push({ relation, signature: text(row['key']) });
+  }
   for (const { key, ...state } of await read(QUERIES.types)) {
     entry(`type ${text(key)}`, state);
     if (state['kind'] === 'e') {

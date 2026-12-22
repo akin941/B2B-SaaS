@@ -74,7 +74,10 @@ function check(
       process.execPath,
       [script, '--repo', directory, ...base],
       // Not the summary of the CI job that runs this suite.
-      { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '', ...env } },
+      {
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_STEP_SUMMARY: '', GITHUB_EVENT_NAME: '', ...env },
+      },
       (error, stdout, stderr) => {
         const status = error === null ? 0 : typeof error.code === 'number' ? error.code : -1;
         done({ status, output: `${stdout}${stderr}` });
@@ -123,6 +126,18 @@ describe('db:check finds what would break the previous version', () => {
         'new permissive policy item_open on app.item',
       ],
     ],
+    [
+      'rename-and-open',
+      [
+        'row-level security switched off for app.item',
+        'new permissive policy item_open on app.item',
+      ],
+    ],
+    ['rename-and-unforce', ['row-level security no longer forced on app.item']],
+    ['contract-on-policy', ['changed policy item_all on app.item']],
+    ['contract-on-function', ['changed function app.current_tenant(), which a policy uses']],
+    ['isolation-on-column', ['dropped or renamed column app.item.note']],
+    ['isolation-on-rls-off', ['row-level security switched off for app.item']],
     ['new-rule', ['new rule item_no_delete on app.item']],
     ['drop-rule', ['dropped rule item_keep on app.item']],
     ['new-trigger', ['new trigger item_refuse on app.item']],
@@ -130,10 +145,7 @@ describe('db:check finds what would break the previous version', () => {
     ['drop-trigger', ['dropped trigger item_touch on app.item']],
     ['drop-nullable-default', ['column app.slot.flag lost its default']],
     ['function-arguments', ['changed arguments of function app.greet(integer)']],
-    [
-      'policy-function',
-      ['changed function app.current_tenant(), which a policy, CHECK or default uses'],
-    ],
+    ['policy-function', ['changed function app.current_tenant(), which a policy uses']],
     [
       'default-function',
       ['changed function app.default_flag(), which a policy, CHECK or default uses'],
@@ -168,7 +180,7 @@ describe('db:check finds what would break the previous version', () => {
     ['drop-unique-index', ['dropped unique index item_code_once on app.item']],
     ['remove-enum-value', ["removed value 'draft' of enum app.item_kind"]],
     ['domain-constraint', ['new constraint on domain app.short_text, which existing columns use']],
-    ['change-policy', ['dropped or changed policy item_all on app.item']],
+    ['change-policy', ['changed policy item_all on app.item']],
     ['switch-on-rls', ['row-level security switched on for app.category']],
     [
       'blocked-function-default',
@@ -242,7 +254,7 @@ describe('db:check contract phase', () => {
     const { status, output } = await check(repository('contract'));
     expect(output).toContain(
       `db:check: accepted: dropped or renamed column app.item.note (${NEW}: ` +
-        '20260101000000_base.sql covers app.item.note -- no release reads the note any more)',
+        '20260101000000_base.sql covers column app.item.note -- no release reads the note any more)',
     );
     expect(status, output).toBe(0);
   });
@@ -263,6 +275,31 @@ describe('db:check contract phase', () => {
     expect(status).toBe(1);
   });
 
+  it('accepts a renamed table that leaves a security_invoker view under the old name', async () => {
+    const directory = repository('rename-keeping-view');
+    write(directory, VIEWS, 'report.item_label\napp.item\n');
+    const { status, output } = await check(directory);
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  it('does not take a name of one kind for another of the same name', async () => {
+    const { status, output } = await check(repository('covers-other-kind'));
+    expect(problems(output), output).toEqual(['new trigger note on app.item']);
+    expect(output).toContain('accepted: dropped or renamed column app.item.note');
+    expect(status).toBe(1);
+  });
+
+  it('is red on an entry that matches nothing its file does', async () => {
+    const { status, output } = await check(repository('covers-unused'));
+    expect(problems(output), output).toEqual(
+      ['table app.item', 'column app.nope.x', 'schema app'].map(
+        (entry) => `${NEW}: covers "${entry}", which matches nothing this file does`,
+      ),
+    );
+    expect(status).toBe(1);
+  });
+
   it('covers only the objects it names', async () => {
     const { status, output } = await check(repository('contract-covers-only-named'));
     expect(problems(output), output).toEqual([
@@ -276,7 +313,7 @@ describe('db:check contract phase', () => {
 
   it('does not let a later file repeat a finding on the strength of an earlier one', async () => {
     const { status, output } = await check(repository('contract-repeat'));
-    expect(problems(output), output).toEqual(['dropped or changed policy item_all on app.item']);
+    expect(problems(output), output).toEqual(['changed policy item_all on app.item']);
     expect(status).toBe(1);
   });
 
@@ -288,7 +325,7 @@ describe('db:check contract phase', () => {
 
   it('refuses an annotation that names no object', async () => {
     const { status, output } = await check(repository('contract-without-objects'));
-    expect(output).toContain('malformed contract annotation');
+    expect(output).toContain('malformed annotation');
     expect(problems(output)).toContain('dropped or renamed column app.item.note');
     expect(status).toBe(1);
   });
@@ -519,5 +556,91 @@ describe('db:check symbolic links', () => {
     const { status, output } = await check(directory);
     expect(output).toContain('Not a directory at');
     expect(status).not.toBe(0);
+  });
+});
+
+describe('db:check isolation changes', () => {
+  it.each<[string, string[]]>([
+    ['isolation-alter-policy', ['changed policy item_all on app.item']],
+    [
+      'isolation-rename-policy',
+      ['dropped policy item_all on app.item', 'new permissive policy item_every on app.item'],
+    ],
+    ['isolation-add-policy', ['new permissive policy item_auth on app.item']],
+    ['isolation-drop-policy', ['dropped policy item_all on app.item']],
+    ['isolation-function', ['changed function app.current_tenant(), which a policy uses']],
+  ])('%s is green and listed apart from contract findings', async (name, expected) => {
+    const summary = join(temporary, `summary-${String(count++)}`);
+    const { status, output } = await check(repository(name), [], { GITHUB_STEP_SUMMARY: summary });
+    expect(problems(output), output).toEqual([]);
+    const written = readFileSync(summary, 'utf8');
+    expect(written).toContain('### db:check: accepted isolation changes');
+    expect(written).not.toContain('accepted contract findings');
+    for (const finding of expected) {
+      expect(output).toContain(`db:check: accepted isolation change: ${finding}`);
+      expect(written).toContain(`- ${finding}`);
+    }
+    expect(status).toBe(0);
+  });
+
+  it('refuses a contract and an isolation line in one file', async () => {
+    const { status, output } = await check(repository('isolation-and-contract'));
+    expect(problems(output).join('\n')).toContain('split it into two files');
+    expect(status).toBe(1);
+  });
+
+  it('needs no annotation for a first tenant table with its policy', async () => {
+    const { status, output } = await check(repository('tenant-table'));
+    expect(problems(output), output).toEqual([]);
+    expect(output).not.toContain('accepted');
+    expect(status).toBe(0);
+  });
+});
+
+describe('db:check push of a branch without commits of its own', () => {
+  const pushed = (branch: string, event = 'push') =>
+    check(repository(), ['--base', 'HEAD'], {
+      GITHUB_EVENT_NAME: event,
+      GITHUB_REF_NAME: branch,
+    });
+
+  it('has nothing to check on another branch, and says so', async () => {
+    const { status, output } = await pushed('task/something');
+    expect(output).toContain('db:check: nothing to check');
+    expect(status).toBe(0);
+  });
+
+  it.each([
+    ['next', 'push'],
+    ['main', 'push'],
+    ['task/something', 'pull_request'],
+  ])('still refuses on %s (%s)', async (branch, event) => {
+    const { status, output } = await pushed(branch, event);
+    expect(output).toContain('nothing would be compared');
+    expect(status).toBe(2);
+  });
+});
+
+describe('db:check repair that also removes something', () => {
+  const contract =
+    '-- contract: 20260101000000_base.sql covers column app.item.note -- not read any more\n';
+
+  it('takes a supersedes line and a contract line together', async () => {
+    const directory = repository();
+    git(directory, 'switch', '--quiet', 'target');
+    write(directory, EARLY_MERGE, FIRST_SQL);
+    commit(directory);
+    git(directory, 'switch', '--quiet', '--create', 'promotion');
+    write(directory, LATE, `${contract}ALTER TABLE app.item DROP COLUMN note;\n`);
+    write(
+      directory,
+      REPAIR,
+      `${MARKER}${contract}ALTER TABLE app.item DROP COLUMN IF EXISTS note;\n`,
+    );
+    commit(directory);
+    const { status, output } = await check(directory);
+    expect(problems(output), output).toEqual([]);
+    expect(output).toContain('accepted: dropped or renamed column app.item.note');
+    expect(status).toBe(0);
   });
 });

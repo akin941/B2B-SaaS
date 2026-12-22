@@ -28,17 +28,29 @@ const RESTRICTIONS: Record<string, string> = {
 };
 
 export interface Finding {
-  /** What a contract annotation must name to accept it. */
+  /** What an annotation must name to accept it: the kind, then the name (`column app.t.c`). */
   object: string;
   text: string;
-  /** Tenant isolation got weaker: no annotation accepts that. */
-  never?: true;
+  /**
+   * The annotation that can accept it: `contract` for a removal or a new restriction,
+   * `isolation` for a change to what tenants can see, `never` for switching isolation off.
+   */
+  rule: 'contract' | 'isolation' | 'never';
+}
+
+/** The object of a privilege, named as annotations name it. */
+function kinded(snapshot: Snapshot, object: string): string {
+  if (object.startsWith('schema ')) return object;
+  const relation = snapshot.relations.get(object);
+  if (relation) return `${kindOf(relation)} ${object}`;
+  if (snapshot.columns.some((c) => c.key === object)) return `column ${object}`;
+  return `${snapshot.functions.has(object) ? 'function' : 'type'} ${object}`;
 }
 
 export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
   const found = new Map<string, Finding>();
-  const add = (object: string, text: string, never?: true) => {
-    found.set(text, { object, text, ...(never && { never }) });
+  const add = (object: string, text: string, rule: Finding['rule'] = 'contract') => {
+    found.set(text, { object, text, rule });
   };
   const headByOid = new Map([...head.relations.values()].map((r) => [r.oid, r]));
 
@@ -47,9 +59,12 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
   for (const old of base.relations.values()) {
     const now = isTable(old) ? headByOid.get(old.oid) : head.relations.get(old.key);
     if (now?.key !== old.key) {
-      add(old.key, `dropped or renamed ${kindOf(old)} ${old.key}`);
+      add(`${kindOf(old)} ${old.key}`, `dropped or renamed ${kindOf(old)} ${old.key}`);
     } else if (now.kind !== old.kind) {
-      add(old.key, `${old.key} changed from a ${kindOf(old)} to a ${kindOf(now)}`);
+      add(
+        `${kindOf(old)} ${old.key}`,
+        `${old.key} changed from a ${kindOf(old)} to a ${kindOf(now)}`,
+      );
     } else {
       successors.set(old, now);
     }
@@ -66,25 +81,31 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
         (isTable(relation) ? c.number === old.number : c.key === old.key),
     );
     if (now?.key !== old.key) {
-      add(old.key, `dropped or renamed column ${old.key}`);
+      add(`column ${old.key}`, `dropped or renamed column ${old.key}`);
       if (now) survivingColumns.add(now);
       continue;
     }
     survivingColumns.add(now);
     if (now.type !== old.type) {
-      add(old.key, `changed type of column ${old.key}: ${old.type} to ${now.type}`);
+      add(`column ${old.key}`, `changed type of column ${old.key}: ${old.type} to ${now.type}`);
     }
-    if (!old.notNull && now.notNull) add(old.key, `column ${old.key} became NOT NULL`);
+    if (!old.notNull && now.notNull) add(`column ${old.key}`, `column ${old.key} became NOT NULL`);
     // Nullable too: the old application's inserts would start writing NULL.
-    if (old.hasDefault && !now.hasDefault) add(old.key, `column ${old.key} lost its default`);
+    if (old.hasDefault && !now.hasDefault)
+      add(`column ${old.key}`, `column ${old.key} lost its default`);
   }
   for (const column of head.columns) {
     if (!existing.has(column.relation) || !isTable(column.relation)) continue;
     if (!survivingColumns.has(column) && column.notNull && !column.hasDefault) {
-      add(column.key, `new NOT NULL column without a default: ${column.key}`);
+      add(`column ${column.key}`, `new NOT NULL column without a default: ${column.key}`);
     }
   }
 
+  /** A unique index is its own object; a constraint is named under its table. */
+  const named = (r: Restriction, key: string) =>
+    r.type === 'i'
+      ? `index ${key.slice(0, key.indexOf('.'))}.${r.name}`
+      : `constraint ${key}.${r.name}`;
   const plain = (r: Restriction) => r.definition.replace(/ NOT VALID$/, '');
   for (const now of head.restrictions) {
     if (!existing.has(now.relation)) continue;
@@ -107,7 +128,7 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
       now.nullSafe;
     if (!harmless) {
       add(
-        `${now.relation.key}.${now.name}`,
+        named(now, now.relation.key),
         `new ${String(RESTRICTIONS[now.type])} ${now.name} on ${now.relation.key}`,
       );
     }
@@ -119,40 +140,63 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
     const now = head.restrictions.find((r) => r.relation === relation && r.name === old.name);
     if (now && plain(now) === plain(old)) continue;
     add(
-      `${old.relation.key}.${old.name}`,
+      named(old, old.relation.key),
       `${now ? 'changed' : 'dropped'} ${String(RESTRICTIONS[old.type])} ${old.name} on ${old.relation.key}`,
     );
   }
 
+  // Tables that had row-level security, followed through a rename and under their old name (where
+  // the old application still looks).
+  const isolated: [Relation, Relation][] = [];
+  for (const old of base.relations.values()) {
+    if (!isTable(old) || !old.rls) continue;
+    const candidates = new Set([headByOid.get(old.oid), head.relations.get(old.key)]);
+    for (const now of candidates) if (now && isTable(now)) isolated.push([old, now]);
+  }
+  const policyUses = (signature: string) =>
+    isolated.some(
+      ([old, now]) =>
+        base.policyCalls.some((c) => c.relation === old && c.signature === signature) ||
+        head.policyCalls.some((c) => c.relation === now && c.signature === signature),
+    );
+
   for (const [signature, old] of base.functions) {
     const now = head.functions.get(signature);
+    const object = `function ${signature}`;
     if (!now) {
-      add(signature, `dropped or renamed function ${signature}`);
+      add(object, `dropped or renamed function ${signature}`);
       continue;
     }
-    if (now.result !== old.result) add(signature, `changed result type of function ${signature}`);
-    if (now.arguments !== old.arguments) {
-      add(signature, `changed arguments of function ${signature}`);
+    const isolation = policyUses(signature);
+    const rule = isolation ? 'isolation' : 'contract';
+    if (now.result !== old.result) {
+      add(object, `changed result type of function ${signature}`, rule);
     }
-    const used = base.usedFunctions.has(signature) || head.usedFunctions.has(signature);
-    if (used && now.definition !== old.definition) {
-      add(signature, `changed function ${signature}, which a policy, CHECK or default uses`);
+    if (now.arguments !== old.arguments) {
+      add(object, `changed arguments of function ${signature}`, rule);
+    }
+    if (now.definition === old.definition) continue;
+    if (isolation) {
+      add(object, `changed function ${signature}, which a policy uses`, rule);
+    } else if (base.usedFunctions.has(signature) || head.usedFunctions.has(signature)) {
+      add(object, `changed function ${signature}, which a policy, CHECK or default uses`);
     }
   }
 
   for (const [name, old] of base.types) {
     const now = head.types.get(name);
     if (!now) {
-      add(name, `dropped or renamed type ${name}`);
+      add(`type ${name}`, `dropped or renamed type ${name}`);
     } else if (old.kind === 'enum') {
       for (const label of old.members) {
-        if (!now.members.includes(label)) add(name, `removed value '${label}' of enum ${name}`);
+        if (!now.members.includes(label))
+          add(`type ${name}`, `removed value '${label}' of enum ${name}`);
       }
     } else if (
       now.members.some((c) => !old.members.includes(c)) &&
       base.columns.some((c) => c.dataType === name || c.dataType === `${name}[]`)
     ) {
-      add(name, `new constraint on domain ${name}, which existing columns use`);
+      add(`type ${name}`, `new constraint on domain ${name}, which existing columns use`);
     }
   }
 
@@ -164,57 +208,68 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
       const same = after.find((h) => h.kind === hook.kind && h.name === hook.name);
       if (same?.definition === hook.definition) continue;
       const change = same ? 'changed' : 'dropped';
-      add(`${now.key}.${hook.name}`, `${change} ${hook.kind} ${hook.name} on ${now.key}`);
+      add(
+        `${hook.kind} ${now.key}.${hook.name}`,
+        `${change} ${hook.kind} ${hook.name} on ${now.key}`,
+      );
     }
     for (const hook of after) {
       if (!before.some((h) => h.kind === hook.kind && h.name === hook.name)) {
-        add(`${now.key}.${hook.name}`, `new ${hook.kind} ${hook.name} on ${now.key}`);
+        add(`${hook.kind} ${now.key}.${hook.name}`, `new ${hook.kind} ${hook.name} on ${now.key}`);
       }
     }
   }
 
-  // Tenant isolation, also of a table that was dropped and created again under its name.
-  for (const old of base.relations.values()) {
-    const now = successors.get(old) ?? head.relations.get(old.key);
-    if (!now || !isTable(old) || !old.rls) continue;
-    if (!now.rls) add(old.key, `row-level security switched off for ${old.key}`, true);
+  // Tenant isolation: switching it off is refused; any change to a policy needs its own word.
+  for (const [old, now] of isolated) {
+    const table = `table ${old.key}`;
+    if (!now.rls) add(table, `row-level security switched off for ${old.key}`, 'never');
     if (old.forceRls && !now.forceRls) {
-      add(old.key, `row-level security no longer forced on ${old.key}`, true);
+      add(table, `row-level security no longer forced on ${old.key}`, 'never');
     }
     const before = base.policies.filter((p) => p.relation === old);
     const after = head.policies.filter((p) => p.relation === now);
-    for (const policy of after) {
-      // Permissive policies add up, so one more can only show more rows. A rename adds nothing.
-      const known = before.some(
-        (p) =>
-          p.permissive &&
-          (p.name === policy.name ||
-            (p.definition === policy.definition && !after.some((a) => a.name === p.name))),
-      );
-      if (policy.permissive && !known) {
-        add(
-          `${old.key}.${policy.name}`,
-          `new permissive policy ${policy.name} on ${old.key}`,
-          true,
-        );
+    const policy = (name: string, change: string) => {
+      add(`policy ${old.key}.${name}`, `${change} ${name} on ${old.key}`, 'isolation');
+    };
+    for (const one of before) {
+      const same = after.find((p) => p.name === one.name);
+      if (!same) policy(one.name, 'dropped policy');
+      else if (same.definition !== one.definition || same.permissive !== one.permissive) {
+        policy(one.name, 'changed policy');
       }
     }
+    for (const one of after) {
+      if (before.some((p) => p.name === one.name)) continue;
+      policy(one.name, one.permissive ? 'new permissive policy' : 'new restrictive policy');
+    }
   }
-  // Row-level security: switching it on, or narrowing it, hides rows or refuses writes.
+  // Switching row-level security on hides rows and refuses writes. Policies of a table that did
+  // not have it take effect only then.
   for (const [old, now] of successors) {
-    if (!old.rls && now.rls) add(now.key, `row-level security switched on for ${now.key}`);
-    if (!old.forceRls && now.forceRls) add(now.key, `row-level security forced on ${now.key}`);
+    if (!old.rls && now.rls)
+      add(`table ${now.key}`, `row-level security switched on for ${now.key}`);
+    if (!old.forceRls && now.forceRls) {
+      add(`table ${now.key}`, `row-level security forced on ${now.key}`);
+    }
+    if (old.rls) continue;
     const before = base.policies.filter((p) => p.relation === old);
     const after = head.policies.filter((p) => p.relation === now);
     for (const policy of before) {
       const same = after.find((p) => p.name === policy.name);
       if (same?.definition !== policy.definition || same.permissive !== policy.permissive) {
-        add(`${now.key}.${policy.name}`, `dropped or changed policy ${policy.name} on ${now.key}`);
+        add(
+          `policy ${now.key}.${policy.name}`,
+          `dropped or changed policy ${policy.name} on ${now.key}`,
+        );
       }
     }
     for (const policy of after) {
       if (!policy.permissive && !before.some((p) => p.name === policy.name)) {
-        add(`${now.key}.${policy.name}`, `new restrictive policy ${policy.name} on ${now.key}`);
+        add(
+          `policy ${now.key}.${policy.name}`,
+          `new restrictive policy ${policy.name} on ${now.key}`,
+        );
       }
     }
   }
@@ -225,14 +280,14 @@ export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
       head.entries.has(object) ||
       ['relation', 'column', 'function', 'type'].some((k) => head.entries.has(`${k} ${object}`));
     if (stillThere && !head.privileges.has(privilege)) {
-      add(object.replace(/^schema /, ''), `privilege revoked: ${privilege}`);
+      add(kinded(base, object), `privilege revoked: ${privilege}`);
     }
   }
 
   const blockedBefore = new Set(base.blockedCalls.map((c) => c.text));
   for (const call of head.blockedCalls) {
     if (existing.has(call.relation) && !blockedBefore.has(call.text)) {
-      add(call.relation.key, call.text);
+      add(`${kindOf(call.relation)} ${call.relation.key}`, call.text);
     }
   }
   return [...found.values()].sort((a, b) => (a.text < b.text ? -1 : 1));

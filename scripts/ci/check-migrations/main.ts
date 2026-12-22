@@ -11,6 +11,7 @@ import { parseArgs } from 'node:util';
 import {
   discoverMigrations,
   findMigrationRoots,
+  headerLines,
   migrateToLatest,
   MigrationError,
   type MigrationFile,
@@ -26,14 +27,14 @@ import { differences, forbiddenViews, incompatibilities, type Finding } from './
 import { readBase, type Base } from './git.ts';
 import { takeSnapshot, type Snapshot } from './snapshot.ts';
 
-/** The first line of a file that removes something on purpose. */
-const CONTRACT = /^-- contract: (\S+\.sql) covers (.+?) -- (\S.*?)\r?$/;
+/** A header line of a file that changes something on purpose. */
+const ANNOTATION = /^-- (contract|isolation): (\S+\.sql) covers (.+?) -- (\S.*?)\r?$/;
 
 interface NewFile {
   file: MigrationFile;
   path: string;
-  /** A valid contract annotation. */
-  contract?: { text: string; covers: Set<string> };
+  /** A valid annotation: a file has one of the two kinds at most. */
+  annotation?: { kind: 'contract' | 'isolation'; text: string; covers: Set<string> };
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -102,6 +103,9 @@ function staticProblems(base: Base, head: Map<string, Buffer>, superseded: Set<s
   return problems;
 }
 
+/** An isolation change and a removal of the same object are accepted separately. */
+const sourceKey = ({ rule, object }: Finding) => `${rule} ${object}`;
+
 /**
  * For each object, the new files that changed it in a way that matters: applied one at a time on
  * top of the previous version, each step is judged against that version and against the step
@@ -111,7 +115,7 @@ async function sourcesOf(
   directory: string,
   base: Base,
   added: NewFile[],
-): Promise<Map<string, Set<NewFile>>> {
+): Promise<{ sources: Map<string, Set<NewFile>>; left: Set<NewFile> }> {
   const latest = [...base.previous.keys()].map(stamp).sort().at(-1) ?? '';
   const superseded = new Set(added.flatMap((next) => next.file.supersedes ?? []));
   const content = (next: NewFile): [string, Buffer] => [next.path, Buffer.from(next.file.sql)];
@@ -121,9 +125,13 @@ async function sourcesOf(
     const sources = new Map<string, Set<NewFile>>();
     let before = previous;
     let seen = new Set<string>();
+    const left = new Set<NewFile>();
     for (const next of added) {
       // The runner leaves this one out; it is staged with the file that supersedes it.
-      if (superseded.has(next.file.name) && stamp(next.path) <= latest) continue;
+      if (superseded.has(next.file.name) && stamp(next.path) <= latest) {
+        left.add(next);
+        continue;
+      }
       const staged = added.filter(
         (other) => other === next || other.file.name === next.file.supersedes,
       );
@@ -134,27 +142,35 @@ async function sourcesOf(
         ...total.filter((f) => !seen.has(f.text)),
         ...incompatibilities(before, after),
       ];
-      for (const { object } of changed) {
-        sources.set(object, (sources.get(object) ?? new Set()).add(next));
+      for (const finding of changed) {
+        const key = sourceKey(finding);
+        sources.set(key, (sources.get(key) ?? new Set()).add(next));
       }
       seen = new Set(total.map((f) => f.text));
       before = after;
     }
-    return sources;
+    return { sources, left };
   });
 }
 
-/** Contract annotations: each names an earlier migration and the objects it removes. */
+/** Annotations: each names an earlier migration and the objects it changes. */
 function annotate(base: Base, added: NewFile[], problems: string[]): void {
   const previous = [...base.previous.keys()].map((path) => basename(path));
   for (const next of added) {
-    const first = next.file.sql.split('\n', 1)[0] ?? '';
-    if (!first.startsWith('-- contract:')) continue;
-    const [, target, objects = '', reason = ''] = CONTRACT.exec(first) ?? [];
-    if (target === undefined) {
+    const lines = headerLines(next.file.sql).filter((l) => !l.startsWith('-- supersedes:'));
+    const [first, another] = lines;
+    if (first === undefined) continue;
+    if (another !== undefined) {
       problems.push(
-        `${next.path}: malformed contract annotation, expected ` +
-          '"-- contract: <file> covers <object>[; <object>] -- <reason>"',
+        `${next.path}: one contract or isolation line per file; to have both, split it into two files`,
+      );
+      continue;
+    }
+    const [, kind, target = '', objects = '', reason = ''] = ANNOTATION.exec(first) ?? [];
+    if (kind !== 'contract' && kind !== 'isolation') {
+      problems.push(
+        `${next.path}: malformed annotation, expected ` +
+          '"-- contract|isolation: <file> covers <kind> <name>[; …] -- <reason>"',
       );
       continue;
     }
@@ -162,23 +178,52 @@ function annotate(base: Base, added: NewFile[], problems: string[]): void {
     const earlier = added.some((o) => o.file.name === target && target < next.file.name);
     if (!previous.includes(target) && !earlier) {
       problems.push(
-        `${next.path}: contract annotation names ${target}, not in the previous version ` +
+        `${next.path}: ${kind} annotation names ${target}, not in the previous version ` +
           'nor earlier in this change',
       );
       continue;
     }
     const covers = new Set(objects.split(';').map((object) => object.trim()));
-    next.contract = { text: `${target} covers ${objects} -- ${reason}`, covers };
+    next.annotation = { kind, text: `${target} covers ${objects} -- ${reason}`, covers };
   }
 }
 
+const HEADINGS = {
+  contract: { log: 'accepted', summary: 'accepted contract findings' },
+  isolation: { log: 'accepted isolation change', summary: 'accepted isolation changes' },
+};
+
 /** Accepted findings are never silent: the log and the CI job summary show them on every run. */
-async function report(accepted: string[]): Promise<void> {
-  for (const line of accepted) console.log(`db:check: accepted: ${line}`);
+async function report(kind: 'contract' | 'isolation', accepted: string[]): Promise<void> {
+  const heading = HEADINGS[kind];
+  for (const line of accepted) console.log(`db:check: ${heading.log}: ${line}`);
   const summary = process.env['GITHUB_STEP_SUMMARY'];
   if (accepted.length === 0 || summary === undefined || summary === '') return;
   const list = accepted.map((line) => `- ${line}`).join('\n');
-  await appendFile(summary, `### db:check: accepted contract findings\n\n${list}\n`);
+  await appendFile(summary, `### db:check: ${heading.summary}\n\n${list}\n\n`);
+}
+
+/**
+ * An entry that matches nothing its own file does is a mistake, or an allowance for later. A file
+ * the runner leaves out on the previous version is not judged.
+ */
+function unusedEntries(
+  added: NewFile[],
+  sources: Map<string, Set<NewFile>>,
+  left: Set<NewFile>,
+): string[] {
+  return added
+    .filter((next) => !left.has(next))
+    .flatMap((next) => {
+      const done = new Set(
+        [...sources]
+          .filter(([, files]) => files.has(next))
+          .map(([key]) => key.slice(key.indexOf(' ') + 1)),
+      );
+      return [...(next.annotation?.covers ?? [])]
+        .filter((entry) => !done.has(entry))
+        .map((entry) => `${next.path}: covers "${entry}", which matches nothing this file does`);
+    });
 }
 
 async function judge(
@@ -188,30 +233,37 @@ async function judge(
   findings: Finding[],
   problems: string[],
 ): Promise<void> {
-  const annotated = added.some((next) => next.contract !== undefined);
-  const sources = annotated
+  const annotated = added.some((next) => next.annotation !== undefined);
+  const { sources, left } = annotated
     ? await sourcesOf(directory, base, added)
-    : new Map<string, Set<NewFile>>();
-  const accepted: string[] = [];
-  const open = new Set<string>();
-  for (const { object, text, never } of findings) {
-    const files = [...(sources.get(object) ?? [])];
-    const covered = files.length > 0 && files.every((f) => f.contract?.covers.has(object));
-    if (never || !covered) {
+    : { sources: new Map<string, Set<NewFile>>(), left: new Set<NewFile>() };
+  const accepted = { contract: [] as string[], isolation: [] as string[] };
+  const open = { contract: new Set<string>(), isolation: new Set<string>() };
+  for (const finding of findings) {
+    const { object, text, rule } = finding;
+    if (rule === 'never') {
       problems.push(text);
-      if (!never) open.add(object);
+      continue;
+    }
+    const files = [...(sources.get(sourceKey(finding)) ?? [])];
+    const covered =
+      files.length > 0 &&
+      files.every((f) => f.annotation?.kind === rule && f.annotation.covers.has(object));
+    if (covered) {
+      const by = files.map((f) => `${f.path}: ${String(f.annotation?.text)}`).join(', ');
+      accepted[rule].push(`${text} (${by})`);
     } else {
-      accepted.push(
-        `${text} (${files.map((f) => `${f.path}: ${String(f.contract?.text)}`).join(', ')})`,
-      );
+      problems.push(text);
+      open[rule].add(object);
     }
   }
-  await report(accepted);
-  if (open.size > 0) {
+  problems.push(...unusedEntries(added, sources, left));
+  for (const rule of ['contract', 'isolation'] as const) {
+    await report(rule, accepted[rule]);
+    if (open[rule].size === 0) continue;
     console.log(
-      'db:check: to remove on purpose, the first line of each file that does it reads ' +
-        '"-- contract: <earlier migration> covers <objects> -- <reason>"; objects: ' +
-        [...open].join('; '),
+      `db:check: to do this on purpose, each file that does it starts with "-- ${rule}: ` +
+        `<earlier migration> covers <objects> -- <reason>"; objects: ${[...open[rule]].join('; ')}`,
     );
   }
 }
@@ -247,6 +299,13 @@ async function check(repository: string, ref: string, temporary: string): Promis
     head.size !== base.previous.size ||
     [...head].some(([path, content]) => !base.previous.get(path)?.equals(content));
   if (base.mergeBase === base.head && base.previous.size > 0 && !written) {
+    // A push of a new branch: every commit on it is the base's. Never so for next or main, which
+    // are compared with what was there before the push.
+    const branch = process.env['GITHUB_REF_NAME'] ?? '';
+    if (process.env['GITHUB_EVENT_NAME'] === 'push' && !['next', 'main'].includes(branch)) {
+      console.log(`db:check: nothing to check: ${branch} has no commits of its own beyond ${ref}`);
+      return 0;
+    }
     throw new Error(
       `base ${ref} is the commit under check, so nothing would be compared; ` +
         'name an earlier one (for example HEAD~1)',

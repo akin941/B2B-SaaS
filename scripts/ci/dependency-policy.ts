@@ -44,8 +44,10 @@ const fail = (section: string, text: string): void => {
 };
 
 /** The log of a public repository must not carry the credential of a URL, wherever it came from. */
+// A password may itself hold "@": what follows, up to the last one before a "/" or a space, is
+// masked with it.
 const mask = (text: string): string =>
-  text.replace(/:\/\/(?:[^\s"'/@]*:[^\s"'@]*|[^\s"'/@]+)@/g, '://****@');
+  text.replace(/:\/\/(?:[^\s"'/@]*:[^\s"'@]*|[^\s"'/@]+)@(?:[^\s"'/]*@)?/g, '://****@');
 const say = (text: string): void => {
   console.log(mask(text));
 };
@@ -303,10 +305,13 @@ function permitted(expression: string, allowed: string[]): boolean {
   return text.split(' OR ').some((id) => allowed.includes(id));
 }
 
-/** The licence the registry states for this exact version; undefined if it cannot be had. */
-function registryLicense(key: string): string | undefined {
+/**
+ * The licence the registry states for this exact version; undefined if it states none, null if the
+ * registry did not answer.
+ */
+function registryLicense(key: string): string | null | undefined {
   const { status, stdout } = pnpm(['view', key, 'license', '--json']);
-  if (status !== 0) return undefined;
+  if (status !== 0) return null;
   try {
     const value: unknown = JSON.parse(stdout);
     return typeof value === 'string' ? value : undefined;
@@ -367,8 +372,17 @@ function checkLicenses(manifests: Manifests, resolved: Set<string>): () => void 
   }
 
   return () => {
-    for (const [key, entry] of elsewhere) {
+    for (const [index, [key, entry]] of elsewhere.entries()) {
       const actual = registryLicense(key);
+      // Every further lookup would wait for the same failure until the job times out.
+      if (actual === null) {
+        const left = elsewhere.length - index - 1;
+        fail(
+          'licences',
+          `${key}: no licence from the registry; ${String(left)} further lookups not tried`,
+        );
+        break;
+      }
       if (actual === undefined) fail('licences', `${key}: no licence from the registry`);
       else if (actual !== entry.license) {
         fail('licences', `${key}: the registry says ${actual}, the entry ${entry.license}`);

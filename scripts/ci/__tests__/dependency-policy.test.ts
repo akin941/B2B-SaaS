@@ -532,6 +532,12 @@ describe('dependency policy: locked packages that are not installed here', () =>
     red(policy(files(exceptions), { view: answers }, ['--audit']), message);
   });
 
+  it('stops at the first registry failure and stays red', () => {
+    const result = policy(files([musl, family]), { view: {} }, ['--audit']);
+    red(result, 'no licence from the registry; 1 further lookups not tried');
+    expect(stub.calls().filter((call) => call.startsWith('view '))).toHaveLength(1);
+  });
+
   it('rejects a development-only family that a workspace package ships', () => {
     const shipped = files([musl, family]);
     shipped['pnpm-lock.yaml'] = `${lock.replace(
@@ -606,6 +612,14 @@ describe('dependency policy: nothing printed carries a credential', () => {
     const result = policy({}, { installStatus: 1, installOutput: `cannot use ${credentialUrl}` });
     red(result, 'not in sync');
     clean(result);
+  });
+
+  it('in a password that holds an @', () => {
+    const tail = ['ta', 'il'].join('');
+    const url = ['https', '://user:p@ss@', tail, '@example.invalid/a@1'].join('');
+    const result = policy({}, { installStatus: 1, installOutput: `cannot use ${url} now` });
+    red(result, 'cannot use https://****@example.invalid/a@1 now');
+    expect(result.output).not.toContain(tail);
   });
 
   it('in a commit subject', () => {

@@ -402,7 +402,7 @@ describe('this repository', () => {
   /** From what pnpm links under `dir`: package name -> it and everything that depends on it. */
   function pnpmDependents(dir: string): Map<string, string[]> {
     const output = run('pnpm', ['list', '-r', '--json', '--depth', '0'], { cwd: dir });
-    expect(output.status).toBe(0);
+    expect(output.status, output.stdout + output.stderr).toBe(0);
     const packages = (JSON.parse(output.stdout) as Listed[]).filter(
       (entry) => entry.path !== realpathSync(dir),
     );
@@ -439,47 +439,73 @@ describe('this repository', () => {
     }
   });
 
+  /**
+   * What pnpm's own dependents filter selects for `name`, from the manifests alone: nothing is
+   * installed and nothing is fetched, so the result does not depend on the machine. The empty
+   * cache and store make a need for either fail here as it would on a fresh runner.
+   */
+  function pnpmFiltered(dir: string, name: string): string[] {
+    const output = run(
+      'pnpm',
+      [
+        // packageManager would otherwise make pnpm look itself up in the registry.
+        '--pm-on-fail=ignore',
+        `--filter=...${name}`,
+        'list',
+        '--depth=-1',
+        '--json',
+        '--offline',
+        `--cache-dir=${join(dir, '.git/empty-cache')}`,
+        `--store-dir=${join(dir, '.git/empty-store')}`,
+      ],
+      { cwd: dir },
+    );
+    expect(output.status, output.stdout + output.stderr).toBe(0);
+    return (JSON.parse(output.stdout) as Listed[]).map((entry) => entry.name).sort();
+  }
+
   // This repository has few edges between its packages, so the comparison is also made on a
-  // real pnpm workspace with edges through several dependency fields.
+  // workspace with edges through several dependency fields.
   it('selects the dependents pnpm reports for a workspace with edges', () => {
     const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       packageManager: string;
     };
     const local = (name: string, extra: Record<string, unknown> = {}) =>
       manifest(name, { version: '0.0.0', ...extra });
-    const files: Record<string, string> = {
-      'package.json': local('root', { packageManager }),
-      'pnpm-workspace.yaml': WORKSPACE['pnpm-workspace.yaml'] ?? '',
-      'modules/sample/package.json': local('sample'),
-      'modules/crm/package.json': local('crm', { dependencies: uses('sample') }),
-      'modules/work/package.json': local('work', { optionalDependencies: uses('crm') }),
-      'apps/web/package.json': local('web', { devDependencies: uses('work') }),
-      'packages/contracts/package.json': local('contracts'),
-    };
-    // pnpm installs in one copy; the selector reads another, without what the install wrote.
-    const installedCopy = repository();
     const own = repository();
     try {
-      for (const [file, content] of Object.entries(files)) installedCopy.write(file, content);
-      const installed = run('pnpm', ['install', '--offline', '--ignore-scripts'], {
-        cwd: installedCopy.dir,
+      const base = own.commit({
+        'package.json': local('root', { packageManager }),
+        'pnpm-workspace.yaml': WORKSPACE['pnpm-workspace.yaml'] ?? '',
+        'modules/sample/package.json': local('sample'),
+        'modules/crm/package.json': local('crm', { dependencies: uses('sample') }),
+        'modules/work/package.json': local('work', { optionalDependencies: uses('crm') }),
+        'apps/web/package.json': local('web', { devDependencies: uses('work') }),
+        'packages/contracts/package.json': local('contracts'),
       });
-      expect(installed.status).toBe(0);
-      const listed = pnpmDependents(installedCopy.dir);
-      const base = own.commit(files);
-      const head = own.commit({ 'modules/sample/src/x.ts': 'export {};\n' });
-      const result = run(
-        process.execPath,
-        [join(ci, 'select-targets.ts'), '--base', base, '--head', head],
-        { cwd: own.dir, env: { ...NEUTRAL, GITHUB_STEP_SUMMARY: '' } },
-      );
-      expect(listed.get('sample')).toEqual(['crm', 'sample', 'web', 'work']);
-      expect((JSON.parse(result.stdout) as Selection).selectedPackages).toEqual(
-        listed.get('sample'),
-      );
+      const expected = {
+        'modules/sample': ['crm', 'sample', 'web', 'work'],
+        'modules/crm': ['crm', 'web', 'work'],
+        'modules/work': ['web', 'work'],
+        'apps/web': ['web'],
+      };
+      for (const [directory, dependents] of Object.entries(expected)) {
+        const name = directory.split('/')[1] ?? '';
+        expect(pnpmFiltered(own.dir, name)).toEqual(dependents);
+        own.git('checkout', '--quiet', '--force', base);
+        const head = own.commit({ [`${directory}/src/x.ts`]: 'export {};\n' });
+        const result = run(
+          process.execPath,
+          [join(ci, 'select-targets.ts'), '--base', base, '--head', head],
+          { cwd: own.dir, env: { ...NEUTRAL, GITHUB_STEP_SUMMARY: '' } },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        const selection = JSON.parse(result.stdout) as Selection;
+        expect(selection.mode, directory).toBe('targeted');
+        expect(selection.selectedPackages).toEqual(dependents);
+      }
     } finally {
-      installedCopy.remove();
       own.remove();
     }
-  });
+  }, 60_000);
 });

@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -68,15 +68,32 @@ interface Task {
   command: string;
 }
 
-/** The tasks Turborepo would run in `cwd`, without running them. */
+/** Flags that run a task for fewer packages; some depend on what git sees, a count cannot. */
+const NARROWING = /(^|\s)(--filter|-F|--affected|--only|--scope)(=|\s|$)/;
+
+const narrowedScripts = (scripts: Record<string, string>): string[] =>
+  TASKS.filter((task) => NARROWING.test(scripts[task] ?? ''));
+
+/**
+ * The tasks the root scripts would run in `cwd`, without running them: the gate calls the scripts,
+ * so what they pass to Turborepo counts.
+ */
 function plannedTasks(cwd: string): Task[] {
-  const turbo = join(root, 'node_modules/.bin/turbo');
-  const output = execFileSync(turbo, ['run', ...TASKS, '--dry=json'], {
-    cwd,
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
+  return TASKS.flatMap((script) => {
+    const output = execFileSync('pnpm', ['run', script, '--dry=json'], {
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: {
+        ...process.env,
+        // A copy of the workspace has nothing installed; its turbo is this one.
+        pnpm_config_verify_deps_before_run: 'false',
+        PATH: `${join(root, 'node_modules/.bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+      },
+    });
+    const plan = JSON.parse(output.slice(output.indexOf('{'))) as { tasks: Task[] };
+    return plan.tasks.filter((task) => task.task === script);
   });
-  return (JSON.parse(output.slice(output.indexOf('{'))) as { tasks: Task[] }).tasks;
 }
 
 /** Every task that does not run for every package, as "task package". */
@@ -158,7 +175,27 @@ describe('workspace layout', () => {
     }
   });
 
-  it('notices a package that a turbo.jsonc takes out of its tests', () => {
+  const rootScripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Manifest)
+    .scripts as Record<string, string>;
+
+  it('has no root script that narrows a task', () => {
+    expect(narrowedScripts(rootScripts)).toEqual([]);
+  });
+
+  it.each([
+    '--filter=!@aibos/module-sample',
+    '--filter @aibos/db',
+    '-F @aibos/db',
+    '--affected',
+    '--only',
+    '--scope=@aibos/db',
+  ])('rejects a root script with %s', (flag) => {
+    const scripts = { ...rootScripts, test: `${rootScripts['test'] ?? ''} ${flag}` };
+    expect(narrowedScripts(scripts)).toEqual(['test']);
+  });
+
+  /** A copy of the manifests and the Turborepo setup, changed by `edit`. */
+  function inCopy(edit: (copy: string) => void): string[] {
     const copy = mkdtempSync(join(tmpdir(), 'turbo-'));
     try {
       for (const file of ['package.json', 'turbo.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml']) {
@@ -168,14 +205,34 @@ describe('workspace layout', () => {
         mkdirSync(join(copy, dir), { recursive: true });
         cpSync(join(root, dir, 'package.json'), join(copy, dir, 'package.json'));
       }
+      edit(copy);
+      return dropped(plannedTasks(copy), directories.map(packageName));
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  }
+
+  it('notices a package that a turbo.jsonc takes out of its tests', () => {
+    const found = inCopy((copy) => {
       writeFileSync(
         join(copy, 'modules/sample/turbo.jsonc'),
         '{ "extends": ["//"], "tasks": { "test": { "extends": false } } }',
       );
-      const names = directories.map(packageName);
-      expect(dropped(plannedTasks(copy), names)).toEqual(['test @aibos/module-sample']);
-    } finally {
-      rmSync(copy, { recursive: true, force: true });
-    }
+    });
+    expect(found).toEqual(['test @aibos/module-sample']);
+  });
+
+  it('notices a package that the root script filters out', () => {
+    const found = inCopy((copy) => {
+      const file = join(copy, 'package.json');
+      const text = readFileSync(file, 'utf8');
+      const filtered = text.replace(
+        '//#test:root"',
+        '//#test:root --filter=!@aibos/module-sample"',
+      );
+      expect(filtered).not.toBe(text);
+      writeFileSync(file, filtered);
+    });
+    expect(found).toEqual(['test @aibos/module-sample']);
   });
 });

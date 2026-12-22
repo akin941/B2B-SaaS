@@ -4,12 +4,14 @@
  */
 import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { root } from './helpers.ts';
 
 interface Step {
   uses?: string;
+  shell?: string;
   run?: string;
   if?: string;
   with?: Record<string, unknown>;
@@ -20,12 +22,14 @@ interface Job {
   needs?: string[];
   if?: string | boolean;
   uses?: string;
+  defaults?: unknown;
   permissions?: Record<string, string> | string;
   steps?: Step[];
   env?: Record<string, string>;
 }
 interface Workflow {
   concurrency?: unknown;
+  defaults?: unknown;
   on: Record<string, { types?: string[]; branches?: string[] } | null>;
   permissions?: Record<string, string> | string;
   jobs: Record<string, Job>;
@@ -92,34 +96,65 @@ const SHADOW = 'select-targets';
  * exact, so that the exception cannot carry anything else.
  */
 const RECORD = 'selection-record';
-const RECORD_SHAPE = {
+const RECORD_JOB = {
   name: RECORD,
   needs: ['typecheck', 'lint', 'boundaries', 'test', 'ci-selftest', 'db-integration'],
   if: '${{ !cancelled() }}',
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 5,
   env: { ...ENDS, PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}' },
-  runs: [
-    [
-      'node scripts/ci/selection-record.ts --out dist/selection-record.json',
-      { NEEDS_JSON: '${{ toJSON(needs) }}' },
-    ],
+  steps: [
+    {
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      with: { 'fetch-depth': 0, 'persist-credentials': false },
+    },
+    {
+      uses: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+      with: { 'node-version-file': '.node-version', 'package-manager-cache': false },
+    },
+    {
+      run: 'node scripts/ci/selection-record.ts --out dist/selection-record.json',
+      env: { NEEDS_JSON: '${{ toJSON(needs) }}' },
+    },
+    {
+      uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+      with: {
+        name: 'selection-record',
+        path: 'dist/selection-record.json',
+        'if-no-files-found': 'ignore',
+      },
+    },
   ],
-  uses: ['actions/checkout', 'actions/setup-node', 'actions/upload-artifact'],
 };
+
+/**
+ * A shell of one's own can turn a step green without running it. The only values: the workflows'
+ * default, and `bash` on the steps of a composite action, which has to name one.
+ */
+const DEFAULTS = { run: { shell: 'bash' } };
+
+function shellProblems(file: string, doc: Workflow & { runs?: { steps: Step[] } }): string[] {
+  const found: string[] = [];
+  if (doc.runs) {
+    for (const step of doc.runs.steps) {
+      if (step.shell !== undefined && step.shell !== 'bash') found.push(`${file}: shell`);
+    }
+    return found;
+  }
+  if (doc.defaults !== undefined && !isDeepStrictEqual(doc.defaults, DEFAULTS)) {
+    found.push(`${file}: workflow defaults`);
+  }
+  for (const [id, job] of Object.entries(doc.jobs)) {
+    if (job.defaults !== undefined) found.push(`${file} ${id}: job defaults`);
+    if (job.steps?.some((step) => step.shell !== undefined)) found.push(`${file} ${id}: shell`);
+  }
+  return found;
+}
 
 function recordProblems(ci: Workflow): string[] {
   const found: string[] = [];
-  const job = ci.jobs[RECORD];
-  const steps = job?.steps ?? [];
-  const shape = {
-    name: job?.name,
-    needs: job?.needs,
-    if: job?.if,
-    env: job?.env,
-    runs: steps.flatMap((step) => (step.run === undefined ? [] : [[step.run, step.env]])),
-    uses: steps.flatMap((step) => (step.uses === undefined ? [] : [step.uses.split('@')[0]])),
-  };
-  if (JSON.stringify(shape) !== JSON.stringify(RECORD_SHAPE)) found.push(`${RECORD}: shape`);
-  if (steps.some((step) => step.if !== undefined)) found.push(`${RECORD}: conditional step`);
+  // The whole job: an exception to a rule must not be able to carry anything else.
+  if (!isDeepStrictEqual(ci.jobs[RECORD], RECORD_JOB)) found.push(`${RECORD}: shape`);
   if (Object.values(ci.jobs).some((other) => [other.needs ?? []].flat().includes(RECORD))) {
     found.push(`${RECORD}: a job depends on it`);
   }
@@ -332,6 +367,7 @@ function problems(files: Files): string[] {
     found.push(...tierProblems(file, text));
     if (/\bsecrets\b/.test(text)) found.push(`${file}: secrets`);
     const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
+    found.push(...shellProblems(file, doc));
     if (doc.runs) {
       stepsOf.push([file, doc.runs.steps]);
       continue;
@@ -893,6 +929,62 @@ describe('workflow structure', () => {
       'failed: ${{ steps.tests.outputs.failed }}',
       'failed: none',
       'test: failed tasks output',
+    ],
+    [
+      'a step with a shell of its own',
+      CI,
+      '      - id: tests\n',
+      '      - id: tests\n        shell: bash -c true {0}\n',
+      'ci.yml test: shell',
+    ],
+    [
+      'job defaults',
+      CI,
+      '    name: test\n',
+      '    name: test\n    defaults:\n      run:\n        shell: bash -c true {0}\n',
+      'ci.yml test: job defaults',
+    ],
+    [
+      'other workflow defaults',
+      NIGHTLY,
+      'shell: bash',
+      'shell: bash -c true {0}',
+      'nightly.yml: workflow defaults',
+    ],
+    [
+      'a shell in the composite action',
+      SETUP,
+      'shell: bash',
+      'shell: bash -c true {0}',
+      'action.yml: shell',
+    ],
+    [
+      'outputs of the record',
+      CI,
+      '    name: selection-record\n',
+      '    name: selection-record\n    outputs:\n      a: b\n',
+      'selection-record: shape',
+    ],
+    [
+      'a shell in the record',
+      CI,
+      '      - run: node scripts/ci/selection-record.ts',
+      '      - shell: bash\n        run: node scripts/ci/selection-record.ts',
+      'selection-record: shape',
+    ],
+    [
+      'another ref in the record',
+      CI,
+      /( {2}selection-record:[\s\S]*?fetch-depth: 0\n)/,
+      '          ref: next\n',
+      'selection-record: shape',
+    ],
+    [
+      'credentials left in the record',
+      CI,
+      /( {2}selection-record:[\s\S]*?)persist-credentials: false/,
+      'persist-credentials: true',
+      'selection-record: shape',
     ],
     ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
     [

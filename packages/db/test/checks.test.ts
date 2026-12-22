@@ -1,5 +1,5 @@
 /** Database-free: the checks against servers and poolers that the Compose project does not have. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   checkConnection,
   connectionFailure,
@@ -77,12 +77,14 @@ describe('the session probe', () => {
       let statement = 0;
       return Promise.resolve({
         processID: options.named?.(client) ?? 9999,
-        query: (_text: string, [mark]: unknown[]) => {
+        query: (text: string) => {
           const pid = options.serve(client, statement++);
-          if (mark !== undefined) servers.set(pid, mark as string);
+          const mark = /SET app\.start_up_probe = '([^']+)'/.exec(text)?.[1];
+          if (mark !== undefined) servers.set(pid, mark);
           const value = servers.get(pid) ?? null;
           if (options.resets) servers.set(pid, '');
-          return Promise.resolve({ rows: [{ pid, value }] });
+          const answer = { rows: [{ pid, value }] };
+          return Promise.resolve(mark === undefined ? answer : [{ rows: [] }, answer]);
         },
         end: () => {
           ended++;
@@ -151,10 +153,30 @@ describe('the config', () => {
     ['recheckIntervalMs', -1],
     ['recheckIntervalMs', Number.NaN],
     ['recheckIntervalMs', Number.POSITIVE_INFINITY],
-    ['recheckIntervalMs', 3_600_001],
+    ['recheckIntervalMs', 300_001],
+    ['statementTimeoutMs', 0],
+    ['statementTimeoutMs', 300_001],
+    ['statementTimeoutMs', Number.NaN],
+    ['idleInTransactionTimeoutMs', 0],
+    ['idleInTransactionTimeoutMs', -1],
+    ['idleInTransactionTimeoutMs', 60_001],
   ])('refuses the %s %j without repeating it', async (name, value) => {
     await expect(createDb({ ...good, [name]: value })).rejects.toThrow(
       new DbConfigError(`Invalid database config: ${name}`),
     );
   });
+
+  it.each(['PGOPTIONS', 'PGREPLICATION', 'PGBINARY'])(
+    'refuses %s in the environment, which the driver would follow',
+    async (name) => {
+      vi.stubEnv(name, 'typed-by-someone');
+      try {
+        await expect(createDb(good)).rejects.toThrow(
+          new DbConfigError(`Must not be set in the environment: ${name}`),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 });

@@ -69,14 +69,20 @@ export async function checkConnection(
   }
 }
 
-export interface ProbeClient extends CheckClient {
+interface Answer {
+  rows: unknown[];
+}
+
+export interface ProbeClient {
+  query(text: string): Promise<Answer | Answer[]>;
   /** The backend the server or the pooler named at login. */
   processID?: number;
   end(): Promise<void>;
 }
 
-const MARK = `SELECT pg_catalog.pg_backend_pid() AS pid,
-  pg_catalog.set_config('app.start_up_probe', $1, false) AS value`;
+/** One message, so one transaction. app_runtime cannot call set_config. */
+const mark = (value: string) =>
+  `BEGIN; SET app.start_up_probe = '${value}'; SELECT pg_catalog.pg_backend_pid() AS pid; COMMIT`;
 const LOOK = `SELECT pg_catalog.pg_backend_pid() AS pid,
   pg_catalog.current_setting('app.start_up_probe', true) AS value`;
 const ROUNDS = 50;
@@ -90,9 +96,10 @@ const DIRECT_ROUNDS = 3;
  */
 export async function probeSessionIsolation(connect: () => Promise<ProbeClient>): Promise<void> {
   const clients: ProbeClient[] = [];
-  const ask = async (client: ProbeClient, text: string, values: unknown[]) => {
-    const { rows } = await client.query(text, values);
-    const [row] = rows as { pid: number; value: string | null }[];
+  const ask = async (client: ProbeClient, text: string) => {
+    // The driver gives one result for each statement of a message.
+    const answers = [await client.query(text)].flat();
+    const [row] = answers.flatMap(({ rows }) => rows) as { pid: number; value: string | null }[];
     if (!row) throw new Error('no row');
     return row;
   };
@@ -103,9 +110,8 @@ export async function probeSessionIsolation(connect: () => Promise<ProbeClient>)
     clients.push(second);
     let direct = true;
     for (let round = 1; round <= ROUNDS; round++) {
-      const mark = randomUUID();
-      const left = await ask(first, MARK, [mark]);
-      const found = await ask(second, LOOK, []);
+      const left = await ask(first, mark(randomUUID()));
+      const found = await ask(second, LOOK);
       if (found.value !== null && found.value !== '') {
         throw new DbCheckError(
           'session-isolation',

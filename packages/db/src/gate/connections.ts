@@ -42,6 +42,11 @@ export class Connections {
       // A function, so that the driver keeps no copy among its options.
       password: () => password.reveal(),
       connectionTimeoutMillis: TIMEOUT_MS,
+      // What the driver would otherwise take from the environment. TLS is not here yet: until the
+      // deployment decides, the driver follows PGSSLMODE (README.md).
+      application_name: 'aibos',
+      client_encoding: 'UTF8',
+      sslnegotiation: 'postgres',
     };
     this.#pool = new pg.Pool({ ...this.#client, max: poolSize });
     // An idle connection that breaks: the pool has already dropped it.

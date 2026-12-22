@@ -17,10 +17,12 @@ import {
   type KyselyPlugin,
   type QueryId,
   type QueryResult,
+  type RawNode,
   type RootOperationNode,
 } from 'kysely';
 import type pg from 'pg';
-import { TenantTxClosedError, TenantTxRefusedError } from './errors.ts';
+import { TenantTxAbortedError, TenantTxClosedError, TenantTxRefusedError } from './errors.ts';
+import { observed } from './unawaited.ts';
 
 /** Without tables (`{}`): a package names its own with `tx.$extendTables<ItsTables>()`. */
 export type TenantTx = Transaction<object>;
@@ -38,29 +40,67 @@ export function send(client: pg.ClientBase, text: string, values: readonly unkno
 
 /**
  * Only data statements. `COMMIT` would end the transaction, and the tenant with it, under the
- * caller; `SET` and `set_config` could change the tenant or outlive the transaction; `DO`, `CALL`
- * and `PREPARE` could hide any of them. A leading comment is refused, not parsed. This stops
- * mistakes and stacked statements; it is no sandbox for hostile SQL.
+ * caller; `SET` could change the tenant or outlive the transaction; `DO`, `CALL` and `PREPARE`
+ * could hide any of them. A leading comment is refused, not parsed.
  */
 const ALLOWED = /^[\s(]*(select|insert|update|delete|merge|with|values)\b/i;
-/** Also in its other spelling, an identifier with Unicode escapes. */
-const FORBIDDEN = /set_config|u&"/i;
+/**
+ * What changes settings, or runs a query given as text, which could. The database refuses these to
+ * app_runtime (infra/compose/initdb/per-database/database.sql), and that is what protects the
+ * tenant; here they fail earlier and with a better message. Whole names only, and an identifier
+ * with Unicode escapes, which can spell any name.
+ */
+const FORBIDDEN =
+  /(?<![\w$])(set_config|pg_settings|query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|ts_stat|ts_rewrite|open_tenant_transaction)(?![\w$])|(?<![\w$])u&"/i;
+
+const refusal = (message: string) => observed(new TenantTxRefusedError(message));
 
 function assertAllowed(sql: string): void {
   if (!ALLOWED.test(sql)) {
-    throw new TenantTxRefusedError(
+    throw refusal(
       'A tenant transaction runs SELECT, INSERT, UPDATE, DELETE, MERGE, WITH and VALUES only',
     );
   }
   if (FORBIDDEN.test(sql)) {
-    throw new TenantTxRefusedError('A tenant transaction does not change settings');
+    throw refusal('A tenant transaction does not change settings, nor run a query given as text');
   }
 }
 
 const FUNCTION_NAME = /^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?$/i;
 
-/** Kysely writes a function's name into the SQL text as it is. */
+/**
+ * The words Kysely itself writes as raw text into a data statement: the parts of `sql.id`,
+ * `sql.ref` and `sql.join`, a direction, a join without condition, the actions of a MERGE.
+ */
+const FIXED_WORDS = new Set(['', '.', 'asc', 'desc', 'true', 'delete', 'do nothing']);
+/** Raw text that came from a template literal, after a plugin has copied the query around it. */
+const templates = new WeakSet<readonly string[]>();
+
+/** The text parts of a template literal carry the array `raw`; the text of `sql.raw` does not. */
+const isTemplate = (fragments: readonly string[]): boolean =>
+  Object.hasOwn(fragments, 'raw') || templates.has(fragments);
+
+function rawFragments(node: unknown, found: (readonly string[])[] = []): (readonly string[])[] {
+  if (typeof node !== 'object' || node === null) return found;
+  // A value of the caller is a parameter, whatever it looks like.
+  if ('kind' in node && (node.kind === 'ValueNode' || node.kind === 'PrimitiveValueListNode')) {
+    return found;
+  }
+  if ('kind' in node && node.kind === 'RawNode') found.push((node as RawNode).sqlFragments);
+  for (const part of Object.values(node)) rawFragments(part, found);
+  return found;
+}
+
+/** Kysely writes a function's name and raw text into the SQL text as they are. */
 class Compiler extends PostgresQueryCompiler {
+  protected override visitRaw(node: RawNode): void {
+    const { sqlFragments } = node;
+    if (!isTemplate(sqlFragments) && !sqlFragments.every((word) => FIXED_WORDS.has(word))) {
+      throw refusal('SQL text comes from a template literal of sql, never from sql.raw');
+    }
+    super.visitRaw(node);
+  }
+
   protected override visitFunction(node: FunctionNode): void {
     assertFunctionName(node.func);
     super.visitFunction(node);
@@ -73,12 +113,12 @@ class Compiler extends PostgresQueryCompiler {
 }
 
 function assertFunctionName(name: string): void {
-  if (!FUNCTION_NAME.test(name)) throw new TenantTxRefusedError('Not the name of a function');
+  if (!FUNCTION_NAME.test(name)) throw refusal('Not the name of a function');
 }
 
 const noConnection = {
   provideConnection: (): never => {
-    throw new TenantTxRefusedError('The connection of a tenant transaction is not available');
+    throw refusal('The connection of a tenant transaction is not available');
   },
 };
 
@@ -93,6 +133,17 @@ class SessionExecutor extends DefaultQueryExecutor {
     this.#session = session;
   }
 
+  /** A plugin copies the text parts it is given: the copies are templates as far as these were. */
+  override transformQuery<T extends RootOperationNode>(node: T, queryId: QueryId): T {
+    if (this.plugins.length === 0) return node;
+    const known = new Set(rawFragments(node).flatMap((parts) => (isTemplate(parts) ? parts : [])));
+    const transformed = super.transformQuery(node, queryId);
+    for (const parts of rawFragments(transformed)) {
+      if (parts.every((part) => known.has(part) || FIXED_WORDS.has(part))) templates.add(parts);
+    }
+    return transformed;
+  }
+
   override compileQuery(node: RootOperationNode, queryId: QueryId): CompiledQuery {
     const query = super.compileQuery(node, queryId);
     compiled.add(query);
@@ -104,9 +155,9 @@ class SessionExecutor extends DefaultQueryExecutor {
     options?: { signal?: AbortSignal },
   ): Promise<QueryResult<R>> {
     // It would abandon a query that is still running.
-    if (options?.signal) throw new TenantTxRefusedError('An abort signal is not supported');
+    if (options?.signal) throw refusal('An abort signal is not supported');
     if (!compiled.has(query)) {
-      throw new TenantTxRefusedError('Only a query built by Kysely runs here, never SQL text');
+      throw refusal('Only a query built by Kysely runs here, never SQL text');
     }
     let result: QueryResult<unknown> = await this.#session.run(query);
     for (const plugin of this.plugins) {
@@ -117,7 +168,7 @@ class SessionExecutor extends DefaultQueryExecutor {
   }
 
   override stream(): never {
-    throw new TenantTxRefusedError('Streaming is not supported');
+    throw refusal('Streaming is not supported');
   }
 
   override withConnectionProvider(): never {
@@ -148,6 +199,9 @@ const dialect: Dialect = {
   createQueryCompiler: () => new Compiler(),
 };
 
+/** SQLSTATE of a statement that `statement_timeout` ended, or an administrator. */
+const QUERY_CANCELED = '57014';
+
 const COUNTED = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
 
 /** One open transaction on one connection, from after its context is set until it settles. */
@@ -157,7 +211,9 @@ export class Session {
   #open = true;
   /** Settles, and never rejects, when the last query in line is done. */
   #last: Promise<void> | undefined;
-  #failure: unknown;
+  #failure: { readonly error: unknown } | undefined;
+  #running = 0;
+  #idleSince = performance.now();
 
   constructor(client: pg.ClientBase) {
     this.#client = client;
@@ -173,9 +229,17 @@ export class Session {
     return this.#open;
   }
 
-  /** The first error a statement got, for the message about a hidden one. */
-  get failure(): unknown {
+  /**
+   * The first statement that failed, wherever: one that the driver could not even send leaves the
+   * transaction itself healthy, but not what the callback meant to do.
+   */
+  get failure(): { readonly error: unknown } | undefined {
     return this.#failure;
+  }
+
+  /** For how long no statement has been running, in milliseconds. */
+  get idleFor(): number {
+    return this.#running > 0 ? 0 : performance.now() - this.#idleSince;
   }
 
   /** Queries run one at a time, in the order they were started. */
@@ -191,14 +255,31 @@ export class Session {
         // The moment that counts is the one it is sent at.
         this.#assertOpen();
       }
-      const { command, rowCount, rows } = await send(this.#client, query.sql, query.parameters);
-      return COUNTED.has(command) ? { rows, numAffectedRows: BigInt(rowCount ?? 0) } : { rows };
-    } catch (error) {
-      this.#failure ??= error;
-      throw error;
+      return await this.#send(query);
     } finally {
       if (this.#last === promise) this.#last = undefined;
       resolve(undefined);
+    }
+  }
+
+  async #send(query: CompiledQuery): Promise<QueryResult<unknown>> {
+    this.#running++;
+    try {
+      const { command, rowCount, rows } = await send(this.#client, query.sql, query.parameters);
+      return COUNTED.has(command) ? { rows, numAffectedRows: BigInt(rowCount ?? 0) } : { rows };
+    } catch (error) {
+      this.#failure ??= { error };
+      if ((error as { code?: unknown } | null)?.code === QUERY_CANCELED) {
+        throw observed(
+          new TenantTxAbortedError('A statement was cancelled: it ran for too long', {
+            cause: error,
+          }),
+        );
+      }
+      throw observed(error);
+    } finally {
+      this.#running--;
+      this.#idleSince = performance.now();
     }
   }
 
@@ -212,7 +293,7 @@ export class Session {
 
   #assertOpen(): void {
     if (!this.#open) {
-      throw new TenantTxClosedError('The tenant transaction of this handle is over');
+      throw observed(new TenantTxClosedError('The tenant transaction of this handle is over'));
     }
   }
 }

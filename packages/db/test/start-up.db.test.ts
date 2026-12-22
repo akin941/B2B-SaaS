@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createDb, DbCheckError, RuntimeRoleError, type DbConfig } from '../src/bootstrap/index.ts';
 import type { Db } from '../src/index.ts';
 import type { ScratchDb } from '../src/test-support/index.ts';
+import { TENANT_OPENER } from '../src/role-assert.ts';
 import { prefix } from './database.ts';
 import { configFor, contextOf, createSampleDatabase, visibleTenants } from './gate.ts';
 
@@ -115,6 +116,7 @@ describe('a role of its own', () => {
   beforeAll(async () => {
     await as(`CREATE ROLE $role LOGIN NOINHERIT PASSWORD '${password}'`);
     await as('GRANT USAGE ON SCHEMA app TO $role');
+    await as(`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO $role`);
     await as('GRANT SELECT ON app.leak_sample TO $role');
   });
 

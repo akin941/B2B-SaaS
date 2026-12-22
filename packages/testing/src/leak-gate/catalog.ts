@@ -69,12 +69,15 @@ const DEFAULT_PRIVILEGES = [
 /** An entry exempting one of these says nothing about access unless it lists the privileges. */
 const NEEDS_PRIVILEGES = [
   'definer-function',
+  'executable-function',
   'tenant-column',
   'policy-exact',
   'rls-enabled',
   'view-invoker',
   'auth-grants',
 ];
+/** Nor does it say what was reviewed, unless it pins the definition. */
+const NEEDS_DEFINITION = ['definer-function', 'executable-function'];
 const PRIVILEGE = /^(?:(SELECT|INSERT|UPDATE)\s*(?:\(([^()]+)\))?|(DELETE|USAGE|CREATE|EXECUTE))$/;
 const TABLE_PRIVILEGE = /^(SELECT|INSERT|UPDATE|DELETE)$/;
 
@@ -88,6 +91,8 @@ async function checkRole(
   role: ApplicationRole,
   client: CatalogClient,
   database: string,
+  /** What the allowlist lets it execute: each of them, and nothing else. */
+  functions: readonly string[],
 ): Promise<Finding[]> {
   const found = (detail: string): Finding[] => [{ rule: 'runtime-role', object: role, detail }];
   const { rows } = await client.query(
@@ -99,7 +104,7 @@ async function checkRole(
     return found(`the connection given for ${role} is not that role in the audited database`);
   }
   try {
-    await assertRuntimeRole({ query: (text, values) => client.query(text, values) });
+    await assertRuntimeRole({ query: (text, values) => client.query(text, values) }, [], functions);
   } catch (error) {
     if (!(error instanceof RuntimeRoleError)) throw error;
     return found(error.message);
@@ -148,6 +153,10 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
   }
   const open = entry.exempts.find((r) => NEEDS_PRIVILEGES.includes(r));
   if (open !== undefined && !entry.privileges) return `${open} needs the exact privileges`;
+  const pinned = entry.exempts.find((r) => NEEDS_DEFINITION.includes(r));
+  if ((pinned !== undefined) !== (entry.sha256 !== undefined)) {
+    return 'sha256 belongs to an entry for a function, which needs it';
+  }
   if (exempts('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
     return 'this extension may never be allowed';
   }
@@ -536,8 +545,18 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     else if (!key.validated) add('composite-fk', key.key, 'NOT VALID');
   }
 
-  for (const { key, schema, owner, definer, config } of catalog.functions) {
+  for (const { key, schema, owner, definer, config, sha256 } of catalog.functions) {
     if (owner !== OWNER) add('owner', key, `owned by ${owner}`, inLibrary(schema));
+    const pin = entries.get(key)?.sha256;
+    if (pin !== undefined && pin !== sha256) {
+      add('exact-definition', key, `sha256=${sha256 ?? 'cannot be pinned'}, not as pinned`, true);
+    }
+    // Whoever calls it runs its code: one that executes SQL text from an argument is enough to
+    // get around what the role may not do itself. SECURITY DEFINER or not.
+    const callers = APPLICATION_ROLES.filter((role) => held(key, role).length > 0);
+    if (callers.length > 0) {
+      add('executable-function', key, `${callers.join(' and ')} may execute it`);
+    }
     if (!definer) continue;
     add('definer-function', key, 'SECURITY DEFINER', inLibrary(schema));
     if (exempt('definer-function', key) && !fixedSearchPath(config)) {
@@ -622,7 +641,10 @@ export async function auditCatalog(
   }
 
   for (const role of APPLICATION_ROLES) {
-    findings.push(...(await checkRole(role, roleClients[role], database)));
+    const functions = [...allowlisted.entries.values()]
+      .filter(({ privileges }) => privileges?.[role].includes('EXECUTE'))
+      .map(({ object }) => object);
+    findings.push(...(await checkRole(role, roleClients[role], database, functions)));
   }
   const found = judged.tenantTables.length;
   if (found < minTenantTables) {

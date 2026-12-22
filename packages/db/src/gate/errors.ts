@@ -5,7 +5,7 @@ export class TenantContextError extends Error {
   override readonly name = 'TenantContextError';
 }
 
-/** `withTenantTx` inside an open `withTenantTx`. Pass the `tx` on instead. */
+/** `withTenantTx` inside an open one, of the same `Db` or another. Pass the `tx` on instead. */
 export class NestedTenantTxError extends Error {
   override readonly name = 'NestedTenantTxError';
 
@@ -19,7 +19,10 @@ export class TenantTxClosedError extends Error {
   override readonly name = 'TenantTxClosedError';
 }
 
-/** A statement failed and the callback hid it. Nothing was committed; `cause` is the failure. */
+/**
+ * Nothing was committed: a statement failed and the callback hid it, a statement ran for too long, or
+ * the callback did nothing for too long. `cause` is what the driver said.
+ */
 export class TenantTxAbortedError extends Error {
   override readonly name = 'TenantTxAbortedError';
 }

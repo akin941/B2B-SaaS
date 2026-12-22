@@ -106,6 +106,8 @@ export interface Routine {
   owner: string;
   definer: boolean;
   config: string[];
+  /** Of its definition; null for an aggregate or window function, which has none to print. */
+  sha256: string | null;
 }
 
 export interface Grant {
@@ -249,7 +251,9 @@ const QUERIES = {
     WHERE ${USER_SCHEMA} AND k.contype = 'f' AND k.conparentid = 0`,
   functions: `
     SELECT n.nspname::text AS schema, ${FUNCTION} AS key, r.rolname::text AS owner,
-           p.prosecdef AS definer, coalesce(p.proconfig, '{}') AS config
+           p.prosecdef AS definer, coalesce(p.proconfig, '{}') AS config,
+           CASE WHEN p.prokind IN ('f', 'p') THEN
+             encode(sha256(convert_to(pg_get_functiondef(p.oid), 'UTF8')), 'hex') END AS sha256
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     JOIN pg_roles r ON r.oid = p.proowner WHERE ${USER_SCHEMA}`,
   types: `

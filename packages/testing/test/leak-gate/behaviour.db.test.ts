@@ -98,7 +98,7 @@ describe('known limit: pg_stat_activity', () => {
   /** What a session in the context of A reads of the last statement of a session of B. */
   async function visible(reader: 'app_runtime' | 'app_auth', text: string, values?: unknown[]) {
     const [a, b] = copy.tenants;
-    const context = (tenant: string) => `SELECT set_config('app.tenant_id', '${tenant}', false)`;
+    const context = (tenant: string) => `SET app.tenant_id = '${tenant}'`;
     const victim = await copy.connect('app_runtime');
     await victim.query(context(b));
     const { rows: pids } = await victim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');

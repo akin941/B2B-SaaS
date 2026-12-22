@@ -68,6 +68,17 @@ describe('start-up', () => {
     expect(status).toBe(0);
   });
 
+  it('takes nothing from the driver’s own variables', () => {
+    const wrong = randomBytes(12).toString('hex');
+    const { status, output } = start('app_runtime', 'pooler', {
+      ...{ PGHOST: 'nowhere.invalid', PGPORT: '1', PGUSER: 'nobody', PGDATABASE: 'nothing' },
+      ...{ PGPASSWORD: wrong, PGAPPNAME: 'other', PGCLIENTENCODING: 'LATIN1' },
+    });
+    expect(output).toContain('started');
+    expect(output).not.toContain(wrong);
+    expect(status).toBe(0);
+  });
+
   const typed = randomBytes(12).toString('hex');
   it.each<[string, () => ReturnType<typeof start>, string]>([
     ['the owner role', () => start('app_owner', 'direct'), 'owns-schema'],
@@ -105,13 +116,50 @@ describe('start-up', () => {
     [
       'a tenant set for every session',
       () => start('app_runtime', 'direct', { PGOPTIONS: '-c app.tenant_id=x' }),
-      'a new connection already has a tenant',
+      'Must not be set in the environment: PGOPTIONS',
     ],
   ])('fails with %s and says so', (_, attempt, message) => {
     const { status, output } = attempt();
     expect(output).toContain(message);
     expect(output).not.toContain('started');
     expect(output).not.toContain(typed);
+    expect(status).toBe(1);
+  });
+});
+
+describe('a query that nobody awaited', () => {
+  const samples = join(root, 'packages/testing/fixtures/migrations');
+  let database: ScratchDb;
+  beforeAll(async () => {
+    database = await createScratchDatabase({ migrationRoots: [samples] });
+  });
+  afterAll(async () => {
+    await database.drop();
+  });
+  const forget = (what: string) => {
+    const script = join(root, 'packages/db/test/start-up/unawaited.ts');
+    return run(process.execPath, [script, what, database.name]);
+  };
+
+  it.each(['early', 'late'])(
+    'fails the transaction, commits nothing and does not end the process: %s',
+    (what) => {
+      const { status, stdout, stderr } = forget(what);
+      expect(stdout).toBe('rejected: TenantTxAbortedError\nalive, 0 row(s)\n');
+      expect(stderr).toContain('UnawaitedQueryWarning');
+      expect(stderr).toContain('22012');
+      expect(status).toBe(0);
+    },
+  );
+
+  // The gate answers for its queries only.
+  it.each([
+    ['other', 'not of the gate'],
+    ['returned', 'division by zero'],
+  ])('leaves every other unheard rejection alone: %s', (what, message) => {
+    const { status, stdout, stderr } = forget(what);
+    expect(stderr).toContain(message);
+    expect(stdout).not.toContain('alive');
     expect(status).toBe(1);
   });
 });

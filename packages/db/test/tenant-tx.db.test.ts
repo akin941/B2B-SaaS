@@ -1,6 +1,7 @@
 /** `withTenantTx` against real databases, through the pooler unless a test says otherwise. */
 import { newId, type TenantContext } from '@aibos/contracts';
 import { CompiledQuery, sql } from 'kysely';
+import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { issueTenantContext } from '../src/bootstrap/index.ts';
@@ -57,6 +58,12 @@ async function stored(code: string): Promise<string[]> {
   const { rows } = await superuser.query<{ tenant_id: string }>(text, [code]);
   return rows.map((row) => row.tenant_id);
 }
+
+/** Text as a template literal gives it, for what only the later checks can refuse. */
+const template = (text: string) => {
+  const parts = [text];
+  return sql(Object.assign(parts, { raw: parts }));
+};
 
 const one = async <T>(tx: TenantTx, query: ReturnType<typeof sql<T>>): Promise<T> => {
   const { rows } = await query.execute(tx);
@@ -165,8 +172,14 @@ describe('the context', () => {
     // The same observers do see a legitimate call.
     expect(await db.withTenantTx(a, fn)).toBe('ran');
     expect(connect).toHaveBeenCalledTimes(1);
-    const texts = query.mock.calls.map(([sent]) => (sent as unknown as { text: string }).text);
-    expect(texts).toEqual(['BEGIN', expect.stringContaining('app.tenant_id'), 'COMMIT']);
+    const texts = query.mock.calls.map(([sent]) =>
+      typeof sent === 'string' ? sent : (sent as unknown as { text: string }).text,
+    );
+    expect(texts).toEqual([
+      expect.stringMatching(/^BEGIN;/),
+      expect.stringContaining('app.open_tenant_transaction('),
+      'COMMIT',
+    ]);
   });
 });
 
@@ -553,12 +566,19 @@ describe('the handle', () => {
     "SELECT set_config('app.tenant_id', 'x', true)",
     `SELECT pg_catalog."SET_CONFIG"('app.tenant_id', 'x', false)`,
     `SELECT U&"set\\005fconfig"('app.tenant_id', 'x', true)`,
+    'SELECT query_to_xml($1, true, false, $2)',
+    'SELECT query_to_xmlschema($1, true, false, $2)',
+    'SELECT query_to_xml_and_xmlschema($1, true, false, $2)',
+    'SELECT * FROM ts_stat($1)',
+    'SELECT ts_rewrite($1::tsquery, $2)',
+    "UPDATE pg_settings SET setting = 'off' WHERE name = 'row_security'",
+    "SELECT app.open_tenant_transaction($1, 'x')",
     '',
   ])('refuses to send %j, and goes on', async (text) => {
     const code = newId();
     await db.withTenantTx(a, async (tx) => {
       const query = vi.spyOn(pg.Client.prototype, 'query');
-      await expect(sql.raw(text).execute(tx)).rejects.toThrow(TenantTxRefusedError);
+      await expect(template(text).execute(tx)).rejects.toThrow(TenantTxRefusedError);
       expect(query).not.toHaveBeenCalled();
       query.mockRestore();
       await insertSample(tx, a.tenantId, code);
@@ -572,7 +592,7 @@ describe('the handle', () => {
     for (const second of ['COMMIT', 'SELECT 2']) {
       const call = db.withTenantTx(a, async (tx) => {
         await insertSample(tx, a.tenantId, code);
-        await sql.raw(`SELECT 1; ${second}`).execute(tx);
+        await template(`SELECT 1; ${second}`).execute(tx);
       });
       await expect(call).rejects.toMatchObject({ code: '42601' });
     }
@@ -652,19 +672,293 @@ describe('close', () => {
   it('lets a running call finish and takes no new one', async () => {
     const closing = await openDb(scratch);
     const ctx = contextOf(closing, a.tenantId);
+    const started = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
     const running = closing.withTenantTx(ctx, async (tx) => {
-      await sql`SELECT pg_sleep(0.05)`.execute(tx);
+      started.resolve(undefined);
+      await release.promise;
       return visibleTenants(tx);
     });
-    await vi.waitFor(
-      async () => {
-        const text = `SELECT FROM pg_stat_activity WHERE query LIKE 'SELECT pg_sleep%' AND datname = $1`;
-        expect((await superuser.query(text, [scratch.name])).rowCount).toBe(1);
-      },
-      { interval: 5 },
-    );
-    await Promise.all([closing.close(), closing.close()]);
-    expect(await running).not.toEqual([]);
+    await started.promise;
+    const closed = Promise.all([closing.close(), closing.close()]);
     await expect(closing.withTenantTx(ctx, visibleTenants)).rejects.toThrow('closed');
+    release.resolve(undefined);
+    expect(await running).not.toEqual([]);
+    await closed;
+  });
+
+  it('is refused inside a transaction of the same Db, which it would wait for', async () => {
+    const code = newId();
+    await db.withTenantTx(a, async (tx) => {
+      await expect(db.close()).rejects.toThrow(TenantTxRefusedError);
+      await insertSample(tx, a.tenantId, code);
+    });
+    expect(await stored(code)).toEqual([a.tenantId]);
+    // It closed nothing, and another Db may be closed there.
+    const other = await openDb(scratch);
+    await db.withTenantTx(a, () => other.close());
+  });
+});
+
+describe('a transaction of another Db inside an open one', () => {
+  it('is an error, and the outer one is rolled back', async () => {
+    const code = newId();
+    const inner = vi.fn(() => Promise.resolve());
+    const call = db.withTenantTx(a, async (tx) => {
+      await insertSample(tx, a.tenantId, code);
+      await single.withTenantTx(contextOf(single, a.tenantId), inner);
+    });
+    await expect(call).rejects.toThrow(NestedTenantTxError);
+    expect(inner).not.toHaveBeenCalled();
+    expect(await stored(code)).toEqual([]);
+    // One after the other is fine.
+    await db.withTenantTx(a, visibleTenants);
+    await single.withTenantTx(contextOf(single, a.tenantId), visibleTenants);
+  });
+});
+
+describe('a failure that never reaches the server', () => {
+  const nested = (depth: number) => {
+    let value: unknown = 1;
+    for (let i = 0; i < depth; i++) value = [value];
+    return value;
+  };
+
+  it.each<[string, () => unknown]>([
+    ['a parameter that has no JSON', () => ({ a: 1n })],
+    ['JSON nested too deep', () => ({ a: nested(20_000) })],
+  ])('rolls everything back although it was caught: %s', async (_, value) => {
+    const code = newId();
+    const call = db.withTenantTx(a, async (tx) => {
+      await insertSample(tx, a.tenantId, code);
+      await sql`SELECT ${value()}::jsonb`.execute(tx).catch(() => undefined);
+      return 'done';
+    });
+    const error: unknown = await call.catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(TenantTxAbortedError);
+    expect((error as Error).cause).toBeInstanceOf(Error);
+    expect(await stored(code)).toEqual([]);
+    // Uncaught, it is the callback's own error.
+    const uncaught = db.withTenantTx(a, (tx) => sql`SELECT ${value()}::jsonb`.execute(tx));
+    await expect(uncaught).rejects.toThrow(((error as Error).cause as Error).message);
+    expect(await db.withTenantTx(a, visibleTenants)).not.toEqual([]);
+  });
+});
+
+describe('a transaction that cannot begin', () => {
+  it.each(['BEGIN', 'open_tenant_transaction'])(
+    'destroys the connection and never runs the callback: %s fails',
+    async (which) => {
+      const ctx = contextOf(single, a.tenantId);
+      const pid = await single.withTenantTx(ctx, pidOf);
+      const query = Reflect.get(pg.Client.prototype, 'query') as (...args: unknown[]) => unknown;
+      const failing: unknown = function (this: pg.Client, ...args: unknown[]) {
+        const text = typeof args[0] === 'string' ? args[0] : (args[0] as { text: string }).text;
+        const broken = text.includes(which) && 'SELECT 1 / 0';
+        return broken ? query.call(this, broken) : query.apply(this, args);
+      };
+      vi.spyOn(pg.Client.prototype, 'query').mockImplementation(failing as never);
+      const fn = vi.fn(() => Promise.resolve());
+      await expect(single.withTenantTx(ctx, fn)).rejects.toMatchObject({ code: '22012' });
+      expect(fn).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+      expect(await single.withTenantTx(ctx, pidOf)).not.toBe(pid);
+    },
+  );
+});
+
+describe('time limits', () => {
+  it.each(['direct', 'pooler'] as const)(
+    'end a long statement, keep the connection and let the next tenant in: %s',
+    async (via) => {
+      const limited = await openDb(scratch, { via, poolSize: 1, statementTimeoutMs: 100 });
+      try {
+        const code = newId();
+        const pids: number[] = [];
+        const call = limited.withTenantTx(contextOf(limited, a.tenantId), async (tx) => {
+          await insertSample(tx, a.tenantId, code);
+          pids.push(await pidOf(tx));
+          await sql`SELECT pg_sleep(30)`.execute(tx);
+        });
+        const waiting = limited.withTenantTx(contextOf(limited, b.tenantId), async (tx) => {
+          pids.push(await pidOf(tx));
+          return visibleTenants(tx);
+        });
+        const error: unknown = await call.catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(TenantTxAbortedError);
+        expect(error).toMatchObject({ cause: { code: '57014' } });
+        expect(new Set(await waiting)).toEqual(new Set([b.tenantId]));
+        expect(await stored(code)).toEqual([]);
+        // The ROLLBACK was confirmed.
+        if (via === 'direct') expect(pids[1]).toBe(pids[0]);
+      } finally {
+        await limited.close();
+      }
+    },
+  );
+
+  it.each(['direct', 'pooler'] as const)(
+    'end a callback that does nothing, drop the connection and let the next tenant in: %s',
+    async (via) => {
+      const limited = await openDb(scratch, { via, poolSize: 1, idleInTransactionTimeoutMs: 100 });
+      try {
+        const code = newId();
+        const pids: number[] = [];
+        let kept: TenantTx | undefined;
+        const stuck = Promise.withResolvers<undefined>();
+        const call = limited.withTenantTx(contextOf(limited, a.tenantId), async (tx) => {
+          kept = tx;
+          await insertSample(tx, a.tenantId, code);
+          pids.push(await pidOf(tx));
+          await stuck.promise;
+        });
+        const waiting = limited.withTenantTx(contextOf(limited, b.tenantId), async (tx) => {
+          pids.push(await pidOf(tx));
+          return visibleTenants(tx);
+        });
+        await expect(call).rejects.toThrow(TenantTxAbortedError);
+        expect(new Set(await waiting)).toEqual(new Set([b.tenantId]));
+        expect(await stored(code)).toEqual([]);
+        expect(pids[1]).not.toBe(pids[0]);
+        await expect(visibleTenants(kept as TenantTx)).rejects.toThrow(TenantTxClosedError);
+        stuck.resolve(undefined);
+      } finally {
+        await limited.close();
+      }
+    },
+  );
+
+  it('do not end a callback that keeps working for longer than both', async () => {
+    const limits = { statementTimeoutMs: 200, idleInTransactionTimeoutMs: 200 };
+    const limited = await openDb(scratch, limits);
+    try {
+      const code = newId();
+      await limited.withTenantTx(contextOf(limited, a.tenantId), async (tx) => {
+        for (let i = 0; i < 6; i++) await sql`SELECT pg_sleep(0.1)`.execute(tx);
+        await insertSample(tx, a.tenantId, code);
+      });
+      expect(await stored(code)).toEqual([a.tenantId]);
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it('have defaults, and end with the transaction', async () => {
+    const limits = () =>
+      single.withTenantTx(contextOf(single, a.tenantId), (tx) =>
+        one(
+          tx,
+          sql`SELECT current_setting('statement_timeout') AS statement,
+                     current_setting('idle_in_transaction_session_timeout') AS idle`,
+        ),
+      );
+    expect(await limits()).toEqual({ statement: '30s', idle: '5s' });
+  });
+});
+
+describe('SQL text at run time', () => {
+  const raw = `(SELECT 1)`;
+  it.each<[string, (tx: TenantTx) => Promise<unknown>]>([
+    ['sql.raw', (tx) => sql.raw('SELECT 1').execute(tx)],
+    [
+      'sql in an array',
+      (tx) => sql`SELECT * FROM ${[sql].map((s) => s.raw(raw))[0]} AS t`.execute(tx),
+    ],
+    ['sql as an argument', (tx) => ((s: typeof sql) => sql`SELECT ${s.raw('1')}`.execute(tx))(sql)],
+    [
+      'Reflect.get',
+      (tx) =>
+        sql`SELECT ${(Reflect.get(sql, 'raw') as (text: string) => unknown)('1')}`.execute(tx),
+    ],
+    [
+      'deep in a builder',
+      (tx) =>
+        samplesOf(tx)
+          .selectFrom('app.leak_sample')
+          .select(sql<string>`coalesce(${sql.join([sql`note`, sql.raw("'x'")])})`.as('x'))
+          .execute(),
+    ],
+    [
+      'behind a plugin',
+      (tx) =>
+        samplesOf(tx)
+          .withSchema('app')
+          .selectNoFrom(sql<number>`${sql.raw('1')}`.as('x'))
+          .execute(),
+    ],
+  ])('is refused: %s', async (_, run) => {
+    await db.withTenantTx(a, async (tx) => {
+      await expect(run(tx)).rejects.toThrow(/never from sql\.raw/);
+    });
+  });
+
+  it('leaves everything Kysely writes itself alone', async () => {
+    const code = newId();
+    await db.withTenantTx(a, async (tx) => {
+      const { id } = await insertSample(tx, a.tenantId, code);
+      const schema = samplesOf(tx);
+      for (const x of [schema, schema.withSchema('app')]) {
+        const table = x.selectFrom('app.leak_sample as s').where('s.id', '=', id);
+        const ordered = table
+          .select(['s.code', sql<number>`${1} + ${sql.lit(1)}`.as('two')])
+          .orderBy('s.code', 'desc')
+          .orderBy(sql`s.id`, 'asc')
+          .orderBy('s.note', (order) => order.desc().nullsLast());
+        expect(await ordered.execute()).toEqual([{ code, two: 2 }]);
+        const joined = table
+          .innerJoin('app.leak_sample as o', (join) => join.onTrue())
+          .where(sql.ref('o.id'), '=', id)
+          .where('s.code', 'in', sql<string>`(${sql.join([code, 'other'])})`)
+          .select(sql.id('s', 'code').as('code'));
+        expect(await joined.execute()).toEqual([{ code }]);
+        const nested = table.select((eb) => [
+          jsonArrayFrom(
+            eb.selectFrom('app.leak_sample as i').select('i.code').where('i.id', '=', id),
+          ).as('list'),
+          jsonObjectFrom(
+            eb
+              .selectFrom('app.leak_sample as i')
+              .select(sql<string>`i.code`.as('c'))
+              .where('i.id', '=', id),
+          ).as('object'),
+        ]);
+        expect(await nested.execute()).toEqual([{ list: [{ code }], object: { c: code } }]);
+        const cte = x
+          .with('mine', (w) =>
+            w
+              .selectFrom('app.leak_sample')
+              .select(sql<string>`code`.as('code'))
+              .where('id', '=', id),
+          )
+          .selectFrom('mine')
+          .selectAll();
+        expect(await cte.execute()).toEqual([{ code }]);
+      }
+      const merge = (then: 'delete' | 'nothing') => {
+        const into = schema
+          .mergeInto('app.leak_sample as t')
+          .using('app.leak_sample as s', (join) =>
+            join.onRef('t.id', '=', 's.id').on('s.id', '=', id),
+          )
+          .whenMatched();
+        return (then === 'delete' ? into.thenDelete() : into.thenDoNothing()).executeTakeFirst();
+      };
+      expect((await merge('nothing')).numChangedRows).toBe(0n);
+      expect((await merge('delete')).numChangedRows).toBe(1n);
+    });
+    expect(await stored(code)).toEqual([]);
+  });
+
+  it('may name a column or a table that only ends like a refused function', async () => {
+    const owner = await scratch.connect('app_owner');
+    await owner.query('CREATE TABLE app.asset_config (offset_config int, set_config_id int)');
+    await owner.end();
+    type Tables = { 'app.asset_config': { offset_config: number; set_config_id: number } };
+    await db.withTenantTx(a, async (tx) => {
+      const values = { offset_config: 1, set_config_id: 2 };
+      await tx.$extendTables<Tables>().insertInto('app.asset_config').values(values).execute();
+      const rows = await sql`SELECT offset_config, set_config_id FROM app.asset_config`.execute(tx);
+      expect(rows.rows).toEqual([values]);
+    });
   });
 });

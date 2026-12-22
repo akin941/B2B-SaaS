@@ -52,7 +52,8 @@ export const transactions =
   (client: Client, { sessionLevel = false } = {}): RunWith =>
   async (setting, work) => {
     const value = client.escapeLiteral(setting ?? '');
-    const context = `SELECT set_config('app.tenant_id', ${value}, ${String(!sessionLevel)})`;
+    // app_runtime cannot call set_config; the utility statement is open to every connection.
+    const context = `SET ${sessionLevel ? 'SESSION' : 'LOCAL'} app.tenant_id = ${value}`;
     // In one message, because the suite runs thousands of these.
     await client.query(setting === null ? 'BEGIN' : `BEGIN; ${context}`);
     try {

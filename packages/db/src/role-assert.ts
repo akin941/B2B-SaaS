@@ -2,6 +2,22 @@
 
 const APP_SCHEMA = 'app';
 
+/** Opens a tenant transaction (infra/compose/initdb/per-database/database.sql). */
+export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
+
+/**
+ * Built-ins that run a query given as text. PostgreSQL lets everyone execute them; the bootstrap
+ * of our databases does not.
+ */
+export const SQL_TEXT_FUNCTIONS: readonly string[] = [
+  'query_to_xml(text, boolean, boolean, text)',
+  'query_to_xmlschema(text, boolean, boolean, text)',
+  'query_to_xml_and_xmlschema(text, boolean, boolean, text)',
+  'ts_stat(text)',
+  'ts_stat(text, text)',
+  'ts_rewrite(tsquery, text)',
+];
+
 /** The part of a `pg` client this check needs. */
 export interface RoleCheckClient {
   query(text: string, values: unknown[]): Promise<{ rows: unknown[] }>;
@@ -29,6 +45,11 @@ export type RoleViolationProperty =
   | 'server-file-function'
   | 'authid-read'
   | 'role-setting'
+  | 'set-config-function'
+  | 'sql-text-function'
+  | 'settings-update'
+  | 'missing-function'
+  | 'application-function'
   | 'predefined-role'
   | 'assumed-role'
   | 'schema-missing';
@@ -40,7 +61,7 @@ export interface RoleViolation {
    * `assumed-role`, the role that logged in.
    */
   role: string;
-  /** The name of the stored setting, for `role-setting`. Never its value. */
+  /** The name of the stored setting (never its value) or of the function. */
   detail?: string;
 }
 
@@ -190,9 +211,55 @@ settings(property, role, detail) AS (
       WHERE allowed.entry OPERATOR(pg_catalog.=) c.entry
     )
 ),
+functions(oid, schema, name) AS (
+  SELECT p.oid, n.nspname, pg_catalog.format(
+           '%s%s(%s)',
+           CASE WHEN n.nspname OPERATOR(pg_catalog.=) 'pg_catalog' THEN ''
+                ELSE pg_catalog.quote_ident(n.nspname) OPERATOR(pg_catalog.||) '.' END,
+           pg_catalog.quote_ident(p.proname), pg_catalog.oidvectortypes(p.proargtypes))
+  FROM pg_catalog.pg_proc p
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace
+  WHERE p.proname OPERATOR(pg_catalog.=) 'set_config'
+     OR n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'
+     OR p.proname OPERATOR(pg_catalog.=) ANY (ARRAY['query_to_xml', 'query_to_xmlschema',
+          'query_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite'])
+),
+-- Whoever changes a setting from a SELECT changes the tenant. By effective privilege, because a
+-- database that did not run our bootstrap still has PostgreSQL's grants to PUBLIC.
+calls(property, role, detail) AS (
+  SELECT 'set-config-function', roles.rolname, NULL
+  FROM roles CROSS JOIN functions f
+  WHERE f.schema OPERATOR(pg_catalog.=) 'pg_catalog'
+    AND f.name OPERATOR(pg_catalog.=) 'set_config(text, text, boolean)'
+    AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
+  UNION ALL
+  SELECT 'sql-text-function', roles.rolname, f.name
+  FROM roles CROSS JOIN functions f
+  WHERE f.schema OPERATOR(pg_catalog.=) 'pg_catalog'
+    AND f.name OPERATOR(pg_catalog.=) ANY ($4::pg_catalog.text[])
+    AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
+  UNION ALL
+  SELECT 'settings-update', rolname, NULL FROM roles
+  WHERE pg_catalog.has_any_column_privilege(
+    roles.oid, 'pg_catalog.pg_settings'::pg_catalog.regclass, 'UPDATE')
+  -- Any other function could do for the caller what the caller may not.
+  UNION ALL
+  SELECT 'application-function', roles.rolname, f.name
+  FROM roles CROSS JOIN functions f
+  WHERE f.schema OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'information_schema'])
+    AND f.name OPERATOR(pg_catalog.<>) ALL ($3::pg_catalog.text[])
+    AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
+  UNION ALL
+  SELECT 'missing-function', me.rolname, wanted.name
+  FROM me CROSS JOIN pg_catalog.unnest($3::pg_catalog.text[]) AS wanted(name)
+  WHERE NOT EXISTS (
+    SELECT FROM functions f WHERE f.name OPERATOR(pg_catalog.=) wanted.name
+      AND pg_catalog.has_function_privilege(me.oid, f.oid, 'EXECUTE'))
+),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
   UNION ALL SELECT property, role, detail FROM settings
+  UNION ALL SELECT property, role::pg_catalog.text, detail::pg_catalog.text FROM calls
 )
 SELECT current_user AS current_role, f.property, f.role, f.detail
 FROM (SELECT) AS one LEFT JOIN failed f ON true
@@ -251,13 +318,22 @@ interface Row {
  * `name=value` entry of `pg_db_role_setting`. `app.*`, `row_security`, `role`,
  * `session_authorization`, `search_path`, `session_preload_libraries` and
  * `local_preload_libraries` can never be listed (`AllowedRoleSettingsError`).
+ *
+ * `functions` lists every function outside `pg_catalog` that the role executes, as
+ * `schema.name(types)`: each of them, and no other. For `app_runtime` that is the opener alone.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
   allowedRoleSettings: readonly string[] = [],
+  functions: readonly string[] = [TENANT_OPENER],
 ): Promise<void> {
   const allowed = checkedSettings(allowedRoleSettings);
-  const { rows: result } = await client.query(QUERY, [APP_SCHEMA, allowed]);
+  const { rows: result } = await client.query(QUERY, [
+    APP_SCHEMA,
+    allowed,
+    [...functions],
+    [...SQL_TEXT_FUNCTIONS],
+  ]);
   const rows = result as Row[];
   const [first] = rows;
   // No row at all means the catalog was not really queried: fail closed.

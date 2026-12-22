@@ -299,6 +299,8 @@ describe('secret-scan: what is not a finding', () => {
       ].join('\n'),
       'pnpm-lock.yaml': `  resolution: {integrity: sha512-${integrity}}\n`,
       'ci.yml': '  GITHUB_TOKEN: ${{ github.token }}\n  secret: inherit\n',
+      'compose.yml':
+        '  POSTGRES_PASSWORD_FILE: /run/secrets/db_password_v2\n  TOKEN_FILE="/var/lib/x/token_1"\n',
       'a.ts': [
         'const token = process.env.API_TOKEN;',
         "const config = { token: 'github.token', secret: 'API_SECRET_NAME' };",

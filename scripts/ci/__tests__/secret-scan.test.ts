@@ -602,7 +602,8 @@ describe('secret-scan: passwords of this stack', () => {
       'a Bearer header',
       () => form(random(40), (v) => `headers = { Authorization: 'Bearer ${v}' }\n`),
     ],
-    ['an 8-character PGPASSWORD', () => form(chars(8), (v) => `PGPASSWORD=${v} psql -h db\n`)],
+    // With a digit: eight random letters can read as a camelCase name, which the rule lets pass.
+    ['an 8-character PGPASSWORD', () => form(random(8), (v) => `PGPASSWORD=${v} psql -h db\n`)],
     ['an 8-character password', () => form(`aaaa${chars(4)}`, (v) => `password: "${v}"\n`)],
     [
       'an 8-character env file line',
@@ -730,7 +731,8 @@ describe('secret-scan: translation files', () => {
       'a high-entropy key',
       'generic-api-key',
       () => {
-        const value = random(40);
+        // Few letters, so that none of gitleaks' stop words can turn up by chance.
+        const value = `Q7${chars(38, 'QXZJKVWqxzjkvw0123456789')}`;
         return [value, `{ "${join_('api', '_key')}": "${value}" }`];
       },
     ],

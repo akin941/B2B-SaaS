@@ -77,6 +77,37 @@ describe('discoverMigrations', () => {
     await expect(discoverMigrations([join(scratch, 'nowhere')])).rejects.toThrow(/not a directory/);
   });
 
+  it('refuses a symlinked root, and a symlinked package that has migrations', async () => {
+    const target = root({ [FIRST]: 'SELECT 1;' });
+    const repository = root({});
+    mkdirSync(join(repository, 'packages/a'), { recursive: true });
+    symlinkSync(target, join(repository, 'packages/a/migrations'));
+    await expect(discoverMigrations(await findMigrationRoots(repository))).rejects.toThrow(
+      /not a directory/,
+    );
+    const linked = root({});
+    mkdirSync(join(linked, 'packages'));
+    symlinkSync(join(repository, 'packages/a'), join(linked, 'packages/a'));
+    await expect(findMigrationRoots(linked)).rejects.toThrow(/Symbolic link/);
+  });
+
+  it('reads the supersedes marker of the first line', async () => {
+    const marker = `-- supersedes: ${FIRST} -- merged late\nSELECT 2;`;
+    const files = await discoverMigrations([root({ [FIRST]: 'SELECT 1;', [SECOND]: marker })]);
+    expect(files.map((file) => file.supersedes)).toEqual([undefined, FIRST]);
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['a missing file', { [SECOND]: `-- supersedes: ${FIRST} -- gone\nSELECT 1;` }],
+    [
+      'a later file',
+      { [FIRST]: `-- supersedes: ${SECOND} -- no\nSELECT 1;`, [SECOND]: 'SELECT 1;' },
+    ],
+    ['no reason', { [FIRST]: 'SELECT 1;', [SECOND]: `-- supersedes: ${FIRST}\nSELECT 1;` }],
+  ])('refuses a supersedes marker naming %s', async (_name, files) => {
+    await expect(discoverMigrations([root(files)])).rejects.toThrow(/supersedes/);
+  });
+
   it('finds the migrations directory of every package and module', async () => {
     const repository = root({});
     for (const dir of ['packages/a/migrations', 'packages/b', 'modules/c/migrations', 'apps/d']) {

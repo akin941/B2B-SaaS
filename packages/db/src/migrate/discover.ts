@@ -1,7 +1,7 @@
 /** Finds the migration files: one SQL script per file, owned by the package that owns the table. */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MigrationError } from './error.ts';
 
@@ -11,9 +11,13 @@ export interface MigrationFile {
   path: string;
   sql: string;
   sha256: string;
+  /** The earlier file this one repairs, from a `-- supersedes:` first line. */
+  supersedes?: string;
 }
 
 const NAME = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
+
+const SUPERSEDES = /^-- supersedes: (\S+\.sql) -- \S/;
 
 /** A timestamp that is no real moment (month 99) would sort after every later file. */
 function isMigrationName(name: string): boolean {
@@ -31,8 +35,16 @@ export async function findMigrationRoots(repositoryRoot: string): Promise<string
   for (const top of ['packages', 'modules']) {
     if (!existsSync(join(repositoryRoot, top))) continue;
     for (const name of (await readdir(join(repositoryRoot, top))).sort()) {
-      const root = join(repositoryRoot, top, name, 'migrations');
-      if (existsSync(root)) roots.push(root);
+      const directory = join(repositoryRoot, top, name);
+      const root = join(directory, 'migrations');
+      if (!(await lstat(root).catch(() => undefined))) continue;
+      // Git records the link, not what is behind it, so nothing there would be frozen.
+      for (const path of [join(repositoryRoot, top), directory]) {
+        if ((await lstat(path)).isSymbolicLink()) {
+          throw new MigrationError('invalid-file', `Symbolic link on the way to ${root}`);
+        }
+      }
+      roots.push(root);
     }
   }
   return roots;
@@ -42,7 +54,7 @@ export async function discoverMigrations(roots: string[]): Promise<MigrationFile
   const files: MigrationFile[] = [];
   const timestamps = new Map<string, string>();
   for (const root of roots) {
-    if (!(await stat(root).catch(() => undefined))?.isDirectory()) {
+    if (!(await lstat(root).catch(() => undefined))?.isDirectory()) {
       throw new MigrationError('invalid-file', `Migration root is not a directory: ${root}`);
     }
     for (const entry of await readdir(root, { withFileTypes: true })) {
@@ -70,7 +82,28 @@ export async function discoverMigrations(roots: string[]): Promise<MigrationFile
         throw new MigrationError('invalid-file', `Migration file is empty: ${path}`);
       }
       const sha256 = createHash('sha256').update(bytes).digest('hex');
-      files.push({ name: entry.name, path, sql, sha256 });
+      const file: MigrationFile = { name: entry.name, path, sql, sha256 };
+      const first = sql.split('\n', 1)[0] ?? '';
+      if (first.startsWith('-- supersedes:')) {
+        const target = SUPERSEDES.exec(first)?.[1];
+        if (target === undefined) {
+          throw new MigrationError(
+            'invalid-file',
+            `Expected "-- supersedes: <file> -- <reason>" in ${path}`,
+          );
+        }
+        file.supersedes = target;
+      }
+      files.push(file);
+    }
+  }
+  const names = new Set(files.map((file) => file.name));
+  for (const { path, name, supersedes } of files) {
+    if (supersedes !== undefined && !(names.has(supersedes) && supersedes < name)) {
+      throw new MigrationError(
+        'invalid-file',
+        `${path} supersedes ${supersedes}, which is not an earlier migration here`,
+      );
     }
   }
   return files.sort((a, b) => (a.name < b.name ? -1 : 1));

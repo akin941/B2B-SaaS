@@ -1,0 +1,1 @@
+CREATE OR REPLACE FUNCTION app.flag_ok(text) RETURNS boolean LANGUAGE sql IMMUTABLE AS $$ SELECT false $$;

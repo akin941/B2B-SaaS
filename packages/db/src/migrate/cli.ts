@@ -1,4 +1,7 @@
-/** `pnpm db:migrate`: applies the repository's migrations to the Compose database. */
+/**
+ * `pnpm db:migrate [--verbose]`: applies the repository's migrations to the Compose database.
+ * `--verbose` adds the server's error text, which can quote values, to a failure.
+ */
 import { localConnection, repositoryRoot } from '../local-env.ts';
 import { findMigrationRoots } from './discover.ts';
 import { migrateToLatest } from './run.ts';
@@ -12,6 +15,7 @@ try {
     connection: localConnection({ role: 'app_owner' }),
     roots: await findMigrationRoots(repositoryRoot),
     log,
+    verbose: process.argv.includes('--verbose'),
   });
   if (applied.length === 0) log('nothing to apply');
 } catch (error) {

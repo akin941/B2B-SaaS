@@ -1,4 +1,5 @@
 /** The runner against real databases, each test in one of its own. */
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,15 +40,17 @@ const write = (name: string, sql: string) => {
   writeFileSync(join(root, name), sql);
 };
 
-const migrate = (role: LocalRole = 'app_owner', options?: string) => {
+const migrate = (role: LocalRole = 'app_owner', options?: string, verbose = false) => {
   const lines: string[] = [];
   const connection = {
     ...localConnection({ role, database: database.name }),
     ...(options !== undefined && { options }),
   };
-  return migrateToLatest({ connection, roots: [root], log: (line) => lines.push(line) }).then(
-    (result) => ({ names: result.applied.map((m) => m.name), lines }),
-  );
+  const log = (line: string) => lines.push(line);
+  return migrateToLatest({ connection, roots: [root], log, verbose }).then((result) => ({
+    names: result.applied.map((m) => m.name),
+    lines,
+  }));
 };
 
 async function connect(role: LocalRole = 'app_owner'): Promise<pg.Client> {
@@ -99,7 +102,7 @@ describe('migrateToLatest', () => {
     const failure = await migrate().catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(MigrationError);
     expect(failure).toEqual(
-      refusal('failed', /20260103000000_third\.sql failed, nothing was applied: division by zero/),
+      refusal('failed', /20260103000000_third\.sql failed, nothing was applied: SQLSTATE 22012$/),
     );
     expect(await tables()).toEqual([]);
     expect(await recorded()).toEqual([]);
@@ -218,6 +221,133 @@ describe('migrateToLatest', () => {
     }
   });
 
+  it('keeps values out of the error unless asked to be verbose', async () => {
+    write(FIRST, `${table('one')}\nSELECT 'secret-row-value'::int;`);
+    const failure = (await migrate().catch((error: unknown) => error)) as Error;
+    expect(failure.message).toBe(
+      `migration ${FIRST} failed, nothing was applied: SQLSTATE 22P02 at line 2, column 8`,
+    );
+    await expect(migrate('app_owner', undefined, true)).rejects.toThrow(/secret-row-value/);
+  });
+
+  it.each([
+    ['rewrite a recorded hash', `UPDATE migrations.file_hash SET sha256 = 'x';`],
+    ['delete a journal row', 'DELETE FROM migrations.kysely_migration;'],
+    ['add a journal row', `INSERT INTO migrations.file_hash VALUES ('${THIRD}', 'x');`],
+    ['add a column to the journal', 'ALTER TABLE migrations.file_hash ADD COLUMN more int;'],
+    ['hide a table in the journal schema', 'CREATE TABLE migrations.hidden (id int);'],
+    [
+      'hide a SECURITY DEFINER function in the journal schema',
+      'CREATE FUNCTION migrations.peek() RETURNS int LANGUAGE sql SECURITY DEFINER RETURN 1;',
+    ],
+    [
+      'put a trigger on the journal',
+      `CREATE FUNCTION app.noop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+       CREATE TRIGGER t BEFORE INSERT ON migrations.file_hash
+         FOR EACH ROW EXECUTE FUNCTION app.noop();`,
+    ],
+    [
+      'show the journal through a view elsewhere',
+      'CREATE VIEW app.peek AS SELECT * FROM migrations.file_hash;',
+    ],
+    ['inherit from a journal table', 'CREATE TABLE app.child () INHERITS (migrations.file_hash);'],
+  ])('refuses a migration that would %s', async (_name, statement) => {
+    write(FIRST, table('one'));
+    await migrate();
+    write(SECOND, statement);
+    await expect(migrate()).rejects.toThrow(/must not change the migration journal/);
+    expect(await recorded()).toEqual([FIRST]);
+    write(SECOND, table('two'));
+    expect((await migrate()).names).toEqual([SECOND]);
+  });
+
+  describe('role and database changes', () => {
+    const role = `t_${randomBytes(6).toString('hex')}`;
+    let admin: pg.Client;
+    beforeEach(async () => {
+      admin = await connect('superuser');
+      await admin.query(`CREATE ROLE ${role}`);
+      await admin.query(`GRANT ${role} TO app_owner WITH ADMIN OPTION`);
+    });
+    afterEach(async () => {
+      await admin.query(`DROP ROLE ${role}`);
+    });
+
+    const members = async () =>
+      (
+        await admin.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM pg_auth_members
+           WHERE roleid = $1::regrole AND member = 'app_runtime'::regrole`,
+          [role],
+        )
+      ).rows[0]?.n;
+
+    it('refuses a migration that grants a role', async () => {
+      write(FIRST, `GRANT ${role} TO app_runtime;`);
+      await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
+      expect(await members()).toBe(0);
+    });
+
+    it('refuses a migration that changes a password', async () => {
+      // The current one, so that a failing run does not lock the other tests out.
+      const current = String(localConnection({ role: 'app_owner' }).password);
+      write(FIRST, `ALTER ROLE app_owner PASSWORD '${current}';`);
+      await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
+      expect(await recorded()).toEqual([]);
+    });
+
+    it.each([
+      'ALTER ROLE app_runtime SET statement_timeout = 1;',
+      'CREATE ROLE intruder;',
+      `DROP ROLE ${role}_other;`,
+      'ALTER DATABASE aibos SET statement_timeout = 1;',
+      'ALTER SYSTEM SET work_mem = 1;',
+    ])('cannot run "%s" at all', async (statement) => {
+      write(FIRST, statement);
+      await expect(migrate()).rejects.toThrow(MigrationError);
+    });
+  });
+
+  describe('superseded files', () => {
+    const marker = `-- supersedes: ${FIRST} -- merged after ${SECOND}\n`;
+
+    it('skips an out-of-order file that a later one supersedes', async () => {
+      write(SECOND, table('two'));
+      await migrate();
+      write(FIRST, table('one'));
+      write(THIRD, `${marker}CREATE TABLE IF NOT EXISTS app.one (id int PRIMARY KEY);`);
+      const result = await migrate();
+      expect(result.names).toEqual([THIRD]);
+      expect(result.lines.join('\n')).toContain(`skipping ${FIRST} (superseded)`);
+      expect(await recorded()).toEqual([SECOND, THIRD]);
+      expect((await migrate()).names).toEqual([]);
+    });
+
+    it('applies it where it is still in order', async () => {
+      write(FIRST, table('one'));
+      write(SECOND, table('two'));
+      write(THIRD, `${marker}CREATE TABLE IF NOT EXISTS app.one (id int PRIMARY KEY);`);
+      expect((await migrate()).names).toEqual([FIRST, SECOND, THIRD]);
+    });
+
+    it('does not excuse a removed file', async () => {
+      write(FIRST, table('one'));
+      await migrate();
+      unlinkSync(join(root, FIRST));
+      write(THIRD, `${marker}SELECT 1;`);
+      await expect(migrate()).rejects.toThrow(MigrationError);
+    });
+
+    it('does not let an out-of-order file supersede', async () => {
+      const fourth = '20260104000000_fourth.sql';
+      write(fourth, table('four'));
+      await migrate();
+      write(FIRST, table('one'));
+      write(THIRD, `${marker}SELECT 1;`);
+      await expect(migrate()).rejects.toEqual(refusal('out-of-order', /20260103000000_third/));
+    });
+  });
+
   it.each([
     'GRANT USAGE ON SCHEMA migrations TO app_runtime;',
     'GRANT SELECT ON migrations.file_hash TO PUBLIC;',
@@ -230,7 +360,7 @@ describe('migrateToLatest', () => {
 
   it('refuses a migration that stores a setting on a role', async () => {
     write(FIRST, "ALTER ROLE app_owner SET statement_timeout = '7s';");
-    await expect(migrate()).rejects.toThrow(/must not store settings on a role or a database/);
+    await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
     const owner = await connect();
     const { rows } = await owner.query('SHOW statement_timeout');
     expect(rows).toEqual([{ statement_timeout: '0' }]);
@@ -254,6 +384,26 @@ describe('migrateToLatest', () => {
 });
 
 describe('scratch database', () => {
+  it('sweeps scratch databases that an interrupted run left behind', async () => {
+    const admin = await connect('superuser');
+    const stale = 'scratch_1000000000_0123456789abcdef';
+    const recent = `scratch_${String(Math.floor(Date.now() / 1000))}_0123456789abcdef`;
+    await admin.query(`CREATE DATABASE ${stale}`);
+    await admin.query(`CREATE DATABASE ${recent}`);
+    const created = await createScratchDatabase();
+    try {
+      const { rows } = await admin.query<{ datname: string }>(
+        'SELECT datname FROM pg_database WHERE datname = ANY ($1)',
+        [[stale, recent, created.name]],
+      );
+      expect(rows.map((row) => row.datname).sort()).toEqual([created.name, recent].sort());
+    } finally {
+      await created.drop();
+      await admin.query(`DROP DATABASE ${recent}`);
+      await admin.query(`DROP DATABASE IF EXISTS ${stale}`);
+    }
+  });
+
   it('has the roles and defaults of the Compose database, also through the pooler', async () => {
     write(FIRST, table('one'));
     const migrated = await createScratchDatabase({ migrationRoots: [root] });

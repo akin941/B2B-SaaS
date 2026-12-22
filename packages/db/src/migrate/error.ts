@@ -1,7 +1,11 @@
 export type MigrationErrorKind =
   'invalid-file' | 'wrong-role' | 'edited' | 'missing' | 'out-of-order' | 'journal' | 'failed';
 
-/** Every refusal and failure of the runner. Messages carry names, never credentials or values. */
+/**
+ * Every refusal and failure of the runner. A message carries names, positions and SQLSTATE codes;
+ * the server's own text, which can quote values, is included only when the caller asks for it.
+ * `cause` is the driver's error and does hold that text: do not log it.
+ */
 export class MigrationError extends Error {
   override readonly name = 'MigrationError';
   readonly kind: MigrationErrorKind;

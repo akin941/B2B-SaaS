@@ -16,6 +16,8 @@ export interface MigrateOptions {
   connection: pg.ClientConfig;
   roots: string[];
   log: (line: string) => void;
+  /** Put the server's error text, which can quote values, into the failure message. */
+  verbose?: boolean;
 }
 
 export interface MigrationResult {
@@ -30,12 +32,59 @@ CREATE SCHEMA IF NOT EXISTS migrations;
 CREATE TABLE IF NOT EXISTS migrations.file_hash (name text PRIMARY KEY, sha256 text NOT NULL);
 `;
 
-/** Settings stored on roles and databases; they outlive the session and reach the application. */
-const STORED_SETTINGS = `
-SELECT coalesce(pg_catalog.string_agg(
-         pg_catalog.format('%s %s %s', setrole, setdatabase, setconfig), ';'
-         ORDER BY setrole, setdatabase), '') AS settings
-FROM pg_catalog.pg_db_role_setting`;
+/**
+ * Catalogs of roles and databases that this transaction has written to: passwords, attributes,
+ * memberships and stored settings. They are cluster-wide. A password cannot be read back, but
+ * changing anything takes a write lock that is held until the transaction ends.
+ */
+const CLUSTER_WRITES = `
+SELECT DISTINCT relation::pg_catalog.regclass::pg_catalog.text AS catalog
+FROM pg_catalog.pg_locks
+WHERE pid = pg_catalog.pg_backend_pid() AND locktype = 'relation'
+  AND mode NOT IN ('AccessShareLock', 'RowShareLock')
+  AND relation = ANY (ARRAY['pg_catalog.pg_authid', 'pg_catalog.pg_auth_members',
+        'pg_catalog.pg_database', 'pg_catalog.pg_db_role_setting',
+        'pg_catalog.pg_parameter_acl']::pg_catalog.regclass[])`;
+
+/**
+ * Everything about the journal: its rows, its shape, every object in its schema and whatever
+ * depends on its tables from outside (a view, a foreign key, a child table).
+ */
+const JOURNAL_STATE = `
+WITH journal AS (
+  SELECT oid, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'migrations'
+),
+tables AS (
+  SELECT c.* FROM pg_catalog.pg_class c JOIN journal j ON c.relnamespace = j.oid
+)
+SELECT pg_catalog.concat_ws(E'\\n',
+  (SELECT ROW(nspowner, nspacl)::text FROM journal),
+  ARRAY(SELECT ROW(d.classid, d.objid)::text FROM pg_catalog.pg_depend d JOIN journal j
+          ON d.refclassid = 'pg_catalog.pg_namespace'::pg_catalog.regclass AND d.refobjid = j.oid
+        ORDER BY 1)::text,
+  ARRAY(SELECT ROW(d.classid, d.objid, d.refobjid, d.refobjsubid)::text
+        FROM pg_catalog.pg_depend d JOIN tables t
+          ON d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.refobjid = t.oid
+        ORDER BY 1)::text,
+  ARRAY(SELECT ROW(oid, relname, relkind, relowner, relacl, reloptions, relrowsecurity,
+                   relforcerowsecurity, relpersistence)::text FROM tables ORDER BY 1)::text,
+  ARRAY(SELECT ROW(a.attrelid, a.attnum, a.attname, a.atttypid, a.attnotnull, a.attacl,
+                   pg_catalog.pg_get_expr(d.adbin, d.adrelid))::text
+        FROM pg_catalog.pg_attribute a JOIN tables t ON a.attrelid = t.oid
+        LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+        ORDER BY 1)::text,
+  ARRAY(SELECT ROW(g.tgrelid, g.tgname, g.tgenabled)::text FROM pg_catalog.pg_trigger g
+        JOIN tables t ON g.tgrelid = t.oid ORDER BY 1)::text,
+  ARRAY(SELECT ROW(w.ev_class, w.rulename, w.ev_enabled)::text FROM pg_catalog.pg_rewrite w
+        JOIN tables t ON w.ev_class = t.oid ORDER BY 1)::text,
+  ARRAY(SELECT ROW(p.polrelid, p.polname)::text FROM pg_catalog.pg_policy p
+        JOIN tables t ON p.polrelid = t.oid ORDER BY 1)::text,
+  ARRAY(SELECT ROW(i.inhrelid, i.inhparent)::text FROM pg_catalog.pg_inherits i
+        JOIN tables t ON i.inhparent = t.oid ORDER BY 1)::text,
+  ARRAY(SELECT ROW(name, sha256)::text FROM migrations.file_hash ORDER BY 1)::text,
+  ARRAY(SELECT ROW(name, "timestamp")::text FROM migrations.kysely_migration ORDER BY 1)::text,
+  ARRAY(SELECT ROW(id, is_locked)::text FROM migrations.kysely_migration_lock ORDER BY 1)::text
+) AS state`;
 
 /** Application roles that hold any privilege on the journal. */
 const JOURNAL_GRANTEES = `
@@ -68,8 +117,12 @@ async function assertOwnerRole(client: pg.Client): Promise<void> {
   }
 }
 
-/** Throws unless every applied file is still here, unchanged, and every new one comes after. */
-async function verifyJournal(client: pg.Client, files: MigrationFile[]): Promise<void> {
+/**
+ * Throws unless every applied file is still here, unchanged, and every new one comes after.
+ * Returns the names of the pending files to leave out: older than an applied one, and superseded
+ * by a later file. A file that was never applied anywhere in order keeps its place.
+ */
+async function verifyJournal(client: pg.Client, files: MigrationFile[]): Promise<Set<string>> {
   const exists = await client.query<{ found: boolean }>(
     `SELECT pg_catalog.to_regclass('migrations.kysely_migration') IS NOT NULL AS found`,
   );
@@ -93,13 +146,23 @@ async function verifyJournal(client: pg.Client, files: MigrationFile[]): Promise
     }
   }
   const latest = applied.at(-1);
-  const early = files.find((file) => !recorded.has(file.name) && file.name < (latest ?? ''));
-  if (early) {
+  const early = files.filter((file) => !recorded.has(file.name) && file.name < (latest ?? ''));
+  const skipped = new Set<string>();
+  // Latest first: a marker counts only if its own file is not itself left out.
+  for (const file of [...files].reverse()) {
+    if (file.supersedes !== undefined && !skipped.has(file.name)) {
+      if (early.some((e) => e.name === file.supersedes)) skipped.add(file.supersedes);
+    }
+  }
+  const refused = early.find((file) => !skipped.has(file.name));
+  if (refused) {
     throw new MigrationError(
       'out-of-order',
-      `Pending migration ${early.name} is older than the applied ${String(latest)}`,
+      `Pending migration ${refused.name} is older than the applied ${String(latest)} ` +
+        '(see "Sırası bozulan migration" in docs/process/CI_GATES.md)',
     );
   }
+  return skipped;
 }
 
 /**
@@ -112,19 +175,38 @@ function enclosed(script: string): string {
   return `DO ${block} BEGIN EXECUTE ${body}${script}\n${body}; END ${block}`;
 }
 
-function describe(error: unknown): string {
-  const { message, code } = error as { message?: string; code?: string };
-  const transaction = code === '2D000' || /transaction commands/.test(message ?? '');
+interface ServerError {
+  message?: string;
+  code?: string;
+  internalPosition?: string;
+  internalQuery?: string;
+}
+
+/** The line and column in the file, when the server names a position in its text. */
+function position({ internalPosition, internalQuery }: ServerError, script: string): string {
+  if (internalPosition === undefined || !internalQuery?.startsWith(script)) return '';
+  const before = internalQuery.slice(0, Number(internalPosition) - 1).split('\n');
+  return ` at line ${String(before.length)}, column ${String((before.at(-1)?.length ?? 0) + 1)}`;
+}
+
+function describe(error: unknown, script: string | undefined, verbose: boolean): string {
+  const failure = error as ServerError;
+  const { message = String(error), code } = failure;
+  // Without a SQLSTATE it is our own refusal or a lost connection, which quote nothing.
+  if (code === undefined || !/^[0-9A-Z]{5}$/.test(code)) return message;
+  const transaction = code === '2D000' || /transaction commands/.test(message);
   const hint = transaction
     ? ' (BEGIN, COMMIT and ROLLBACK are not allowed in a migration: the runner owns the transaction)'
     : '';
-  return `${message ?? String(error)}${code === undefined ? '' : ` [${code}]`}${hint}`;
+  const where = script === undefined ? '' : position(failure, script);
+  return `SQLSTATE ${code}${where}${verbose ? `: ${message}` : ''}${hint}`;
 }
 
 export async function migrateToLatest({
   connection,
   roots,
   log,
+  verbose = false,
 }: MigrateOptions): Promise<MigrationResult> {
   const files = await discoverMigrations(roots);
   const lock = new pg.Client(connection);
@@ -135,8 +217,10 @@ export async function migrateToLatest({
     await assertOwnerRole(lock);
     await lock.query('SELECT pg_catalog.pg_advisory_lock($1)', [LOCK_KEY]);
     await lock.query(JOURNAL);
-    await verifyJournal(lock, files);
-    return await apply(connection, files, log);
+    const skipped = await verifyJournal(lock, files);
+    for (const name of skipped) log(`skipping ${name} (superseded)`);
+    const pending = files.filter((file) => !skipped.has(file.name));
+    return await apply(connection, pending, log, verbose);
   } finally {
     // Ending the session releases the lock.
     await lock.end();
@@ -147,23 +231,23 @@ async function apply(
   connection: pg.ClientConfig,
   files: MigrationFile[],
   log: (line: string) => void,
+  verbose: boolean,
 ): Promise<MigrationResult> {
   const pool = new pg.Pool({ ...connection, max: 1 });
   pool.on('error', () => undefined);
   const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) });
   const applied: MigrationResult['applied'] = [];
-  let running: string | undefined;
-  let storedSettings: string | undefined;
-  const settings = async (trx: Kysely<unknown>) =>
-    (await sql.raw<{ settings: string }>(STORED_SETTINGS).execute(trx)).rows[0]?.settings;
+  let running: MigrationFile | undefined;
+  const state = async (trx: Kysely<unknown>) =>
+    (await sql.raw<{ state: string }>(JOURNAL_STATE).execute(trx)).rows[0]?.state;
   const migrations = Object.fromEntries(
     files.map((file): [string, Migration] => [
       file.name,
       {
         up: async (trx) => {
-          running = file.name;
+          running = file;
           const started = performance.now();
-          storedSettings ??= await settings(trx);
+          const journal = await state(trx);
           await sql.raw(enclosed(file.sql)).execute(trx);
           // A file's SET must not reach the next one: applied alone or together, same result.
           await sql`RESET ALL`.execute(trx);
@@ -171,9 +255,14 @@ async function apply(
           if (rows.length > 0) {
             throw new Error('application roles must have no privilege on the migration journal');
           }
-          if ((await settings(trx)) !== storedSettings) {
+          if ((await state(trx)) !== journal) {
+            throw new Error('a migration must not change the migration journal or its schema');
+          }
+          const written = (await sql.raw<{ catalog: string }>(CLUSTER_WRITES).execute(trx)).rows;
+          if (written.length > 0) {
             throw new Error(
-              'a migration must not store settings on a role or a database (use SET LOCAL)',
+              'a migration must not change roles or databases (passwords, attributes, ' +
+                `memberships, stored settings): wrote ${written.map((r) => r.catalog).join(', ')}`,
             );
           }
           await sql`INSERT INTO migrations.file_hash (name, sha256)
@@ -194,10 +283,10 @@ async function apply(
     });
     const { error } = await migrator.migrateToLatest();
     if (error !== undefined) {
-      const where = running === undefined ? 'the migration run' : `migration ${running}`;
+      const where = running === undefined ? 'the migration run' : `migration ${running.name}`;
       throw new MigrationError(
         'failed',
-        `${where} failed, nothing was applied: ${describe(error)}`,
+        `${where} failed, nothing was applied: ${describe(error, running?.sql, verbose)}`,
         { cause: error },
       );
     }

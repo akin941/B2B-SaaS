@@ -1,0 +1,2 @@
+CREATE OR REPLACE FUNCTION app.current_tenant() RETURNS uuid LANGUAGE sql STABLE
+  AS $$ SELECT NULL::uuid $$;

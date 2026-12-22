@@ -1,6 +1,10 @@
 /** When scratch databases are refused. No database. */
 import { describe, expect, it } from 'vitest';
-import { assertScratchAllowed, ScratchRefusedError } from '../src/test-support/index.ts';
+import {
+  assertScratchAllowed,
+  disposedAfter,
+  ScratchRefusedError,
+} from '../src/test-support/index.ts';
 
 describe('assertScratchAllowed', () => {
   it.each([
@@ -25,5 +29,26 @@ describe('assertScratchAllowed', () => {
     expect(() => {
       assertScratchAllowed(env);
     }).toThrow(ScratchRefusedError);
+  });
+});
+
+describe('disposedAfter', () => {
+  const fail = (message: string) => () => Promise.reject(new Error(message));
+
+  it('keeps the original error when disposing fails too', async () => {
+    await expect(disposedAfter(fail('original'), fail('drop failed'))).rejects.toThrow('original');
+  });
+
+  it('reports a failed dispose after successful work, and disposes after failed work', async () => {
+    await expect(disposedAfter(() => Promise.resolve(1), fail('drop failed'))).rejects.toThrow(
+      'drop failed',
+    );
+    let disposed = false;
+    const dispose = () => {
+      disposed = true;
+      return Promise.resolve();
+    };
+    await expect(disposedAfter(fail('original'), dispose)).rejects.toThrow('original');
+    expect(disposed).toBe(true);
   });
 });

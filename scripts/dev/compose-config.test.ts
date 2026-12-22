@@ -49,7 +49,10 @@ const outside = (path: string) => {
   return from.startsWith('..') || isAbsolute(from);
 };
 
-describe('compose.dev.yml', () => {
+// `docker compose config` can take several seconds on a cold CI runner.
+const COMPOSE_TIMEOUT_MS = 60_000;
+
+describe('compose.dev.yml', { timeout: COMPOSE_TIMEOUT_MS }, () => {
   it('reads nothing outside the repository without AIBOS_BUILD_CA_FILE', () => {
     const resolved = config();
     expect(hostPaths(resolved).filter(outside)).toEqual([]);

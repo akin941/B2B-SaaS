@@ -47,22 +47,48 @@ const DRIVER_SELECTORS = [
   `ImportExpression[source.value=/${DRIVER_MODULE}/]`,
   `CallExpression[callee.name='require'][arguments.0.value=/${DRIVER_MODULE}/]`,
 ];
-const SETTING = String.raw`/set_config|SET_CONFIG|app\.tenant_id|\b(SET\s+(LOCAL|ROLE|SESSION)|set\s+(local|role|session))\b/`;
+const SETTING = String.raw`/(?<![\w$])(set_config|SET_CONFIG)(?![\w$])|app\.tenant_id|\b(SET\s+(LOCAL|ROLE|SESSION)|set\s+(local|role|session))\b/`;
 const CONTEXT_SELECTORS = [`Literal[value=${SETTING}]`, `TemplateElement[value.raw=${SETTING}]`];
 // A name that is written here, or looked up in a constant: never one that came from outside.
-const ANY_NAME =
-  '> .arguments:not(Literal):not(MemberExpression[computed=true][object.name=/^[A-Z][A-Z0-9_]*$/])';
+const NOT_FIXED =
+  ':not(Literal):not(MemberExpression[computed=true][object.name=/^[A-Z][A-Z0-9_]*$/])';
+const ANY_NAME = `> .arguments${NOT_FIXED}`;
+const FIRST_NAME = `> .arguments:first-child${NOT_FIXED}`;
 const SQL_TEXT_SELECTORS = [
   "MemberExpression[object.name='sql'][property.name=/^(raw|lit)$/]",
   "MemberExpression[object.name='sql'][computed=true]",
   "CallExpression[callee.name='sql']",
   `CallExpression[callee.object.name='sql'][callee.property.name=/^(id|ref|table)$/] ${ANY_NAME}`,
   `CallExpression[callee.object.property.name='dynamic'][callee.property.name=/^(ref|table)$/] ${ANY_NAME}`,
+  // Kysely writes the name of a function into the SQL text as it is. (`vi.fn` is a mock.)
+  `CallExpression[callee.property.name='fn']:not([callee.object.name='vi']) ${FIRST_NAME}`,
+  `CallExpression[callee.property.value='fn'] ${FIRST_NAME}`,
+  `CallExpression[callee.name='fn'] ${FIRST_NAME}`,
+  `CallExpression[callee.object.property.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
+  `CallExpression[callee.object.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
   // Another name for `sql` would hide it from the selectors above.
   "ImportSpecifier[imported.name='sql']:not([local.name='sql'])",
   "VariableDeclarator[init.name='sql']",
   // They take a query that Kysely did not build. A query runs by its own `execute`.
   'MemberExpression[property.name=/^(executeQuery|getExecutor)$/]',
+];
+
+// `@aibos/db/bootstrap` stops at the package that may import it: `boundaries` sees who imports it,
+// not who gets it from there. The functions are called and nothing else, so they cannot be exported
+// under any name or in any wrapper. scripts/ci/__tests__/bootstrap-exports.test.ts checks the
+// entries of all packages by type.
+const BOOTSTRAP = 'createDb and issueTenantContext are only called, never passed on or exported.';
+const BOOTSTRAP_NAMES = '/^(createDb|issueTenantContext)$/';
+const BOOTSTRAP_MODULE = '/^@aibos.db.bootstrap$/';
+const BOOTSTRAP_SELECTORS = [
+  `ExportNamedDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
+  `ExportAllDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
+  `ImportDeclaration[source.value=${BOOTSTRAP_MODULE}] > ImportNamespaceSpecifier`,
+  `ImportExpression[source.value=${BOOTSTRAP_MODULE}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${BOOTSTRAP_MODULE}]`,
+  `ImportSpecifier[imported.name='createDb']:not([local.name='createDb'])`,
+  `ImportSpecifier[imported.name='issueTenantContext']:not([local.name='issueTenantContext'])`,
+  `Identifier[name=${BOOTSTRAP_NAMES}]:not(CallExpression > .callee):not(ImportSpecifier > Identifier)`,
 ];
 
 const messages = (selectors, message) => selectors.map((selector) => ({ selector, message }));
@@ -74,7 +100,10 @@ const DATABASE_AND_GATE = [...DATABASE, 'packages/testing/**'];
 const syntax = (extensions, selectors) => {
   const files = [`{apps,packages,modules}/**/*.{${extensions}}`];
   const loads = messages(selectors, UNSEEN);
-  const driver = messages(DRIVER_SELECTORS, DRIVER);
+  const driver = [
+    ...messages(DRIVER_SELECTORS, DRIVER),
+    ...messages(BOOTSTRAP_SELECTORS, BOOTSTRAP),
+  ];
   const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
   const block = (ignores, ...restrictions) => ({
     files,

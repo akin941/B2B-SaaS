@@ -244,14 +244,16 @@ const violations: Violation[] = [
       'scripts/ci/violation.ts': imports(`../../packages/db/src/${subpath}/index.ts`),
     },
   })),
-  ...['modules/crm', 'packages/ai-core', 'packages/authz', 'packages/model-gateway'].map(
-    (from): Violation => ({
-      title: `${from} -> @aibos/db/bootstrap`,
-      rule: 'db-bootstrap-restricted',
-      files: { [`${from}/src/violation.ts`]: imports('@aibos/db/bootstrap') },
-      links: [[from, 'packages/db']],
-    }),
-  ),
+  ...[
+    ...['modules/crm', 'packages/ai-core', 'packages/model-gateway', 'apps/web'],
+    // Platform packages beside those on the list.
+    ...['packages/authz', 'packages/audit', 'packages/organization'],
+  ].map((from): Violation => ({
+    title: `${from} -> @aibos/db/bootstrap`,
+    rule: 'db-bootstrap-restricted',
+    files: { [`${from}/src/violation.ts`]: imports('@aibos/db/bootstrap') },
+    links: [[from, 'packages/db']],
+  })),
   {
     title: 'type-only import of @aibos/db/bootstrap',
     rule: 'db-bootstrap-restricted',

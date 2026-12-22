@@ -84,7 +84,42 @@ const SQL_TEXT: [title: string, code: string][] = [
   ],
   ['a column name from outside', inTx('return sql`SELECT ${sql.ref(v)}`.execute(tx);')],
   ['an identifier from outside', inTx("return sql`SELECT ${sql.id('t', v)}`.execute(tx);")],
+  [
+    'a function name from outside',
+    `${TX}import type { ExpressionBuilder } from 'kysely';
+export const f = (tx: TenantTx, eb: ExpressionBuilder<object, never>, name: string, arg: string) =>
+  tx.selectNoFrom(eb.fn<string>(name, [eb.val(arg)]).as('x')).execute();\n`,
+  ],
+  ['a function name of tx.fn', inTx('return tx.fn(v, []);')],
+  ["a function name of tx['fn']", inTx("return tx['fn'](v, []);")],
+  ['a function name in a template literal', inTx('return tx.fn(`app.${v}`, []);')],
+  ['an aggregate from outside', inTx('return tx.fn.agg(v, []);')],
+  ['a function name of fn taken out', inTx('const { fn } = tx;\n  return fn(v, []);')],
+  ['an aggregate of fn taken out', inTx('const { fn } = tx;\n  return fn.agg(v, []);')],
   ['a dynamic column from outside', inTx('return tx.dynamic.ref(v);')],
+];
+
+/** With `import { createDb, issueTenantContext }`, which the package itself may use. */
+const USES = "import { createDb, issueTenantContext } from '@aibos/db/bootstrap';\n";
+const PASSED_ON: [title: string, code: string][] = [
+  ['export … from', "export { createDb } from '@aibos/db/bootstrap';\n"],
+  ['export … from under another name', "export { createDb as c } from '@aibos/db/bootstrap';\n"],
+  ['a type from it', "export type { DbConfig } from '@aibos/db/bootstrap';\n"],
+  ['export *', "export * from '@aibos/db/bootstrap';\n"],
+  ['export * as', "export * as b from '@aibos/db/bootstrap';\n"],
+  ['import, then export', `${USES}export { createDb, issueTenantContext };\n`],
+  ['a default export', `${USES}export default createDb;\n`],
+  ['a wrapper object', `${USES}export const tools = { issueTenantContext };\n`],
+  ['a wrapper object by key', `${USES}export const tools = { make: createDb };\n`],
+  ['a wrapper class', `${USES}export class Tools {\n  make = createDb;\n}\n`],
+  ['another variable', `${USES}const make = createDb;\nexport { make };\n`],
+  ['an argument', `${USES}export const f = (g: (x: unknown) => void) => {\n  g(createDb);\n};\n`],
+  [
+    'another name on import',
+    "import { createDb as c } from '@aibos/db/bootstrap';\nexport const make = c;\n",
+  ],
+  ['the namespace', "import * as b from '@aibos/db/bootstrap';\nexport const x = b;\n"],
+  ['import()', "export const load = () => import('@aibos/db/bootstrap');\n"],
 ];
 
 const GREEN: [title: string, code: string][] = [
@@ -106,6 +141,24 @@ const GREEN: [title: string, code: string][] = [
     )}`,
   ],
   ['a written name', inTx("return sql`SELECT * FROM ${sql.table('app.t')}`.execute(tx);")],
+  ['a written function name', inTx("return tx.fn('lower', [sql`${v}`]);")],
+  [
+    'a function name from a constant map',
+    `const FUNCTIONS = { low: 'lower' } as const;\n${inTx(
+      'return tx.fn(FUNCTIONS[v as keyof typeof FUNCTIONS], [sql`${v}`]);',
+    )}`,
+  ],
+  ['a mock', "import { vi } from 'vitest';\nexport const m = vi.fn(() => 1);\n"],
+  [
+    'names that end like set_config',
+    inTx('return sql`SELECT offset_config FROM "app"."asset_config"`.execute(tx);'),
+  ],
+  [
+    'opening a database and issuing a context',
+    `${USES}import type { DbConfig, TenantContextInput } from '@aibos/db/bootstrap';
+export const f = async (config: DbConfig, input: TenantContextInput) =>
+  issueTenantContext(await createDb(config), input);\n`,
+  ],
   ['a sentence', "export const label = 'Set role for the session';\n"],
 ];
 
@@ -120,12 +173,16 @@ const cases = (place: string, kind: string, codes: readonly string[]) =>
 const USERS = ['apps/server/src', 'modules/crm/src', 'packages/identity/src'];
 const everywhere = [...USERS, 'packages/testing/src'];
 const driver = everywhere.flatMap((place) => {
+  const all = [
+    ...DRIVER,
+    ...PASSED_ON.map(([title, code]) => [`bootstrap by ${title}`, SYNTAX, code] as const),
+  ];
   const paths = cases(
     place,
     'driver',
-    DRIVER.map(([, , code]) => code),
+    all.map(([, , code]) => code),
   );
-  return DRIVER.map(([title, rule], i) => [title, place, rule, paths[i] ?? ''] as const);
+  return all.map(([title, rule], i) => [title, place, rule, paths[i] ?? ''] as const);
 });
 const gate = USERS.flatMap((place) => {
   const all = [...CONTEXT, ...SQL_TEXT];
@@ -159,7 +216,7 @@ beforeAll(() => {
 }, 120_000);
 
 describe('the tenant gate', () => {
-  it.each(driver)('rejects the driver: %s in %s', (_, __, rule, file) => {
+  it.each(driver)('rejects the driver, or passing it on: %s in %s', (_, __, rule, file) => {
     expect(messages.get(file)).toContain(rule);
   });
 

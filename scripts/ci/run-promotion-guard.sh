@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Runs the promotion guard on the pull request checked out in the current directory.
-# Environment: BASE_SHA, HEAD_SHA, PR_LABELS (JSON array).
+# Runs the promotion guard on the pull request checked out in the current directory, which must
+# be the merge commit GitHub builds: HEAD^1 is the base branch, HEAD^2 the pull request head.
+# Environment: BASE_SHA, HEAD_SHA, and what promotion-guard.ts reads. The base commit's copy of
+# this script is run by the workflow too, so this environment is a contract between versions.
 #
-# The change is classified with the rules of this checkout AND with those of the base commit, so
-# a change cannot exempt itself by editing the pattern file or the scripts. Both must pass.
+# The change is classified with the rules of the checkout AND with those of the base commit,
+# and both must pass: editing the pattern list or the scripts does not exempt a change. The
+# workflow file itself is not protected this way (see docs/process/CI_GATES.md).
 set -euo pipefail
 
 for sha in "${BASE_SHA:?}" "${HEAD_SHA:?}"; do
@@ -13,12 +16,23 @@ for sha in "${BASE_SHA:?}" "${HEAD_SHA:?}"; do
   fi
 done
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+commits="$(git rev-list --parents -n 1 HEAD)"
+read -r -a parents <<< "$commits"
+if [ "${#parents[@]}" -ne 3 ] || [ "${parents[2]}" != "$HEAD_SHA" ]; then
+  echo "promotion-guard: the checkout is not the merge of $HEAD_SHA into its base" >&2
+  exit 2
+fi
+
+# Always the scripts of the checkout, also when this runner is the copy of the base commit.
+head="$(git rev-parse --show-toplevel)/scripts/ci"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
-# --no-renames: a rename is listed as its old path and its new path.
-git diff --name-only --no-renames --ignore-submodules=none -z "${BASE_SHA}...${HEAD_SHA}" > "$work/changed"
+# What the pull request changed, plus what merging it changes on the base: with two merge bases
+# the first list alone can miss a file. --no-renames lists a rename as old path and new path.
+diff=(git diff --name-only --no-renames --ignore-submodules=none -z)
+"${diff[@]}" "${BASE_SHA}...${HEAD_SHA}" > "$work/changed"
+"${diff[@]}" 'HEAD^1' HEAD >> "$work/changed"
 if [ ! -s "$work/changed" ]; then
   echo "promotion-guard: no changed file found, refusing to pass an empty change" >&2
   exit 2
@@ -27,24 +41,40 @@ if [ "$(tr -cd '\n' < "$work/changed" | wc -c)" -ne 0 ]; then
   echo "promotion-guard: a file name contains a line break" >&2
   exit 2
 fi
-tr '\0' '\n' < "$work/changed" > "$work/paths"
-
-# The scripts as they are on the base commit. A base without them (the first promotion) is
-# judged by this checkout alone, which lists .github/** and scripts/ci/** as critical.
-rules=("$here")
-if [ -n "$(git ls-tree --name-only "$BASE_SHA" -- scripts/ci/classify-critical.ts)" ]; then
-  mkdir "$work/base"
-  git show "${BASE_SHA}:scripts/ci/classify-critical.ts" > "$work/base/classify-critical.mts"
-  git show "${BASE_SHA}:scripts/ci/critical-paths.txt" > "$work/base/critical-paths.txt"
-  git show "${BASE_SHA}:scripts/ci/promotion-guard.ts" > "$work/base/promotion-guard.mts"
-  rules+=("$work/base")
-fi
+sort -z -u "$work/changed" | tr '\0' '\n' > "$work/paths"
 
 status=0
-for dir in "${rules[@]}"; do
-  ext=ts
-  if [ "$dir" != "$here" ]; then ext=mts; fi
-  node "$dir/classify-critical.$ext" "$dir/critical-paths.txt" < "$work/paths" > "$work/result.json"
-  node "$dir/promotion-guard.$ext" "$work/result.json" || status=$?
+judge() { # classify script, pattern file, guard script
+  node "$1" "$2" < "$work/paths" > "$work/result.json"
+  node "$3" "$work/result.json" || status=$?
+}
+
+judge "$head/classify-critical.ts" "$head/critical-paths.txt" "$head/promotion-guard.ts"
+
+mkdir "$work/base"
+missing=()
+for name in classify-critical.ts critical-paths.txt promotion-guard.ts run-promotion-guard.sh; do
+  listed="$(git ls-tree --name-only "$BASE_SHA" -- "scripts/ci/$name")"
+  if [ -z "$listed" ]; then
+    missing+=("$name")
+  else
+    # .mts: the copy is outside the project, so nothing else marks it as a module.
+    git show "${BASE_SHA}:scripts/ci/$name" > "$work/base/${name/%.ts/.mts}"
+  fi
 done
+
+if [ "${#missing[@]}" -eq 0 ]; then
+  judge "$work/base/classify-critical.mts" "$work/base/critical-paths.txt" \
+    "$work/base/promotion-guard.mts"
+else
+  # Without all of the base's guard the change cannot vouch for itself: it needs the approval.
+  matches=()
+  for name in "${missing[@]}"; do
+    matches+=("{\"path\":\"scripts/ci/$name\",\"pattern\":\"missing on the base commit\"}")
+  done
+  (IFS=,; printf '{"critical":true,"matches":[%s]}\n' "${matches[*]}") > "$work/forced.json"
+  decide="$work/base/promotion-guard.mts"
+  if [ ! -f "$decide" ]; then decide="$head/promotion-guard.ts"; fi
+  node "$decide" "$work/forced.json" || status=$?
+fi
 exit "$status"

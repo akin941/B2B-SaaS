@@ -1,0 +1,266 @@
+/**
+ * Structure of the workflows. `problems` lists every broken rule; the real files must have none,
+ * and each rule is shown to fire on a deliberately broken copy.
+ */
+import { globSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { root } from './helpers.ts';
+
+interface Step {
+  uses?: string;
+  run?: string;
+  if?: string;
+  with?: Record<string, unknown>;
+  env?: Record<string, string>;
+}
+interface Job {
+  name?: string;
+  needs?: string[];
+  if?: string;
+  permissions?: Record<string, string> | string;
+  steps: Step[];
+}
+interface Workflow {
+  on: Record<string, { types?: string[]; branches?: string[] } | null>;
+  permissions?: Record<string, string> | string;
+  jobs: Record<string, Job>;
+}
+type Files = Record<string, string>;
+
+const CI = '.github/workflows/ci.yml';
+const SETUP = '.github/actions/setup/action.yml';
+const GUARD_CONDITION = "github.event_name == 'pull_request' && github.base_ref == 'main'";
+const NAMES: Record<string, string> = {
+  gate: "${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}",
+  'promotion-guard': `\${{ ${GUARD_CONDITION} && 'promotion-guard' || 'promotion-guard (not applicable)' }}`,
+};
+/** What each job that `gate` needs must run. */
+const COMMANDS: Record<string, string> = {
+  typecheck: 'bash scripts/ci/gate.sh typecheck',
+  lint: 'bash scripts/ci/gate.sh lint format',
+  boundaries: 'bash scripts/ci/gate.sh boundaries',
+  test: 'bash scripts/ci/gate.sh test',
+  'ci-selftest': 'pnpm run test:root',
+};
+
+const real: Files = Object.fromEntries(
+  globSync(['.github/workflows/*.{yml,yaml}', '.github/actions/**/action.{yml,yaml}'], {
+    cwd: root,
+  }).map((file) => [file, readFileSync(join(root, file), 'utf8')]),
+);
+
+function problems(files: Files): string[] {
+  const found: string[] = [];
+  const stepsOf: [string, Step[]][] = [];
+  for (const [file, text] of Object.entries(files)) {
+    if (text.includes('pull_request_target')) found.push(`${file}: pull_request_target`);
+    if (text.includes('continue-on-error')) found.push(`${file}: continue-on-error`);
+    if (/\bsecrets\b/.test(text)) found.push(`${file}: secrets`);
+    const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
+    if (doc.runs) {
+      stepsOf.push([file, doc.runs.steps]);
+      continue;
+    }
+    if (JSON.stringify(doc.permissions) !== '{"contents":"read"}') {
+      found.push(`${file}: top-level permissions`);
+    }
+    for (const [id, job] of Object.entries(doc.jobs)) {
+      stepsOf.push([`${file} ${id}`, job.steps]);
+      const granted = typeof job.permissions === 'object' ? Object.values(job.permissions) : [];
+      if (typeof job.permissions === 'string' || granted.some((level) => level !== 'read')) {
+        found.push(`${file} ${id}: write permission`);
+      }
+      if (job.permissions && id !== 'promotion-guard') found.push(`${file} ${id}: permissions`);
+      if (file !== CI && [id, job.name].some((n) => n === 'gate' || n === 'promotion-guard')) {
+        found.push(`${file} ${id}: reuses a required check name`);
+      }
+    }
+  }
+
+  for (const [where, steps] of stepsOf) {
+    for (const step of steps) {
+      if (step.uses && !step.uses.startsWith('./') && !/@[0-9a-f]{40}$/.test(step.uses)) {
+        found.push(`${where}: unpinned ${step.uses}`);
+      }
+      if (step.run?.includes('${{')) found.push(`${where}: expression inside run`);
+    }
+  }
+
+  const ci = parse(files[CI] ?? '') as Workflow;
+  const triggers = JSON.stringify(ci.on);
+  const expected = JSON.stringify({
+    pull_request: {
+      branches: ['next', 'main'],
+      types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'],
+    },
+    push: { branches: ['**'] },
+  });
+  if (triggers !== expected) found.push('triggers');
+
+  const needs = ci.jobs['gate']?.needs ?? [];
+  for (const [id, job] of Object.entries(ci.jobs)) {
+    if (NAMES[id] !== undefined) {
+      if (job.name !== NAMES[id]) found.push(`${id}: check name`);
+      continue;
+    }
+    if (!needs.includes(id)) found.push(`${id}: missing from gate.needs`);
+    if (job.name !== id) found.push(`${id}: check name`);
+    if (job.if !== undefined || job.steps.some((step) => step.if !== undefined)) {
+      found.push(`${id}: conditional`);
+    }
+    if (!job.steps.some((step) => step.run === COMMANDS[id])) found.push(`${id}: command`);
+  }
+  for (const id of Object.keys(COMMANDS)) {
+    if (!ci.jobs[id]) found.push(`${id}: job is gone`);
+  }
+
+  const gate = ci.jobs['gate'];
+  if (gate?.if !== 'always()') found.push('gate: must run always()');
+  const decide = gate?.steps.find((step) => step.run === 'node scripts/ci/aggregate-gate.ts');
+  if (decide?.env?.['NEEDS_JSON'] !== '${{ toJSON(needs) }}' || decide.if !== undefined) {
+    found.push('gate: decision step');
+  }
+
+  const guard = ci.jobs['promotion-guard'];
+  if (guard?.if !== undefined) found.push('promotion-guard: a skipped job counts as passed');
+  if (guard?.steps.some((step) => step.if !== GUARD_CONDITION)) {
+    found.push('promotion-guard: step condition');
+  }
+  const check = guard?.steps.find((s) => s.run === 'bash scripts/ci/run-promotion-guard.sh');
+  if (check?.env?.['PR_LABELS'] !== '${{ toJSON(github.event.pull_request.labels.*.name) }}') {
+    found.push('promotion-guard: decision step');
+  }
+  if (guard?.steps[0]?.with?.['fetch-depth'] !== 0) found.push('promotion-guard: history');
+
+  if (!files[SETUP]?.includes('run: bash scripts/ci/gate.sh install\n')) {
+    found.push('setup: frozen install');
+  }
+  return found;
+}
+
+/** The real files with one piece of text replaced; fails if the text is not there. */
+function broken(file: string, from: string | RegExp, to: string): Files {
+  const text = real[file] ?? '';
+  const changed = text.replace(from, () => to);
+  expect(changed, String(from)).not.toBe(text);
+  return { ...real, [file]: changed };
+}
+
+describe('workflow structure', () => {
+  it('finds no problem in the real workflows', () => {
+    expect(Object.keys(real).sort()).toEqual([SETUP, CI]);
+    expect(problems(real)).toEqual([]);
+  });
+
+  it.each<[string, string, string | RegExp, string, string]>([
+    [
+      'a job outside gate.needs',
+      CI,
+      '  gate:\n',
+      '  extra:\n    name: extra\n    runs-on: x\n    steps: []\n  gate:\n',
+      'extra: missing from gate.needs',
+    ],
+    [
+      'a job dropped from gate.needs',
+      CI,
+      'boundaries, test, ',
+      'boundaries, ',
+      'test: missing from gate.needs',
+    ],
+    [
+      'pull_request_target',
+      CI,
+      '  push:\n',
+      '  pull_request_target:\n  push:\n',
+      'pull_request_target',
+    ],
+    [
+      'an action pinned to a tag',
+      CI,
+      /checkout@[0-9a-f]{40}/,
+      'checkout@v7',
+      'unpinned actions/checkout@v7',
+    ],
+    [
+      'a short SHA in the composite action',
+      SETUP,
+      /setup-node@[0-9a-f]{40}/,
+      'setup-node@8fccf15',
+      'unpinned',
+    ],
+    ['a write permission', CI, 'pull-requests: read', 'pull-requests: write', 'write permission'],
+    [
+      'write access at the top',
+      CI,
+      'permissions:\n  contents: read',
+      'permissions: write-all',
+      'top-level permissions',
+    ],
+    [
+      'event data inside run',
+      CI,
+      'run: pnpm run test:root',
+      'run: echo "${{ github.event.pull_request.title }}"',
+      'expression inside run',
+    ],
+    [
+      'continue-on-error',
+      CI,
+      '    timeout-minutes: 15\n',
+      '    continue-on-error: true\n',
+      'continue-on-error',
+    ],
+    ['a secret', CI, "PROMPT: '0'", 'PROMPT: ${{ secrets.TOKEN }}', 'secrets'],
+    ['a gate that can be skipped', CI, 'if: always()', 'if: success()', 'gate: must run always()'],
+    [
+      'a conditional job',
+      CI,
+      '    name: lint\n',
+      '    name: lint\n    if: false\n',
+      'lint: conditional',
+    ],
+    ['a hollow job', CI, 'run: bash scripts/ci/gate.sh test', "run: 'true'", 'test: command'],
+    ['a push run named gate', CI, "|| 'gate (push)'", "|| 'gate'", 'gate: check name'],
+    [
+      'a guard name on other runs',
+      CI,
+      "'promotion-guard (not applicable)'",
+      "'promotion-guard'",
+      'promotion-guard: check name',
+    ],
+    [
+      'a skippable guard',
+      CI,
+      '  promotion-guard:\n',
+      '  promotion-guard:\n    if: false\n',
+      'a skipped job counts as passed',
+    ],
+    [
+      'a narrower guard step',
+      CI,
+      "base_ref == 'main'\n        run:",
+      "base_ref == 'other'\n        run:",
+      'promotion-guard: step condition',
+    ],
+    [
+      'a shallow guard checkout',
+      CI,
+      'fetch-depth: 0',
+      'fetch-depth: 1',
+      'promotion-guard: history',
+    ],
+    ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
+    ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
+  ])('rejects %s', (_, file, from, to, message) => {
+    expect(problems(broken(file, from, to)).join('\n')).toContain(message);
+  });
+
+  it('rejects a second workflow that publishes a required check name', () => {
+    const other = 'permissions:\n  contents: read\njobs:\n  gate:\n    steps: []\n';
+    expect(problems({ ...real, '.github/workflows/other.yml': other }).join('\n')).toContain(
+      'reuses a required check name',
+    );
+  });
+});

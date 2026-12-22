@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# The PR gate. CI runs these same steps, one job per step or two, so local and CI results agree.
+# Usage: gate.sh [step...]   (no argument: every step, in the order of ALL_STEPS)
+# Every requested step runs even after a failure; any failure makes the exit code non-zero.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+
+# A cached result from another commit or machine is not evidence: every task really runs.
+export TURBO_FORCE=true
+
+ALL_STEPS=(install typecheck lint format boundaries test)
+
+run_step() {
+  case "$1" in
+    install) pnpm install --frozen-lockfile ;;
+    typecheck) pnpm run typecheck ;;
+    lint) pnpm run lint ;;
+    format) pnpm run format:check ;;
+    boundaries) pnpm run boundaries ;;
+    test) pnpm run test ;;
+  esac
+}
+
+steps=("$@")
+if [ "${#steps[@]}" -eq 0 ]; then
+  steps=("${ALL_STEPS[@]}")
+fi
+
+# Reject a misspelled step before running anything: it must never count as a pass.
+for step in "${steps[@]}"; do
+  case " ${ALL_STEPS[*]} " in
+    *" $step "*) ;;
+    *)
+      echo "gate: unknown step '$step' (known: ${ALL_STEPS[*]})" >&2
+      exit 2
+      ;;
+  esac
+done
+
+results=()
+failed=()
+for step in "${steps[@]}"; do
+  echo "gate: ${step} ..."
+  status=0
+  run_step "$step" || status=$?
+  if [ "$status" -eq 0 ]; then
+    results+=("gate: ${step} PASS")
+  else
+    results+=("gate: ${step} FAIL (exit ${status})")
+    failed+=("$step")
+  fi
+  echo "${results[-1]}"
+done
+
+echo
+echo "gate summary"
+printf '%s\n' "${results[@]}"
+if [ "${#failed[@]}" -gt 0 ]; then
+  echo "gate: FAILED (${failed[*]})"
+  exit 1
+fi
+echo "gate: PASSED (${#steps[@]} steps)"

@@ -1,0 +1,39 @@
+# Critical paths: a change here needs the critical review on `next` and the owner's
+# `owner-approved` label on a promotion to `main`. One glob per line; see classify-critical.ts.
+
+# CI and its gates (this file included)
+.github/**
+scripts/ci/**
+
+# Database
+**/migrations/**
+packages/db/**
+
+# Authorization, identity, tenancy, audit and the shared core
+packages/authz/**
+packages/identity/**
+packages/platform/**
+packages/config/**
+packages/audit/**
+packages/events/**
+packages/organization/**
+packages/registry/**
+packages/testing/**
+apps/server/**
+
+# Deployment
+infra/**
+**/Dockerfile*
+**/compose*.y*ml
+
+# Workspace, dependency and tool configuration
+pnpm-lock.yaml
+package.json              # the root manifest only
+pnpm-workspace.yaml
+.npmrc
+turbo.json
+.dependency-cruiser.*
+
+# Binding rules of the process
+CLAUDE.md
+docs/process/DEVELOPMENT_WORKFLOW.md

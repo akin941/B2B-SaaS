@@ -67,7 +67,8 @@ secrets:
     file: ./.secrets/app_runtime_password
   app_auth_password:
     file: ./.secrets/app_auth_password
-  # Extra CA bundle for building behind a TLS-inspecting proxy. Empty by default.
+  # For building behind a TLS-inspecting proxy. It REPLACES the default CA bundle, so it must be a
+  # complete bundle (public CAs and the proxy's), not the proxy certificate alone. Empty by default.
   build_extra_ca:
     file: ${AIBOS_BUILD_CA_FILE:-/dev/null}
 

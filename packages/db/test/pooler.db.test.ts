@@ -59,6 +59,38 @@ describe('transaction pooler', () => {
     expect(after).toEqual({ probe: '', pid: inside.pid });
   });
 
+  // PgBouncer remembers the settings PostgreSQL reports and replays them for the client that set
+  // them, after DISCARD ALL. If an upgrade changes which ones, this test must notice.
+  it.each([
+    ['search_path', 'app'],
+    ['default_transaction_read_only', 'on'],
+    ['TimeZone', 'Asia/Tokyo'],
+    ['DateStyle', 'German, DMY'],
+    ['IntervalStyle', 'iso_8601'],
+    ['application_name', 'probe'],
+    ['standard_conforming_strings', 'off'],
+    ['client_encoding', 'LATIN1'],
+  ])('keeps a session %s for the same client only', async (setting, value) => {
+    const read = (client: pg.Client) =>
+      transaction(client, async () => {
+        const sql = 'SELECT current_setting($1) AS value, pg_backend_pid() AS pid';
+        const [row] = (await client.query<{ value: string; pid: number }>(sql, [setting])).rows;
+        return row;
+      });
+    const original = await read(second);
+    expect(original?.value).not.toBe(value);
+
+    await transaction(first, () => first.query(`SET ${setting} = '${value}'`));
+    expect(await read(first)).toEqual({ value, pid: original?.pid });
+    expect(await read(second)).toEqual(original);
+  });
+
+  it('resets a setting PostgreSQL does not report, even for the same client', async () => {
+    await transaction(first, () => first.query('SET statement_timeout = 1234'));
+    const { rows } = await first.query('SHOW statement_timeout');
+    expect(rows).toEqual([{ statement_timeout: '0' }]);
+  });
+
   it('control: without the pooler a session SET does survive the transaction', async () => {
     const direct = await connect('app_auth');
     try {

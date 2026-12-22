@@ -8,7 +8,7 @@ Altyapı tanımları. Şimdilik yalnız yerel veritabanı ortamı (`compose/`); 
 pnpm install --frozen-lockfile
 pnpm db:up      # parolaları yoksa üretir, başlatır, sağlıklı olana kadar bekler
 pnpm test:db    # entegrasyon testleri
-pnpm test:leak  # katalog sızıntı kapısı (tenant izolasyonu)
+pnpm test:leak  # sızıntı kapısı: katalog, davranış, mutation (tenant izolasyonu)
 GATE_DB=1 pnpm gate # tüm kapı, veritabanı adımıyla (db:up, test:db, test:leak, db:check)
 pnpm db:down    # durdurur; veri kalır
 ```

@@ -99,8 +99,17 @@ async function sweep(admin: pg.ClientConfig): Promise<void> {
   }
 }
 
+/** Privileges on the database itself, which `CREATE DATABASE … TEMPLATE` does not copy. */
+const databasePrivileges = (name: string): string => `
+REVOKE TEMPORARY ON DATABASE ${name} FROM PUBLIC;
+GRANT CREATE, TEMPORARY ON DATABASE ${name} TO app_owner`;
+
 export async function createScratchDatabase(
-  options: { migrationRoots?: string[] } = {},
+  options: {
+    migrationRoots?: string[];
+    /** Copy this scratch database instead, as it is; nothing may be connected to it. */
+    template?: ScratchDb;
+  } = {},
 ): Promise<ScratchDb> {
   const env = localEnv();
   assertScratchAllowed(env);
@@ -115,8 +124,13 @@ export async function createScratchDatabase(
   };
 
   await sweep(admin);
-  await run(admin, `CREATE DATABASE ${name}`);
+  const { template } = options;
+  await run(admin, `CREATE DATABASE ${name}${template ? ` TEMPLATE ${template.name}` : ''}`);
   try {
+    if (template) {
+      await run(admin, databasePrivileges(name));
+      return scratch;
+    }
     // The very file the Compose database is initialised with.
     const bootstrap = resolve(composeDirectory, 'initdb/per-database/database.sql');
     await run(

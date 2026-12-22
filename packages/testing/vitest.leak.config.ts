@@ -8,6 +8,9 @@ export default defineConfig({
     include: ['test/leak-gate/**/*.test.ts'],
     // Some red cases change roles, which are cluster-wide: no other file may audit meanwhile.
     fileParallelism: false,
+    // Cases that run at once each have a database of their own. About 6 connections apiece, of the
+    // 100 the server allows.
+    maxConcurrency: 8,
     // Every red case is listed by name in the log.
     reporters: ['verbose'],
     testTimeout: 60_000,

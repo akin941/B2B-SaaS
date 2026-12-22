@@ -25,6 +25,7 @@ interface Job {
   env?: Record<string, string>;
 }
 interface Workflow {
+  concurrency?: unknown;
   on: Record<string, { types?: string[]; branches?: string[] } | null>;
   permissions?: Record<string, string> | string;
   jobs: Record<string, Job>;
@@ -62,6 +63,15 @@ const COMPARING = ['secret-scan', 'supply-chain'];
 const ENDS = {
   BASE_SHA: '${{ github.event.pull_request.base.sha }}',
   HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+};
+const COMPARED: Record<string, Record<string, string>> = {
+  'secret-scan': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
+  'supply-chain': ENDS,
+};
+const CONCURRENCY = {
+  group:
+    "ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+  'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
 };
 
 const real: Files = Object.fromEntries(
@@ -124,6 +134,9 @@ function problems(files: Files): string[] {
   });
   if (triggers !== expected) found.push('triggers');
 
+  // A push run that is cancelled or replaced in the queue is a commit nobody scanned.
+  if (JSON.stringify(ci.concurrency) !== JSON.stringify(CONCURRENCY)) found.push('concurrency');
+
   const needs = ci.jobs['gate']?.needs ?? [];
   for (const [id, job] of Object.entries(ci.jobs)) {
     if (NAMES[id] !== undefined) {
@@ -148,7 +161,8 @@ function problems(files: Files): string[] {
   }
   for (const id of COMPARING) {
     const job = ci.jobs[id];
-    if (JSON.stringify(job?.env) !== JSON.stringify(ENDS)) found.push(`${id}: compared commits`);
+    if (JSON.stringify(job?.env) !== JSON.stringify(COMPARED[id]))
+      found.push(`${id}: compared commits`);
   }
   const report = ci.jobs['promotion-guard']?.steps?.[2];
   if (
@@ -390,6 +404,27 @@ describe('workflow structure', () => {
       /( {2}ci-selftest:[\s\S]*?)fetch-depth: 0\n/,
       '',
       'ci-selftest: history',
+    ],
+    [
+      'cancelled push runs',
+      CI,
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+      'cancel-in-progress: true',
+      'concurrency',
+    ],
+    [
+      'push runs that share a queue',
+      CI,
+      'github.run_id || github.ref',
+      'github.ref || github.ref',
+      'concurrency',
+    ],
+    [
+      'a secret scan without the previous head',
+      CI,
+      'BEFORE_SHA: ${{ github.event.before }}',
+      "BEFORE_SHA: ''",
+      'secret-scan: compared commits',
     ],
     ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
   ])('rejects %s', (_, file, from, to, message) => {

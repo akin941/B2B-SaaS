@@ -15,6 +15,7 @@ done
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
+trap 'rm -rf -- "$work"' EXIT
 
 # --no-renames: a rename is listed as its old path and its new path.
 git diff --name-only --no-renames --ignore-submodules=none -z "${BASE_SHA}...${HEAD_SHA}" > "$work/changed"

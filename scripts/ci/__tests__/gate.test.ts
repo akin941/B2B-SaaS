@@ -1,8 +1,16 @@
 /** Runs the real gate.sh in a scratch directory where `pnpm` is a stub that fails on demand. */
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { ci, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'gate-'));
@@ -15,6 +23,9 @@ writeFileSync(
     'for bad in $FAIL; do case " $* " in *" $bad "*) exit 3 ;; esac; done\n',
 );
 chmodSync(join(scratch, 'bin/pnpm'), 0o755);
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const COMMANDS = [
   'install --frozen-lockfile',

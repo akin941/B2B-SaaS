@@ -1,10 +1,13 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { ci, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'guard-'));
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const critical = {
   critical: true,

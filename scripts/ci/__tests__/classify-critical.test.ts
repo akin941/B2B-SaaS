@@ -1,10 +1,13 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { ci, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'classify-'));
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 function classify(input: string, patterns?: string) {
   const args = [join(ci, 'classify-critical.ts'), ...(patterns === undefined ? [] : [patterns])];

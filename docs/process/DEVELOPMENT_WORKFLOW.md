@@ -38,7 +38,7 @@ Bu düzenin gerekçesi: M1'de görevlerin çoğu kritik yola dokunur ve birbirin
 
 **Tek GitHub hesabı.** PR'ı açan kimlik kendi PR'ını onaylayamaz; bu yüzden GitHub'ın "zorunlu onay" kuralı kullanılmaz ve kullanılıyormuş gibi gösterilmez. Ajan incelemesi PR'da açıkça "ajan incelemesi" olarak kaydedilir; insan onayı sayılmaz. `promotion-guard` yanlışlıkla birleşmeyi teknik olarak engeller; kasıtlı aşmayı engelleyemez, çünkü koordinatör ve ajanlar owner'la aynı hesapla çalışır ve etiketi teknik olarak koyabilirler. Koymazlar: `owner-approved` etiketini yalnız owner koyar; owner onayını sohbetten verirse koordinatör etiketi, owner'ın cümlesini PR'a alıntılayarak koyar. Bu sınır gizlenmez; ikinci bir hesap veya GitHub App kimliği eklendiğinde teknik zorlamaya çevrilir.
 
-**Yapılmayacaklar:** sahte bağımsız onay; bir kapıyı geçmek için testi atlamak, devre dışı bırakmak veya zayıflatmak; kapı dosyasını ve onu kullanan değişikliği aynı PR'da birleştirmek; korumalı dala doğrudan push.
+**Yapılmayacaklar:** sahte bağımsız onay; bir kapıyı geçmek için testi atlamak, devre dışı bırakmak veya zayıflatmak; bir değişikliğin geçebilmek için bir kapıyı zayıflatması veya gevşetmesi (kural kaldırmak, kendine istisna eklemek, eşik düşürmek); korumalı dala doğrudan push. Kapıyı onu gerektiren görevle birlikte eklemek veya genişletmek (yeni kontrol ve işi; yeni tablonun migration'ı ile allowlist'e eklenmesi) olağandır. Kapı dosyasındaki her değişiklik kritik yolda kalır. (Kuralın bu hâlini owner onayladı, 2026-12-22.)
 
 **Depo herkese açıktır (D-113).** Sır, kimlik bilgisi, müşteri verisi ve pilot şirkete ait hiçbir şey depoya girmez; sır taraması her PR'da koşar. Fork'lardan gelen PR'lar sırlara erişemez ve otomatik birleşmez; iş akışlarında `pull_request_target` kullanılmaz. Dal koruması açık depoda ücretsizdir.
 
@@ -164,7 +164,7 @@ Sonuç: M1'in ilk işleri (tenancy, yetki, kayıt, runtime sınırı) swarm'a uy
 | Testi zayıflatarak yeşile ulaşma | Test kurcalama denetimi; kritik akışta testi yazan ile uygulayan ayrı |
 | Sessiz kapsam genişlemesi | Görevde izinli yol listesi; dışına çıkan PR uyarı verir |
 | Çift veya çakışan iş | Görev sahiplenme (issue ataması); aynı hatayı bulan ikinci ajan düzeltme yazmaz, bildirir |
-| Uydurma bağımlılık veya sürüm | Bağımlılık değişikliği ayrı PR ve onay; yeni sürümler için bekleme süresi |
+| Uydurma bağımlılık veya sürüm | Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır (owner, 2026-12-22); yeni sürümler için bekleme süresi |
 
 **Önceki projeden bilinçli olarak bırakılanlar:** çok uzun kural dosyası, merkezi karar ve changelog defterlerinin her PR'da güncellenmesi, merkezden numara dağıtımı, seri merge ve "aynı anda en fazla iki PR CI'da" kuralı. Yerlerine: kısa kural dosyası ve yola özel kurallar, kural yerine CI kapısı, karar başına tek ADR dosyası, otomatik changelog, zaman damgalı adlar, hedefli kapı ve tren.
 

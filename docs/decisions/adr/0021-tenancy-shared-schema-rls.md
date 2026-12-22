@@ -31,6 +31,7 @@ Tenant izolasyonu her bileşende gereklidir. RLS tek başına birincil yetki ola
 - Zorlaşan: unique ve FK'ler `tenant_id` içermelidir; data migration ve yedek rolü ayrıca tasarlanır.
 - Doğrulanacak: pooler altında `SET LOCAL`. Güvenilir değilse session mode veya uygulama içi pool'a dönülür; RLS kapatmak fallback değildir.
 - V1'de ayrı pooler olmaması ve CI'da pooler arkasında test edilmesi [Öneri] durumundadır ([M1_BACKLOG](../../roadmap/M1_BACKLOG.md)).
+- A1-01 kanıtı teslim eder: tenant bağlamı transaction-mode pooler'dan geçince korunur ve transaction'lar arasında sızmaz. Üretim için pooler kararı ilk deployment göreviyle verilir.
 
 ## Uygulama notları
 

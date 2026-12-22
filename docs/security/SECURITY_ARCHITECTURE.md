@@ -200,6 +200,8 @@ Realtime/SSE ve bildirimler (öneri): kanal yetkisi sunucuda; iptalde bağlantı
 
 Kurallar: fixture'ı olmayan route veya tool CI'ı kırar; yeni tablo export/purge registry'sine eklenmezse CI kırılır; yetki, tenant izolasyonu ve yinelenen işlem eval'lerinde eşik %100 (D-056). Production'da sentetik canary tenant ve periyodik probe (öneri).
 
+> **Not:** export/purge registry'si ve onun CI kontrolü export işiyle birlikte gelir (C6). O zamana kadar katalog sızıntı kapısı (T1) bunu denetlemez.
+
 ## 6. AI'a özgü güvenlik
 
 ### 6.0 ToolExecutor ve runtime tarafsızlığı (D-040)
@@ -532,6 +534,8 @@ Kilometre taşı ve artım adları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMA
 | A6 Asistan: yazma | `ProposedAction`, hash bağlı onay, sahte onay reddi, yinelenen işlem eval'i |
 
 M1 kapısı: her tablo, API rotası ve AI aracı için iki-tenant testi %100; yetki, izolasyon ve yinelenen işlem eval'leri %100.
+
+> **Not (staging ertelendi):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
 
 ### M2 — İlk satılabilir akış
 

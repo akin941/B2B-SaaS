@@ -615,6 +615,9 @@ describe('test-tamper: what needs the owner', () => {
     'packages/testing/src/leak-gate/catalog.ts',
     'packages/testing/test/leak-gate/schema.db.test.ts',
     'packages/testing/test/leak-gate/database.ts',
+    'packages/testing/src/leak-gate/behaviour.ts',
+    'packages/testing/test/leak-gate/mutation.db.test.ts',
+    'packages/testing/test/leak-gate/row-factories.ts',
   ])('any change to the gate file %s', SLOW, (file) => {
     expect(ownerOf({ [file]: '\n' })).toEqual([`gate-file ${file}`]);
   });

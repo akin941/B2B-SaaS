@@ -305,19 +305,27 @@ function permitted(expression: string, allowed: string[]): boolean {
   return text.split(' OR ').some((id) => allowed.includes(id));
 }
 
+/** What pnpm says when the registry answered that it has no such package or version. */
+const NOT_FOUND = ['ERR_PNPM_PACKAGE_NOT_FOUND', 'ERR_PNPM_FETCH_404'];
+
 /**
- * The licence the registry states for this exact version; undefined if it states none, null if the
- * registry did not answer.
+ * The licence the registry states for this exact version; undefined if it states none or has no
+ * such version, null if the registry did not answer.
  */
 function registryLicense(key: string): string | null | undefined {
   const { status, stdout } = pnpm(['view', key, 'license', '--json']);
-  if (status !== 0) return null;
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(stdout);
-    return typeof value === 'string' ? value : undefined;
+    value = JSON.parse(stdout);
   } catch {
-    return undefined;
+    value = undefined;
   }
+  if (status !== 0) {
+    const error = isObject(value) ? value['error'] : undefined;
+    const code = isObject(error) ? String(error['code']) : '';
+    return NOT_FOUND.includes(code) ? undefined : null;
+  }
+  return typeof value === 'string' ? value : undefined;
 }
 
 /** Returns the check that needs the registry: it runs when the audit does. */

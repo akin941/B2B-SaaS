@@ -538,6 +538,14 @@ describe('dependency policy: locked packages that are not installed here', () =>
     expect(stub.calls().filter((call) => call.startsWith('view '))).toHaveLength(1);
   });
 
+  it('goes on after a version the registry does not have, and stays red for it', () => {
+    const answers = { view, notFound: ['lightningcss-linux-arm64-musl@1.0.0'] };
+    const result = policy(files([musl, family]), answers, ['--audit']);
+    red(result, 'lightningcss-linux-arm64-musl@1.0.0: no licence from the registry');
+    expect(result.output).not.toContain('not tried');
+    expect(stub.calls().filter((call) => call.startsWith('view '))).toHaveLength(2);
+  });
+
   it('rejects a development-only family that a workspace package ships', () => {
     const shipped = files([musl, family]);
     shipped['pnpm-lock.yaml'] = `${lock.replace(

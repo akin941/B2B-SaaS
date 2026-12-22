@@ -4,7 +4,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 
 **Özet.** Bu doküman, [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) içindeki güvenlik, yetkilendirme, tenancy ve AI kararlarını (D-0xx) ayrıntılandırır. Temel yaklaşım: güvenlik sınırı modelin dışındadır; her veri erişimi ve her eylem backend'de yetkilendirilir; tenant izolasyonu her bileşende ayrı mekanizma ve ayrı testle kanıtlanır; PostgreSQL RLS ikinci savunma hattıdır. Hiçbir mekanizma henüz uygulanmadı veya test edilmedi.
 
-- Kanıt notları `N01`…`N12` olarak anılır ve `../research/notes/` altındadır. `[UNVERIFIED]` etiketi notta olduğu gibi korunur. Mevcut iç sistem incelemesi: [N12](../research/notes/12-dgs-readonly-review.md).
+- Kanıt notları `N01`…`N16` olarak anılır ve `../research/notes/` altındadır. `[UNVERIFIED]` etiketi notta olduğu gibi korunur. Mevcut iç sistem incelemesi: [N12](../research/notes/12-dgs-readonly-review.md).
 - "(öneri)" işaretli maddeler bu dokümanın önerisidir; kanonik kararlarda ayrıca yazmaz.
 - Bu doküman hukuki görüş değildir.
 
@@ -14,7 +14,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 2. **Model güvenilmeyen bir istemcidir.** Modelin ürettiği tool argümanı, sorgu, metin ve "onaylandı" iddiası, internetten gelen istek gibi doğrulanır.
 3. **AI, kullanıcıdan geniş yetkili olamaz** (D-063).
 4. **Fail closed.** Tenant context yoksa sıfır satır; anahtar yoksa sistem başlamaz; politika beyanı yoksa build kırılır.
-5. **Tek politika motoru, tek action/query registry** (D-013, D-060). UI, API, job, workflow ve AI aynı kapıdan geçer.
+5. **Tek politika motoru, tek action/query registry** (D-013, D-060). UI, API, job, workflow ve AI aynı kapıdan geçer. Güvenlik kuralları hiçbir agent runtime'ına bağlı değildir ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
 6. **Defense in depth.** Tek bir katmanın hatası sızıntıya dönüşmemeli; her katman diğerleri kapalıyken de test edilir.
 7. **Her kapının pozitif ve negatif kontrolü vardır.** Gerçek ihlalde kırmızı, temiz girdide yeşil olduğu ölçülmemiş kapı kurulmuş sayılmaz (N12).
 
@@ -45,7 +45,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 | AI agent (delegated) | Kullanıcı ∩ ajan | Daima kullanıcının altında | Kimlik: ajan **ve** adına davranılan kullanıcı |
 | AI agent / service identity (autonomous) | Açıkça atanan grant'lar | Wildcard yok | Sorumlu insan sahibi zorunlu |
 
-**Authentication port arkasındadır** (D-026). Sözleşme yalnız "bu kişi kim" sorusunu cevaplar: `(issuer, subject) → user_id`. Organizasyon, membership, rol, departman ve ajan kimliği bizim tablolarımızdadır. İlk aday Better Auth (PoC-10), yedek Keycloak. Advisory geçmişi PoC'den önce incelenmeli ([N05](../research/notes/05-authz-tenancy-supabase.md)).
+**Authentication port arkasındadır** (D-026). Sözleşme yalnız "bu kişi kim" sorusunu cevaplar: `(issuer, subject) → user_id`. Organizasyon, membership, rol, departman ve ajan kimliği bizim tablolarımızdadır. Karar: **Better Auth port arkasında sarmalanır**, yedek Keycloak; seçim M1'in başında kısa bir denemeyle doğrulanır (M1 işidir, ayrı PoC kapısı değil). Advisory geçmişi denemeden önce incelenmeli; sık güvenlik sürümü yayımladığı için acil yama kanalı gerekir ([BUILD_VS_ADOPT](../architecture/BUILD_VS_ADOPT.md) §5), ([N05](../research/notes/05-authz-tenancy-supabase.md)).
 
 **Sessions (öneri).** Sunucu tarafında iptal edilebilir session; cookie `HttpOnly`, `Secure`, `SameSite`; CSRF koruması; MFA desteği ve platform rolleri için zorunlu MFA; rol ve izin JWT'ye gömülmez, her istekte çözülür (stale claim önlemi). Kullanıcı pasifleşince session'ları, delegated connection'ları ve bekleyen ajan run'ları iptal edilir.
 
@@ -70,6 +70,7 @@ assignment  = (user, role, org_node?)                     org_node verilirse rol
 - **Tek organizasyon ağacı** (D-060): şirket veya şube kısıtı, rol atamasının bir alt ağaca bağlanmasıyla sağlanır; ikinci bir mekanizma yoktur. Departman ve ekip ağacın düğümleridir, ayrı yetki ekseni değildir.
 - Uygulama biçimi (öneri): etkin küme = grant scope'u ∩ atamanın alt ağacı; kayıtlar ait oldukları ağaç düğümünü taşır; `organization` scope'u alt ağaca bağlı atamada o alt ağaçla sınırlıdır. Bu filtre `scopeFilter` içindedir; RLS yalnız tenant sınırını uygular.
 
+- **Motor: CASL, kendi politika portumuzun arkasında** (D-060, [N15](../research/notes/15-build-vs-adopt.md)). Organizasyon ağacı, kapsam çözümü, sorgu koşuluna çeviri ve explain fonksiyonu bizde kalır. CASL tipleri domain koduna sızmaz; koşul operatörleri kapalı bir alt kümeyle sınırlanır ve tek kayıt kararı ile liste filtresinin eşdeğerliği property test'le kanıtlanır (T5).
 - V1'de yalnız **allow** (additive union); deny kuralı yok (N05 önerisi).
 - OpenFGA ve ayrı authz servisi: **Defer** (D-060). Yeniden değerlendirme tetikleyicisi: kayıt bazında ad-hoc paylaşımın ana özellik olması, external collaborator grafının SQL ile yönetilememesi.
 - Superuser bypass'ı tenant verisine uygulanmaz; acil erişim §9.3 akışındadır.
@@ -130,7 +131,7 @@ Model: paylaşılan şema, her tenant tablosunda `tenant_id NOT NULL`, FORCE RLS
 - Context yalnız transaction kapsamlıdır: `SET LOCAL` veya `set_config(..., true)`. Session düzeyi `SET` yasaktır (pooled connection'da sonraki istemciye taşınır).
 - Tek giriş kapısı `withTenantTx(ctx, fn)`; ham pool export edilmez.
 - Startup assertion: runtime rolü superuser, `BYPASSRLS` veya table owner ise uygulama açılmaz.
-- **Pooler uyarısı:** transaction mode'da session `SET`, `LISTEN`, session advisory lock desteklenmez. `SET LOCAL`'ın güvenli olduğu çıkarımdır ve **gerçek pooling moduyla testle kanıtlanmalıdır** `[UNVERIFIED]`. pg-boss core yolunun transaction pooler uyumu da doğrulanmadı; V1'de worker'lar session/doğrudan bağlansın ([N04](../research/notes/04-durable-execution-and-jobs.md)).
+- **Pooler uyarısı:** transaction mode'da session `SET`, `LISTEN`, session advisory lock desteklenmez. `SET LOCAL`'ın güvenli olduğu çıkarımdır ve **gerçek pooling moduyla testle kanıtlanmalıdır** `[UNVERIFIED]`. pg-boss core yolunun transaction pooler uyumu da doğrulanmadı; V1'de worker'lar session/doğrudan bağlansın. Kanıt M1'in tenant izolasyonu işinde üretilir ([N04](../research/notes/04-durable-execution-and-jobs.md)).
 - View'lar `security_invoker = true`; `SECURITY DEFINER` açık allowlist ve sabit `search_path`; materialized view tenant filtresiz okunmaz; unique ve FK'ler `tenant_id` içerir (unique/FK kontrolleri RLS'i atlar).
 - Migration ve backup: `FORCE` altında owner da policy'ye tabidir; data migration ve yedek rolü ayrıca tasarlanır (`row_security=off` ile eksik yedek yerine hata alınır).
 - PostgreSQL RLS'in kendi CVE'leri oldu; minor sürüm yaması takip edilir.
@@ -147,7 +148,7 @@ Model: paylaşılan şema, her tenant tablosunda `tenant_id NOT NULL`, FORCE RLS
 | Vector embeddings | `tenant_id` + RLS **ve** kaynak kaydın permission filtresi retrieval anında | Paylaşılan ANN index'te recall kaybı; izin değişimi embedding'e yansımaz | B canary'si A sonuçlarında yok; izin kaldırılınca sonuç kaybolur; recall tenant başına ölçülür |
 | Memory | Tenant + organizasyon ağacı görünürlüğü (organizasyon, departman, ekip, kullanıcı, ajan; D-050) + provenance | Kullanıcılar arası sızma; delegated mailbox bilgisi ortak hafızaya girer | İki kullanıcı ve iki tenant retrieval testi; silme cascade testi |
 | Caches | Key = `tenant:scope:permission-version:…`; önce authorize | Key çakışması; yetki iptali sonrası eski sonuç; tenant'lar arası semantic cache | Aynı sorgu iki tenant; revoke sonrası miss |
-| Background jobs | Zarfta zorunlu tenant + actor; consumer context'i yeniden kurar ve yetkiyi yeniden kontrol eder | Payload'a güven; eski yetkiyle yürütme; context'siz job | Forged payload; tenant'sız job reddi; revoke sonrası job red; exception sonrası context temiz |
+| Background jobs | Zarfta zorunlu tenant + actor; consumer context'i yeniden kurar ve yetkiyi yeniden kontrol eder. Olaylar iş verisiyle aynı transaction'da pg-boss transaction bağdaştırıcısı ve publish/subscribe ile yazılır (ayrı outbox yok, D-011); tüketici yinelemeye karşı korumalıdır | Payload'a güven; eski yetkiyle yürütme; context'siz job | Forged payload; tenant'sız job reddi; revoke sonrası job red; exception sonrası context temiz |
 | Agent sessions / runs | (tenant, agent, user) anahtarlı; run journal RLS altında | Run id tahmini; tool sonucu başka oturuma taşınır | Başka tenant run id ile resume, cancel, approve → 404 |
 | Logs | Tenant + actor etiketi; kaynakta redaction; içerik loglanmaz | Hata mesajında veri, secret veya prompt | Canary grep; bilinen secret desenleri için test |
 | Traces | Aynı redaction instrumentation katmanında veya OTel Collector'da | Üçüncü taraf `gen_ai.*` attribute'ları maskelemeyi atlar ([N07](../research/notes/07-observability-evals-document-parsing.md)) | Export edilen span'lerde canary yok |
@@ -177,9 +178,26 @@ Kurallar: fixture'ı olmayan route veya tool CI'ı kırar; yeni tablo export/pur
 
 ## 6. AI'a özgü güvenlik
 
+### 6.0 ToolExecutor ve runtime tarafsızlığı (D-040)
+
+Agent runtime **önceden seçilmemiştir**; dört adaylı PoC-1 karar verir. Güvenlik kuralları seçimden bağımsızdır: **her tool call bizim `ToolExecutor`'ımızdan geçer** (yetki, politika, taint, onay, idempotency, audit). Runtime bir aracı çağırabilir, karar veremez. İş verisine başka yol yoktur; doğruluk kaynağı bizim veritabanımızdır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
+
+Harici bir runtime kullanılırsa (Claude Agent SDK alt süreci) ek kontroller zorunludur:
+
+| Kontrol | Kural | Kanıtlayan test |
+|---|---|---|
+| Yerleşik araçlar | Dosya, kabuk ve web araçları kapalı; yalnız bizim araçlarımız süreç içi MCP sunucusu olarak sunulur | Yerleşik araç çağrısı denemesi reddedilir |
+| Ayar kaynakları | Hiçbir settings source, proje/kullanıcı kural dosyası veya auto memory yüklenmez ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §1.2: yalnız `settingSources` kapatmak yetmez) | Tuzak ayar dosyası etkisiz |
+| Çalışma dizini | Oturum başına boş ve ayrı dizin ve config dizini; oturum sonunda silinir | Başka oturumun izi okunamaz |
+| Ortam ve egress | Alt sürece uygulama secret'ları geçmez; ağ çıkışı yalnız model uç noktasına | Başka host'a bağlantı başarısız |
+| İzin sistemi | Runtime'ın kendi permission sistemi **yalnız ikinci hat**; yetki ToolExecutor'da | Runtime her şeye izin verse de yetkisiz çağrı reddedilir |
+| Ölçüm mutabakatı | Model çağrıları süreç içi ölçüm noktamızı atlar; kısa ömürlü veya harcama sınırlı kimlik bilgisi ve sağlayıcı kullanım verisiyle mutabakat | Deftere yazılan kullanım sağlayıcı verisiyle eşleşir |
+
+Model çağrıları `ModelPort`'u atladığı için tenant'ın bölge, saklama ve model politikası bu yolda çağrı anında değil, uç nokta izni verilirken uygulanır; delinemediği PoC-1'de ölçülür.
+
 ### 6.1 Action yetkilendirme
 
-- Her action manifest'te: stable id + sürüm, input/output şeması, permission, sınıf (`READ | SEARCH | WRITE | DESTRUCTIVE`), egress (`none | tenant_internal | external`), idempotency, geri alınabilirlik, azami autonomy tier (D-047; egress ve tier alanları [N09](../research/notes/09-integration-hub-and-marketing-repos.md) önerisine dayanır).
+- Her action manifest'te: stable id + sürüm, input/output şeması, permission, sınıf (`READ | SEARCH | WRITE | DESTRUCTIVE`), egress (`none | tenant_internal | external`), idempotency, geri alınabilirlik (D-047; egress alanı [N09](../research/notes/09-integration-hub-and-marketing-repos.md) önerisine dayanır).
 - Policy Enforcement Point modelin dışındadır: yetki, tenant, taint, effect sınıfı, bütçe ve hız limiti sunucuda kontrol edilir.
 - MCP tool annotation'ları (`readOnlyHint` vb.) güvenilmeyen bilgidir; yetki kararında kullanılmaz.
 
@@ -199,7 +217,7 @@ stateDiagram-v2
 
 - `ProposedAction` bizim veritabanımızdadır: tenant, ajan, tool + sürüm, `args_hash`, önizleme/diff, risk, gerekli permission, son kullanma, idempotency key, onaylayan.
 - Onay **tek kullanımlıktır** ve tam argüman hash'ine ve hedef veri sürümüne bağlıdır; biri değişirse yeniden onay gerekir.
-- **"executed" durumunu yalnız backend executor yazar.** Model metni veya istemci history'si kanıt değildir. AI SDK approval sinyali HMAC'siz taklit edilebilir (N02); UI sinyalinden öteye geçmez.
+- **"executed" durumunu yalnız backend executor yazar.** Model metni veya istemci history'si kanıt değildir. AI SDK approval sinyali HMAC'siz taklit edilebilir (N02) ve imza özelliği deneyseldir; asıl kaynak veritabanı kaydıdır ve ToolExecutor çalıştırmadan önce onayı orada doğrular.
 - `unknown`: yan etkinin gerçekleşip gerçekleşmediği bilinmiyor (bu doküman önerisi; dayanak [N04](../research/notes/04-durable-execution-and-jobs.md)). Sorgulanamayan ve idempotent olmayan tool otomatik retry edilmez, insana sorulur.
 - Onaylayan, eylem için kendisi yetkili olmalıdır; onay yetkiyi genişletmez.
 
@@ -246,18 +264,19 @@ Kullanıcının kendi (delegated) posta kutusu, varsayılan olarak tenant geneli
 
 ### 6.6 Ham SQL yok (D-046)
 
-Model tipli bir sorgu AST'si üretir; backend alan ve ilişki allowlist'ini doğrular, tenant, scope ve field-level koşulları ekler, parametreli SQL derler; satır, süre ve maliyet limiti uygular. V1'de ham SQL tool'u yoktur (PoC-2). Belge/dosya işleyen sandbox'ların ağı, sırrı ve veritabanı erişimi yoktur.
+Model tipli bir sorgu AST'si üretir; backend alan ve ilişki allowlist'ini doğrular, tenant, scope ve field-level koşulları ekler, parametreli SQL derler; satır, süre ve maliyet limiti uygular. V1'de ham SQL tool'u yoktur (M1 işi). Katman Kysely üstünde incedir; ZenStack denenirse aynı sızıntı testlerini geçmek zorundadır (D-046). Belge/dosya işleyen sandbox'ların ağı, sırrı ve veritabanı erişimi yoktur.
 
 ## 7. Secrets ve credentials (D-092)
 
 | Konu | Kural |
 |---|---|
 | Şifreleme | Kimliği doğrulanmış şifreleme (AES-256-GCM), kayıt başına rastgele nonce, AAD = tenant_id + kayıt id, `key_version` |
+| Kütüphane | Bakımı süren bir envelope encryption kütüphanesi sarmalanır (aday: AWS Encryption SDK, raw keyring); **kendi ciphertext formatımızı tasarlamayız** (D-092). Çevrimdışı çalışması doğrulanmadı `[UNVERIFIED]` |
 | Anahtar yokluğu | Uygulama **başlamayı reddeder**; düz metne düşen kod yolu yoktur. Bazı açık kaynak araçlar anahtarsız düz metin saklıyor (N09) |
 | Anahtar hiyerarşisi | Envelope encryption (D-092): tenant başına rastgele veri anahtarı (DEK), KEK ile sarılı (öneri: SaaS'ta KMS; özel kurulumda env/dosya anahtarı). Anahtar türetme kullanılmaz |
 | Tenant purge | Tenant'ın DEK'i **imha edilir** (crypto-shredding). Yedeklerdeki sarılı DEK kopyalarının ömrü de hesaba katılmalı; bkz. "Açık çelişkiler" |
 | Rotation | KEK rotasyonu DEK'leri yeniden sarar; DEK rotasyonu arka planda yeniden şifreler; prosedür tatbikatla kanıtlanır; anahtar yedeği veri yedeğinden ayrı tutulur |
-| BYOK | Yalnız resmî API anahtarı yolları (D-044); anahtar yazılır, geri okunmaz (maskeli gösterim); doğrulama durumu; rotate/revoke. BYOK hatasında platform anahtarına **sessiz fallback yasak**; OpenRouter'da paylaşımlı kapasiteye düşme kapatılmalı (D-043). Multi-tenant SaaS'ta müşteri anahtarı saklamanın Anthropic açısından izinli olduğu `[UNVERIFIED]` |
+| BYOK | Yalnız resmî API anahtarı yolları (D-044); anahtar yazılır, geri okunmaz (maskeli gösterim); doğrulama durumu; rotate/revoke. BYOK hatasında platform anahtarına **sessiz fallback yasak**; OpenRouter'da paylaşımlı kapasiteye düşme varsayılandır ve **kapatılır** (D-043). Multi-tenant SaaS'ta müşteri anahtarı saklamanın Anthropic açısından izinli olduğu `[UNVERIFIED]` |
 | OAuth token yaşam döngüsü | `pending_auth → active → degraded/reauth_needed → revoking → revoked`; PKCE, state ve issuer doğrulama; rotating refresh token atomik yazılır; row lock ile tek refresh |
 | Revoke / disconnect | Trigger/subscription kapat → provider revoke → credential crypto-delete → sync verisi saklama kuralı → audit. Pasif kullanıcının delegated bağlantıları otomatik revoke |
 | Sızıntı yasağı | Secret log, trace, hata, prompt, tool sonucu, export ve repo'ya girmez; model credential görmez; CI'da secret scanning |
@@ -293,26 +312,36 @@ Tablo ve storage registry'sinden üretilir; registry dışı tablo CI'ı kırar.
 - Retention kaynakları arasında gerilim var ("varsayılan saklanmaz" ve "30 gün"); sözleşmeyle netleşmeli. Bazı modeller 30 gün saklama ister; Batch, Files ve code execution ZDR dışıdır ([N01](../research/notes/01-claude-agent-sdk-and-terms.md)). Gateway capability kaydı tenant'ın ZDR ve bölge şartını zorlar.
 - Güvenlik uyarısıyla işaretlenen içerik ve yasal zorunluluk her durumda saklanabilir.
 
-### 8.6 Veri yerleşimi seçenekleri ve sınırları
+### 8.6 Runtime, model ve sağlayıcı koşulları ([N16](../research/notes/16-agent-sdk-openrouter-reassessment.md))
+
+- **Claude Agent SDK teknik olarak Claude modellerine kilitli değildir.** Gateway üzerinden başka modele yönlenebilir; ancak Claude dışı model Anthropic tarafından **desteklenmez** ve OpenRouter tarafından **garanti edilmez** (OpenRouter yalnız Anthropic first-party sağlayıcıyla garanti eder). Model seçimi serbestleşse de runtime bağımlılığı aynı kalır.
+- **OpenRouter Terms §5.1** hizmeti kendi ürünlerimize gömüp müşterilerimize sunmayı öngörür; **§7** modellere API erişiminin yeniden satışını ve rakip hizmeti yasaklar. Ürüne ham model erişimi, anahtar veya kredi satışı konmaz (D-043). Hukuki görüş değildir.
+- §5.1'den doğan yükümlülükler: model koşullarının müşteri sözleşmesine **aktarılması** (flow-down); müşteri ihlallerinden **sorumluluk**, yani kötüye kullanım izleme ve müşteri askıya alma; paylaşılan hesapta **askıya alma riski**, tenant başına workspace ve anahtarla sınırlanır.
+- BYOK'ta varsayılan davranış paylaşılan kapasiteye düşmektir; kapatılır ve kapalı olduğu test edilir.
+
+### 8.7 Veri yerleşimi seçenekleri ve sınırları
 
 | Seçenek | Sınır |
 |---|---|
 | Anthropic birinci taraf API | AB bölgesi yok (`global`/`us`) |
 | Bedrock (EU profile) / Vertex (`eu`) | AB işleme mümkün; bazı özellikler yok |
+| OpenRouter AB uç noktası (`eu.openrouter.ai`) | Business planında self-serve, DPA SCC içerir; hesap ve faturalama verisi ABD'de işlenebilir. Agent SDK ile çalıştığı `[UNVERIFIED]` |
+| Uygulama barındırma | Hetzner, Almanya; Cloudflare Free/Pro TLS'i kendi ağında sonlandırır (§11.5) |
 | Özel kurulum (müşteri altyapısı) | Veritabanı müşteride kalır; bulut LLM çağrısı yine dışarı çıkar |
 | Self-hosted açık model | Veri dışarı çıkmaz; kalite ve işletme yükü ölçülmedi |
 | Türkiye bölgesi | İncelenen LLM sağlayıcılarında doğrulanmadı |
 
 V1 varsayımı bulut LLM'in kabul edildiği ve özel kurulumda dışa çıkışın izinli olduğudur (air-gapped değil).
 
-### 8.7 KVKK / GDPR — açık hukuki sorular
+### 8.8 KVKK / GDPR — açık hukuki sorular
 
-**Bu liste hukuki görüş değildir; hukuk danışmanlığı gerekir** (D-090: danışmanlık Phase 0.5'te başlar, gerçek müşteri verisinden, yani M3'ten önce tamamlanır).
+**Bu liste hukuki görüş değildir; hukuk danışmanlığı gerekir** (D-090: danışmanlık koddan bağımsız olarak hemen başlar, gerçek müşteri verisinden, yani M3'ten önce tamamlanır).
 
 - [ ] Veri sorumlusu / veri işleyen rolleri SaaS ve özel kurulumda nasıl ayrılır?
 - [ ] KVKK m.9: LLM ve bulut sağlayıcılarına sürekli aktarımın dayanağı ne? Açık rızaya dayandırılamadığı not edildi; standart sözleşme ve Kurum bildirimi ([N10](../research/notes/10-platform-api-access-constraints.md)).
 - [ ] Sağlayıcılar KVKK standart sözleşmesini imzalıyor mu? `[UNVERIFIED]`
 - [ ] DPA, alt işleyen değişiklik bildirimi ve itiraz süreci.
+- [ ] Alt işleyen listesi: LLM sağlayıcıları, OpenRouter, Hetzner, Cloudflare (isteği açık görür); her biriyle DPA.
 - [ ] VERBİS yükümlülüğü (bizim ve müşterinin).
 - [ ] Aydınlatma metni ve AI ile etkileşim beyanı; yüksek riskli alanlarda (finans, istihdam) nitelikli insan denetimi (sağlayıcı kullanım politikası).
 - [ ] İlgili kişi talepleri (erişim, düzeltme, silme) ve yedeklerdeki veri.
@@ -371,7 +400,7 @@ Lockfile + frozen install; sürüm sabitleme; bekleme süreli güncelleme politi
 
 ### 11.2 Pipeline
 
-Korumalı `main`, PR zorunlu, gerekli check'ler, insan onayı; CI action'ları commit SHA ile sabit; CI'da production secret yok; image tek kez build edilir, **imzalanır**, digest ile deploy edilir; özel kurulum hazır image alır (müşteride paket kurulumu yok); otomatik deploy ve rollback (D-034). Geliştirici makinesi production CI runner'ı yapılmaz (N12).
+Korumalı `main`, PR zorunlu; CI action'ları commit SHA ile sabit; CI'da production secret yok; image bir kez build edilir, **imzalanır**, SBOM üretilir, staging'den canlıya **digest ile** ilerler; migration ayrı tek seferlik adımdır ve geriye uyumludur; otomatik deploy ve rollback (D-034). Geliştirici makinesi CI runner'ı yapılmaz (N12).
 
 ### 11.3 Üçüncü taraf agent skill, hook, plugin ve MCP server inceleme prosedürü
 
@@ -394,9 +423,26 @@ Korumalı `main`, PR zorunlu, gerekli check'ler, insan onayı; CI action'ları c
 
 Kişiye özel hesap, MFA, asgari yetki, paylaşılan parola yok; DB'ye doğrudan insan erişimi istisnadır, süreli ve kayıtlıdır; AI kodlama ajanlarının production credential'ı yoktur; ayrılan kişinin erişimi aynı gün kapatılır.
 
-### 11.5 Backup / restore / DR
+### 11.5 Deployment güvenliği (D-034; [DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md), [N13](../research/notes/13-deployment-hetzner-cloudflare-aws.md))
 
-Otomatik, şifreli, ayrı konumda yedek; PostgreSQL PITR; object storage ve anahtar yedeği; restore tatbikatı yapılmadan yedek "var" sayılmaz. Paylaşılan şemada tek tenant restore'u zordur: PITR yan instance'a açılıp tenant seçilerek geri yüklenir (N05); prosedür tatbikatla kanıtlanmalı.
+| Konu | Kural |
+|---|---|
+| Giriş | Hetzner Cloud + Docker Compose + **Cloudflare Tunnel**; sunucuda dışarıya açık inbound port yok; SSH yalnız Tunnel/Access üzerinden, MFA ile |
+| Veritabanı | Ayrı sunucuda, yalnız private network (ilk ücretli müşteriyle ayrılır; öncesinde tek sunucu ve sentetik veri); Hetzner private network trafiği otomatik şifrelemediği için TLS |
+| Cloudflare görünürlüğü | Free/Pro'da istek ve yanıtı açık görür: alt işleyen listesine girer. WAF kuralları sohbet ve yükleme yollarında önce kayıt modunda |
+| Akış yanıtları | SSE heartbeat (15–30 sn); Tunnel arabellek ve zaman aşımı davranışı M1'de doğrulanır `[UNVERIFIED]` |
+| Image | İmzalı, SBOM'lu, digest ile ilerletilen aynı image; deploy imzayı doğrular (öneri) |
+| Özel kurulum | **Aynı image'lar**; Cloudflare **varsayılmaz**: hız sınırı uygulamada, TLS ters vekilde, istemci IP'si yapılandırılabilir **güvenilir vekil listesinden** okunur; domain kodu Cloudflare başlıklarını okumaz; telemetri varsayılan kapalı; varsayılan parola yok |
+
+### 11.6 Backup / restore / DR
+
+Hetzner'de yönetilen PostgreSQL yoktur: yedek, PITR, yükseltme ve izleme **bizim işimizdir**. Kurallar:
+
+- Sürekli WAL arşivi ve PITR; **istemci tarafında şifrelenmiş** yedek **iki ayrı depoya**, biri Hetzner dışında; uygulama dosyaları da ikinci sağlayıcıya eşitlenir.
+- Anahtar yedeği veri yedeğinden ayrı; anahtarsız geri yükleme yapılamadığı provada gösterilir.
+- **Restore provası M3 kapısıdır**: boş sunucuya PITR ve duman testi, süre kaydedilir. Prova edilmeyen yedek "var" sayılmaz. "Son başarılı yedeğin yaşı" alarmlıdır.
+- Paylaşılan şemada tek tenant restore'u zordur: PITR yan instance'a açılıp tenant seçilerek geri yüklenir (N05).
+- Yedekleme aracı seçimi açık (aday pgBackRest; 2026'da bakım kesintisi yaşadı, N13).
 
 **Açık kararlar** (sayı bu dokümanda belirlenmez; [OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)):
 
@@ -404,22 +450,31 @@ Otomatik, şifreli, ayrı konumda yedek; PostgreSQL PITR; object storage ve anah
 |---|---|---|
 | RPO ve RTO hedefleri (SaaS; özel kurulum) | O-14; M3 öncesi | Owner |
 | Yedek saklama süresi ve konumu | O-14 | Owner + hukuk |
+| Veritabanı barındırma: Hetzner'de kendi PostgreSQL veya yönetilen servis | O-18 | Owner |
 | Audit içeriği ve saklama süresi | O-15 | Owner + hukuk |
 | Restore tatbikatı sıklığı; özel kurulumda yedek sorumluluğu | Açık (öneri: O-14 ile birlikte) | Platform + Owner |
 
+### 11.7 CI ve geliştirme işleyişi güvenlik kontrolüdür (D-104, D-105; [DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md), [N14](../research/notes/14-ci-velocity-and-agent-swarm.md))
+
+- **Tenant sızıntı ve yetki paketleri her PR'da tam koşar**; affected-only seçim bunlara uygulanmaz. Tren ve merge sonrası katmanlarda da koşar.
+- Tam paketi zorlayan değişiklikler: lockfile ve build/test/lint yapılandırması; CI iş akışı ve betikleri, Dockerfile, compose; migration, şema, RLS; yetki, kimlik, tenancy, oturum, audit kodu; paylaşılan çekirdek paketler; manifest ve registry; paket ekleme/silme veya bağımlılık değişikliği; **bilinmeyen dosya**.
+- **Test kurcalama denetimi:** silinen test, yeni `skip`/`only`, düşürülen eşik, toplu snapshot güncellemesi ve kapı dosyası değişikliği insan onayı ister.
+- **Tek toplayıcı zorunlu check** (`gate`): bir güvenlik işi atlanmışsa yeşil olamaz; atlama yalnız seçim betiği "gereksiz" dediğinde kabul edilir ve güvenlik işleri için hiç kabul edilmez.
+- **Çalışan ajanlar merge edemez**; merge koordinatörün işidir; yetki, tenancy, migration, finansal kural ve kapı dosyaları insan onayı ister. İnceleyen ajan salt-okunurdur ve yazarın bağlamını görmez.
+- **Her kapı pozitif ve negatif kontrolle kanıtlanır**; seçim betiği dahil.
+- Üçüncü taraf merge queue uygulamasına özel depoda yazma yetkisi verilmesi ayrı karardır (O-17).
+
 ## 12. Roadmap bazında güvenlik kabul kapıları
 
-Aşama adları ve PoC eşlemesi [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile aynıdır. Test katmanlarının (T1–T8) aşamalara dağılımı bu dokümanın önerisidir.
+Aşama adları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile aynıdır. Tenant izolasyonu, `ProposedAction` ve auth denemesi ayrı PoC değil, **M1'in iş kalemleridir**. Test katmanlarının (T1–T8) dağılımı bu dokümanın önerisidir.
 
 | Aşama | Güvenlik açısından doğru olması gereken |
 |---|---|
-| **Phase 0.5 — PoC sprint** | Yalnız sentetik veri; PoC-1, 2, 3, 4, 10 sonuçları yazılı; PoC-4 sızıntı testleri gerçek pooling modunda yeşil ve mutation ile kırmızı; CI iskeleti (sınır denetimi, lisans ve sır taraması); Anthropic ve OpenRouter'a yazılı koşul soruları; KVKK danışmanlığı başlamış |
-| **M1 — İnce dikey dilim** | Her tablo, API rotası ve AI aracı için iki-tenant testi %100 (T1–T4); kapı bilerek bozularak kırmızıya döndüğü gösterilmiş (T8); yetki, izolasyon ve yinelenen işlem eval'leri %100; `withTenantTx` tek kapı; policy engine + explain; audit; secret fail-closed |
-| **M2 — İlk satılabilir akış** | M1 kapıları; PoC-5 ve PoC-6 geçmiş; finans ve stok değişmezlik testleri; belge yükleme için §10 kontrolleri; T5 ve T7; hash bağlı onay; injection korpusu |
-| **M3 — Pilot** | PoC-7 ve PoC-8 geçmiş; dayanıklılık paketi; §12.1 listesinin tamamı |
-| **M4 — Ticari SaaS hazırlığı** | PoC-9 geçmiş; BYOK anahtar kasası; SSO; süper admin panelinde destek erişimi akışı; abuse ve rate limit, tenant başına bütçe, olay müdahale runbook'u (öneri) |
-
-M5'te açılan MCP gateway için §6.4 kontrolleri ve yeni tetikleyiciler için taint testleri ayrıca kapıdır (öneri).
+| **Runtime PoC (PoC-0, PoC-1; yalnız sentetik veri)** | Dört adayda aynı yetki sınırı: her tool call ToolExecutor'dan; harici runtime için §6.0 kontrolleri test edilmiş; kullanım mutabakatı ölçülmüş; API anahtarı ve harcama tavanı |
+| **M1 — İnce dikey dilim** | Her tablo, API rotası ve AI aracı için iki-tenant testi %100 (T1–T4); kapı bilerek bozularak kırmızıya döndüğü gösterilmiş (T8); `SET LOCAL` gerçek pooling modunda; yetki, izolasyon ve yinelenen işlem eval'leri %100; `withTenantTx` tek kapı; CASL sarmalı policy engine + explain; `ProposedAction` sahte onay reddi; auth denemesi; audit; secret fail-closed; §11.7 CI kapıları |
+| **M2 — İlk satılabilir akış** | M1 kapıları; PoC-5 ve PoC-6 geçmiş (hafıza özelliği için PoC-7); finans ve stok değişmezlik testleri; belge yükleme için §10 kontrolleri; taint etiketi ve tainted oturumda yazmanın onaya yükselmesi; T5 ve T7; injection korpusu |
+| **M3 — Pilot** | PoC-8 geçmiş; dayanıklılık paketi; §12.1 listesinin tamamı |
+| **M4 — Ticari SaaS hazırlığı** | Sağlayıcı ve maliyet ölçümleri (PoC-9); BYOK anahtar kasası; SSO; süper admin panelinde destek erişimi akışı; abuse ve rate limit, tenant başına bütçe, olay müdahale runbook'u (öneri) |
 
 ### 12.1 Gerçek veri öncesi güvenlik kapıları
 
@@ -443,9 +498,9 @@ M5'te açılan MCP gateway için §6.4 kontrolleri ve yeni tetikleyiciler için 
 
 Yalnız hâlâ açık olan noktalar:
 
-1. **Anthropic saklama beyanları:** bir sayfa "varsayılan olarak saklanmaz", diğeri "30 gün" der. Sözleşme ve yazılı teyitle kapanır (Ek B).
-2. **Transaction pooler altında `SET LOCAL`:** PoC-4'e kadar kanıtsız.
-3. **Yüksek riskli alan kapsamı:** hangi action'ların girdiği doğrulanmadı (Ek B).
-4. **Taint zamanlaması:** M2'de müşteri PDF'i (untrusted) okunur, taint takibi ise roadmap'te M3 kapsamındadır. Öneri: M2'de belge okuyan akışlarda bütün yazma action'ları insan onaylı kalsın veya asgari taint M2'ye alınsın.
-5. **Crypto-shredding ve yedekler:** yedekteki sarılı DEK kopyası imhayı geciktirir; anahtar deposunun yedek ve saklama tasarımı O-14 ile çözülmeli.
-6. **İki kişilik break-glass onayı:** tek kişilik ekipte uygulanamaz; ikinci yetkili kişi belirlenmeli (ekip varsayımı 1–3).
+1. **Anthropic saklama beyanları:** "varsayılan olarak saklanmaz" ve "30 gün". Sözleşme ve yazılı teyit (Ek B).
+2. **Agent SDK koşulları:** SaaS içinde kendi API anahtarımızla ve OpenRouter üzerinden kullanım; Anthropic yazılı teyidi (N16 §6).
+3. **Doğrulanmamış davranışlar:** transaction pooler altında `SET LOCAL` (M1); Tunnel arkasında SSE (M1); Agent SDK ile `eu.openrouter.ai` (PoC-1).
+4. **Yüksek riskli alan kapsamı:** hangi action'ların girdiği doğrulanmadı (Ek B).
+5. **Crypto-shredding ve yedekler:** yedekteki sarılı DEK kopyası imhayı geciktirir; O-14 ile çözülmeli.
+6. **İki kişilik break-glass onayı** tek kişilik ekipte uygulanamaz; ikinci yetkili kişi belirlenmeli.

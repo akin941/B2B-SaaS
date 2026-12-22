@@ -1,6 +1,6 @@
 # AI Business OS — Dokümantasyon
 
-Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2026-12-22. Bütün kararlar **Proposed** durumundadır; owner kararı bekleniyor. Bu aşamada üretim kodu, scaffold veya deployment yoktur.
+Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2026-12-22; aynı gün owner geri bildirimiyle revize edildi (bkz. "Revizyon"). Bütün kararlar **Proposed** durumundadır; owner kararı bekleniyor. Bu aşamada üretim kodu, scaffold veya deployment yoktur.
 
 ## Nereden başlanır
 
@@ -8,7 +8,7 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 2. [Open Decisions](decisions/OPEN_DECISIONS.md) — owner'ın vermesi gereken kararlar, önem sırasıyla.
 3. [Decision Review](architecture/DECISION_REVIEW.md) — her kararın kaynağı, gerekçesi ve önerisi (kanonik).
 4. [Delivery Roadmap](roadmap/DELIVERY_ROADMAP.md) — dikey dilimlerle yol haritası.
-5. [Proof of Concept Plan](research/PROOF_OF_CONCEPT_PLAN.md) — uygulamadan önce doğrulanacaklar.
+5. [Proof of Concept Plan](research/PROOF_OF_CONCEPT_PLAN.md) — neyin, ne zaman doğrulanacağı ve hangisinin gerçekten bloke ettiği.
 
 ## Phase 0 çıktıları
 
@@ -25,6 +25,10 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 | I. Open Decisions | [decisions/OPEN_DECISIONS.md](decisions/OPEN_DECISIONS.md) |
 | J. Revised Delivery Roadmap | [roadmap/DELIVERY_ROADMAP.md](roadmap/DELIVERY_ROADMAP.md) |
 | Ürün | [product/PRODUCT_VISION.md](product/PRODUCT_VISION.md), [product/PRD.md](product/PRD.md) (taslak) |
+| Runtime sınırları | [ai/RUNTIME_BOUNDARIES.md](ai/RUNTIME_BOUNDARIES.md) |
+| Build vs adopt | [architecture/BUILD_VS_ADOPT.md](architecture/BUILD_VS_ADOPT.md) |
+| Dağıtım planı | [architecture/DEPLOYMENT_PLAN.md](architecture/DEPLOYMENT_PLAN.md) |
+| Geliştirme işleyişi (CI, tren, swarm) | [process/DEVELOPMENT_WORKFLOW.md](process/DEVELOPMENT_WORKFLOW.md) |
 
 ## Araştırma notları (ham kaynak)
 
@@ -44,6 +48,24 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 | [10](research/notes/10-platform-api-access-constraints.md) | Platform API erişim koşulları, e-belge, KVKK notları |
 | [11](research/notes/11-dev-tooling-and-skills.md) | Geliştirme araçları ve skill repoları |
 | [12](research/notes/12-dgs-readonly-review.md) | Mevcut iç sistemin salt-okunur incelemesi: dersler |
+| [13](research/notes/13-deployment-hetzner-cloudflare-aws.md) | Hetzner, Docker Compose, Cloudflare ve AWS taşınabilirliği |
+| [14](research/notes/14-ci-velocity-and-agent-swarm.md) | CI hızı, merge train ve agent swarm |
+| [15](research/notes/15-build-vs-adopt.md) | Kendi yazılacak bileşenler için build-vs-adopt incelemesi |
+| [16](research/notes/16-agent-sdk-openrouter-reassessment.md) | Claude Agent SDK × OpenRouter yeniden değerlendirmesi (01 ve 02'yi düzeltir) |
+
+## Revizyon (owner geri bildirimi, 2026-12-22)
+
+Owner, 70 kararın toplu onayını vermedi ve sekiz konunun yeniden değerlendirilmesini istedi. Yapılan değişiklikler:
+
+1. **Agent SDK ve Claude dışı modeller:** tespit düzeltildi; runtime bağımlılığı, model bağımlılığı, resmî destek, teknik uyumluluk ve ticari koşullar ayrıldı ([not 16](research/notes/16-agent-sdk-openrouter-reassessment.md)).
+2. **OpenRouter koşulları:** API erişiminin yeniden satışı (§7) ile ürüne AI özelliği gömme (§5.1) ayrıldı; OpenRouter aday platform sağlayıcısı oldu (D-043).
+3. **Runtime PoC'si:** dört adayla yeniden tasarlandı; ön seçim kaldırıldı (D-040, PoC-1).
+4. **Sorumluluk sınırları:** AI Core, AgentRuntime, ModelPort ve Model Gateway ayrıldı ([RUNTIME_BOUNDARIES](ai/RUNTIME_BOUNDARIES.md)).
+5. **Kendi yazılacak bileşenler:** çoğu benimsenen kütüphanelere indirildi ([BUILD_VS_ADOPT](architecture/BUILD_VS_ADOPT.md), D-106).
+6. **PoC önceliği:** M1'in başlamasını bloke eden PoC kalmadı; yalnız AI kısmı runtime PoC'sini bekler.
+7. **Dağıtım:** Hetzner Cloud, Docker Compose ve Cloudflare planı yazıldı ([DEPLOYMENT_PLAN](architecture/DEPLOYMENT_PLAN.md), D-034).
+8. **Açık kararlar:** tek tabloda toplandı; iki yeni karar eklendi (O-17, O-18).
+9. **Geliştirme işleyişi:** hedefli CI, merge train ve agent swarm değerlendirildi ([DEVELOPMENT_WORKFLOW](process/DEVELOPMENT_WORKFLOW.md), D-104, D-105).
 
 ## Karar durumları
 

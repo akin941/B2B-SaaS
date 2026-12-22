@@ -37,6 +37,7 @@ flowchart TB
   end
   DOC["Documents"]
   AI["AI"]
+  GW["Model Gateway"]
   INT["Integration"]
   AUD["Audit"]
   NTF["Notifications"]
@@ -56,28 +57,30 @@ flowchart TB
   DOC --> SAL
   INT --> DOC
   AI -->|"yalnız action/query registry"| BIZ
-  BIZ -->|"outbox event"| NTF
+  BIZ -->|"domain event"| NTF
   BIZ --> AUD
   AI --> AUD
-  AI -->|"usage"| PLT
+  AI -->|"model çağrısı ve uç nokta izni"| GW
+  GW -->|"usage"| PLT
 ```
 
-Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız public API, action/query registry ve outbox event'leri kullanır (D-010, D-011). Modüller arası ilişki deklaratif link ile ilan edilir [Öneri, N08].
+Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız public API, action/query registry ve domain event'leri kullanır (D-010, D-011). Modüller arası ilişki deklaratif link ile ilan edilir [Öneri, N08].
 
 | Context | Amaç | Sahip olduğu entity'ler | İlk | Upstream → Downstream |
 |---|---|---|---|---|
-| Platform | Tenancy, hak, ölçüm | tenant, plan, entitlement, usage_record, budget, support_grant, break_glass_access, tenant_data_key | M1 (plan/billing M4) | — → tümü |
+| Platform | Tenancy, hak, ölçüm | tenant, plan, entitlement, support_grant, break_glass_access, tenant_data_key, processed_event | M1 (plan/billing M4) | — → tümü |
+| Model Gateway | Model erişimi ve ölçüm | provider_credential, routing_policy, budget, endpoint_grant, usage_reconciliation, usage_record | M1 (BYOK M4) | AI, Documents → sağlayıcılar, Platform |
 | Identity & Access | Kimlik ve yetki | app_user, membership, role, grant, role_assignment, service_identity, delegation, resource_share | M1 | Platform → tümü |
 | Organization | Tek organizasyon ağacı | org_node (legal_entity, branch, department, team), position | M1 (position M3) | IAM → yetki kapsamı, belgeler |
 | Module Registry & Metadata | Modül durumu ve konfigürasyon | module_state, field_definition, view/form/dashboard config, pack, config_version, apply_journal, import_job | M1 registry; M2 custom field, pack, veri içe aktarma | Platform → iş modülleri, AI |
 | Parties / CRM | Dış taraflar | party, party_role, contact, address, activity | M1 | Organization → Sales, Procurement, Finance |
-| Catalog | Ürün tanımı | product, sku, uom, uom_conversion, product_category | M1 | Metadata → Inventory, Sales, Procurement |
+| Catalog | Ürün tanımı | product, sku, supplier_item, uom, uom_conversion, product_category | M1 | Metadata → Inventory, Sales, Procurement |
 | Inventory | Fiziksel stok | warehouse, stock_movement, stock_balance, reservation, reorder_rule | M1 (reservation M2) | Catalog → Sales, Procurement |
 | Sales | Satış akışı | quotation, sales_order, delivery | M2 | Parties, Catalog, Inventory → Finance |
 | Procurement | Satın alma akışı | purchase_request, purchase_order, goods_receipt | M2 | Parties, Catalog → Inventory, Finance |
 | Finance-lite | Ön muhasebe (D-085) | invoice, payment, allocation, account_entry, exchange_rate | M3 (tedarikçi faturası M2'de eşleştirilmiş taslak) | Sales, Procurement → muhasebeci dışa aktarım dosyası |
 | Documents | Dosya ve çıkarım | file, document, document_version, extraction, validation_result, review_task, document_link | M2 | Integration → Procurement, Sales, Finance |
-| AI | Konuşma, ajan, hafıza | conversation, agent_*, proposed_action, approval, autonomy_policy, memory_fact, embedding | M1 (hafıza M2, durable agent M3) | Registry, IAM → Audit, Platform |
+| AI | Konuşma, ajan, hafıza | conversation, agent_*, proposed_action, approval, autonomy_policy, memory_fact, embedding | M1 (hafıza M2, PoC-7'ye bağlı; durable agent M3) | Registry, IAM → Audit, Platform |
 | Integration | Dış sistemler | connector, connection, credential, sync_cursor, webhook_inbox | M3 (ek connector'lar M5) | IAM → Documents, AI |
 | Audit | Değişmez iz | audit_event | M1 | tümü → — |
 | Notifications | Bildirim | notification, notification_preference | M2 [Öneri] | event'ler → kullanıcı |
@@ -90,8 +93,9 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 |---|---|---|---|
 | tenant | Müşteri | id, slug, locale, base_currency, status, data_policy | İzolasyon sınırı; silme yalnız export + purge akışıyla |
 | entitlement | Lisans hakkı (D-004) | tenant_id, module_key, limits, valid_from, valid_to | Modül enable için gerekli |
-| usage_record | Kullanım defteri | tenant_id, actor, agent, model, tokens, cost, occurred_at | Yalnız eklemeli |
-| app_user | Global kimlik | id, email, status, auth_ref | Tenant'a ait değil; iş verisi tutmaz |
+| usage_record | Kullanım defteri (sahibi Model Gateway) | tenant_id, actor, agent, model, tokens, cost, occurred_at | Yalnız eklemeli |
+| processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id | (consumer, event_id) tekil |
+| app_user | Global kimlik | id, email, status, auth_ref | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
 | membership | Kullanıcının tenant'taki varlığı | tenant_id, user_id, type, home_node_id, status | (tenant, user) tekil; pasifse tüm erişim kapanır |
 | role_assignment | Rolün üyeye atanması | membership_id, role_id, org_node_id (ops.) | Düğüm verilirse rol yalnız o alt ağaçta geçerli |
 | role / grant | İzin seti | role_id, permission_key, scope, condition | permission_key kod kataloğunda olmalı; yalnız allow |
@@ -100,7 +104,7 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | resource_share | Tekil kayıt paylaşımı | subject, resource_type, resource_id, relation | Dış kullanıcı yalnız paylaşılanı görür |
 | support_grant | Destek erişimi (D-064) | tenant_id, support_actor, reason, approved_by, expires_at | Süreli, tenant onaylı, audit'li |
 | break_glass_access | Acil durum erişimi (D-064) | tenant_id, actor, reason, approver_1, approver_2, review | Ayrı yol: iki kişi onayı, otomatik tenant bildirimi, sonradan inceleme |
-| tenant_data_key | Tenant veri anahtarı (D-092) | tenant_id, wrapped_key, key_version, destroyed_at | Sarılı saklanır (envelope encryption); tenant silmede imha |
+| tenant_data_key | Tenant veri anahtarı (D-092) | tenant_id, wrapped_key, key_version, destroyed_at | Sarılı saklanır (envelope encryption); tenant silmede imha; şifre metni biçimi için hazır kütüphane sarmalanır (D-092) |
 | org_node | Organizasyon ağacı düğümü | type, parent_id, name | Sıra: legal_entity → branch → department → team; döngü yok |
 | legal_entity (org_node türü) | Tüzel kişilik | tax_number, country | Mali belge tek legal_entity'ye ait |
 | position | Unvan (M3) | title, org_node_id | Yetki vermez [Öneri, N12 dersi] |
@@ -135,6 +139,7 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | activity | Not, görüşme, e-posta bağı | party_id, type, related_ref | — |
 | product | Ürün ailesi | name, category, attributes, status | — |
 | sku | Satılan/stoklanan varyant | product_id, code, base_uom, barcode | code tenant içinde tekil; hareket görmüş SKU silinmez, base_uom değişmez |
+| supplier_item | Ürün–tedarikçi bağı (M1) [Öneri] | sku_id, supplier_party_id, supplier_code, preferred | M1'de "ürün ve tedarikçisi" sorusunun kaynağı |
 | warehouse | Depo | code, org_node_id (şube), legal_entity_id | Hareketi olan depo silinmez |
 | stock_movement | Stok defteri satırı | sku_id, warehouse_id, qty_signed, reason, source_ref, unit_cost | Yalnız eklemeli; düzeltme ters kayıtla |
 | stock_balance | Türetilmiş bakiye | on_hand, reserved, available, version | Hareketlerden yeniden hesaplanabilir; elle yazılmaz |
@@ -248,6 +253,8 @@ erDiagram
 - Step: `llm | tool | wait`; (run, seq) tekil. Model cevabı tool çalışmadan önce kaydedilir; tool için önce `intent`, sonra sonuç (`succeeded | failed | unknown`) (D-054, [N04](../research/notes/04-durable-execution-and-jobs.md)).
 - ProposedAction yaşam döngüsü [Öneri]: `proposed → approved | rejected | expired → executing → executed | failed | unknown`. Preview'deki kayıt sürümleri değiştiyse onay geçersizdir, yeni preview üretilir.
 - Onay (D-053): action sınıfı modül manifestinin sabit özelliğidir; otonomi kademesi (taslak → satır içi onay → geri alınabilir otomasyon → bütçeli otonom) **tenant politikasıdır** ve sınıf, geri alınabilirlik, dış etki, tutar ve taint'ten hesaplanır. `tainted` run'da yazma ve dış eylem onaya yükselir (D-091). Connector üzerinden dış sisteme yazma varsayılan onaylıdır; tenant belirli action'lar için gevşetebilir. Sağlayıcının yüksek riskli saydığı alanlarda (kişilerin finansı, geçimi, istihdamı, hukuki hakları) tenant insan onayını kapatamaz.
+- Journal, pg-boss üstünde **ince bir katmandır** ve yalnız ajan çalışmasının durumunu tutar (lease, fencing token, tool niyeti/sonucu, idempotency key); genel amaçlı workflow motoru değildir. Seçilen runtime kendi kalıcılığını getirirse daha da incelebilir (D-054, PoC-1).
+- Runtime ne olursa olsun conversation ve run kayıtlarında **doğruluk kaynağı bizim veritabanımızdır**; runtime'ın oturum deposu önbellek sayılır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
 - M1'de aynı journal etkileşimli asistan için kullanılır; lease/trigger dayanıklılığı M3'te tamamlanır [Öneri].
 
 ### 2.7 Diagram: memory
@@ -277,7 +284,7 @@ erDiagram
 ```
 
 - Fact statüsü: `proposed | active | disputed | retracted`; çift zamanlı (geçerlilik ve kayıt zamanı). `tainted` kaynaktan onaysız kalıcı fact yazılmaz (N09).
-- Görünürlük kapsamı organizasyon ağacını izler: `organization | department | team | user | agent` (D-050). M2'de organizasyon ve kullanıcı fact'leri ile hybrid retrieval gelir; diğer kapsamlar sonradan açılır [Öneri].
+- Görünürlük kapsamı organizasyon ağacını izler: `organization | department | team | user | agent` (D-050). M2'de organizasyon ve kullanıcı fact'leri ile hybrid retrieval gelir (PoC-7 gecikirse hafıza M3'e kayar, M2 akışı beklemez); diğer kapsamlar sonradan açılır [Öneri].
 - Silme: episode, fact, embedding, türetilmiş özet ve cache birlikte silinir (N03). Retrieval'da tenant ve kaynak kayıt yetkisi sıralamadan önce uygulanır (N05 §5.4, D-050).
 
 ### 2.8 Diagram: audit
@@ -344,6 +351,7 @@ erDiagram
   sales_order ||--o{ reservation : reserves
   sales_order ||--o{ delivery : ships
   product ||--o{ sku : varies
+  sku }o--o{ party : supplied
   sku ||--o{ stock_movement : moves
   warehouse ||--o{ stock_movement : records
   sku ||--o{ reservation : held
@@ -372,6 +380,43 @@ erDiagram
 
 Belge satırları (quotation_line, order_line vb.) okunurluk için çizilmedi. Her satır sku, miktar, uom, birim fiyat, iskonto, vergi ve kaynak satır referansı taşır.
 
+### 2.12 Diagram: model gateway
+
+```mermaid
+erDiagram
+  provider_credential ||--o{ endpoint_grant : backs
+  routing_policy ||--o{ endpoint_grant : resolves
+  budget ||--o{ endpoint_grant : caps
+  agent_run ||--o{ endpoint_grant : uses
+  agent_run ||--o{ usage_record : incurs
+  endpoint_grant ||--o{ usage_reconciliation : settled
+  usage_reconciliation ||--o{ usage_record : writes
+  endpoint_grant {
+    uuid tenant_id
+    string model_profile
+    decimal spend_limit
+    datetime expires_at
+    string status
+  }
+  usage_reconciliation {
+    uuid grant_id
+    decimal reported_cost
+    decimal estimated_cost
+    string status
+  }
+```
+
+| Entity | Amaç | Invariant'lar |
+|---|---|---|
+| provider_credential | Sağlayıcı anahtarı: platform anahtarı veya tenant BYOK (M4) | Tenant BYOK tenant kapsamlı ve şifreli; platform anahtarı ayrı global tablo. BYOK'ta paylaşılan kapasiteye düşme kapalı (D-043) |
+| routing_policy | Tenant × ajan × görev profili → sağlayıcı, model, bölge | Tenant veri politikasını zorlar |
+| budget | Harcama sınırı ve rezervasyon | Süreç içi çağrıda çağrı öncesi rezervasyon |
+| endpoint_grant | Harici runtime'a verilen uç nokta izni (yalnız böyle bir runtime kullanılırsa) | Kısa ömürlü veya harcama sınırlı; tek tenant ve aktör |
+| usage_reconciliation | İzin kullanımının sağlayıcı verisiyle mutabakatı | Runtime'ın maliyet alanı tahmindir; faturalama sağlayıcı verisine dayanır |
+| usage_record | Kullanım defteri | Yalnız eklemeli |
+
+Sınırlar [RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md) dokümanındadır. Süreç içi çağrılar `ModelPort` üzerinden gider; harici runtime modeli kendi çağırdığı için politika izin verilirken, ölçüm mutabakatla uygulanır.
+
 ## 3. Ortak kurallar (cross-cutting)
 
 1. **Tenant.** Tenant'a ait her tabloda `tenant_id` zorunludur; FORCE RLS ikinci savunma hattıdır (D-061, D-062). İlişki ve tekillikler `tenant_id` içerir (N05 §2.4). Global istisnalar (app_user, plan, connector kataloğu) açık allowlist'tedir.
@@ -395,7 +440,7 @@ stateDiagram-v2
 9. **Tarihçe.** Vergi kimliği, unvan, fiyat gibi alanlarda geçerlilik aralıklı tarihçe; belgeler o anki değerin snapshot'ını taşır [Öneri].
 10. **Idempotency.** Her yazma komutu çağıranın idempotency key'ini taşır; aynı key + farklı parametre hatadır. Ajan adımında key `tenant:run:step_seq:tool` biçimindedir (N04 §4.2).
 11. **Optimistic concurrency.** Değiştirilebilir kayıtlar `version` taşır; komut beklenen sürümü bildirir, uyuşmazlık çakışma döner. Stok ayırmada bakiye satırı üzerinden serileştirme gerekir.
-12. **Event.** Her durum değişikliği iş verisiyle aynı transaction'da outbox'a yazılır (D-011).
+12. **Event.** Event, iş verisiyle aynı transaction'da **pg-boss'un transaction bağdaştırıcısıyla** yazılır ve publish/subscribe ile dağıtılır; kendi outbox tablomuz yoktur (D-011). Bizde kalan: event zarfı (`event_id, type, version, tenant_id, actor, occurred_at, payload`) ve tüketici tarafında `processed_event` kaydı.
 13. **Sahiplik damgası.** Kapsamlanan kayıtlar `owner_membership_id` ve (varsa) `owning_node_id` (ekip veya departman düğümü) taşır [Öneri].
 14. **Yerelleştirme.** TR/EN; İ/ı, sıralama ve arama için locale bilinci (D-014).
 
@@ -431,7 +476,7 @@ Her action (sınıf, geri alınabilirlik ve dış etki manifestte sabittir; onay
 | Yazım | Tanımdan üretilen tek validator; import dahil ikinci yol yok |
 | Evrim | Tip değişmez: yeni alan + önizlemeli backfill. Silme yerine `archived` |
 | Rapor | Tanımdan üretilen tipli view; flatten replica sonradan |
-| AI | Query registry alanı etiketi, tipi ve izniyle manifest keşfinde sunar; sorgu AST'si `field_id`'ye derlenir (D-046, PoC-2). Tenant'ın yazdığı etiket/açıklama modele talimat değil veri olarak gider |
+| AI | Query registry alanı etiketi, tipi ve izniyle manifest keşfinde sunar; sorgu AST'si `field_id`'ye derlenir (D-046; M1'de doğrulanır). Tenant'ın yazdığı etiket/açıklama modele talimat değil veri olarak gider |
 | Limit | Entity başına alan ve indeksli alan sayısı sınırlı; değerler PoC ile |
 
 Bilinen riskler: JSONB için zayıf planner istatistiği, büyük JSON yeniden yazımı, yan tablo kayması (uzlaştırma işi + test), DB seviyesinde tip/FK garantisi olmaması, indekssiz sıralamanın yavaşlığı, RLS altında bazı indekslerin kullanılamaması ihtimali (N05 §2.5, doğrulanmadı).
@@ -481,6 +526,7 @@ AI onboarding (M3): cevaplar → tipli pack + tenant override → doğrulama →
 
 - **Çoklu üyelik.** Bir `app_user` birden çok tenant'a `membership` ile bağlanır. Oturum tek aktif tenant taşır; tenant context yalnız doğrulanmış üyelikten türer, istek gövdesinden veya model argümanından asla (N05 §2.2).
 - **İzin.** `module.resource.action`, kodda katalog, deploy ile senkron. Rol = grant kümesi; grant = (permission, scope, condition). Rol ataması isteğe bağlı olarak organizasyon ağacında bir alt ağaca bağlanır. Sistem rol preset'leri + tenant rolleri. Birden çok rol additive birleşir; deny yoktur. Superuser bypass yerine denetlenen break-glass [Öneri, N12].
+- **Uygulama (D-060, D-026):** yetki kuralları politika portumuzun arkasındaki CASL ile değerlendirilir. Organizasyon ağacı, kapsam çözümü, rol atamaları, roller ve service identity kendi tablolarımızdır; auth tabloları (Better Auth) kütüphanenindir ve organizasyon/rol kaynağı olarak kullanılmaz.
 - **Tek ağaç (D-060):** tüzel kişi → şube → departman → ekip. Departman ayrı bir eksen değil, ağaçta bir düğümdür.
 - **Kapsam çözümü** (sonuç, atamanın bağlı olduğu alt ağaçla kesiştirilir):
 
@@ -537,10 +583,13 @@ AI onboarding (M3): cevaplar → tipli pack + tenant override → doğrulama →
 7. SKU'nun OEM/muadil parça çapraz referansları (yedek parça dikeyi) core mu, pack alanı mı?
 8. KDV ve tevkifat modeli M3'te ne kadar derin olmalı?
 9. Audit hash zinciri V1'de gerekli mi? Audit saklama süresinin asgarisi ne (O-15)?
-10. app_user tenant dışı olduğundan giriş öncesi sorgular hangi DB rolüyle yapılır (PoC-4, PoC-10)?
+10. app_user tenant dışı olduğundan giriş öncesi sorgular hangi DB rolüyle yapılır (M1 kabul kapısında yanıtlanır)?
 11. Alt ağaca bağlı atama, tenant genelinde ortak kayıtları (party, SKU) nasıl etkiler?
 12. Hangi action'lar sağlayıcının "yüksek riskli alan" tanımına girer (D-053)?
 
 ## 9. Açık çelişkiler
 
-Karar matrisi, yol haritası ve bu model arasında bilinen açık çelişki yok. Açık modelleme soruları §8'dedir.
+1. Yol haritasının M1 kapsamı "outbox" der; D-011'e göre ayrı outbox bileşeni yazılmaz (bu dosya D-011'i esas alır).
+2. M1 senaryosu ürünlerin tedarikçilerini gösterir; yol haritası kapsamında ürün–tedarikçi bağı yazılı değildir (burada öneri olarak eklendi).
+
+Açık sorular §8'dedir.

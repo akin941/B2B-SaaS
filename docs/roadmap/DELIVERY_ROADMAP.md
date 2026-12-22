@@ -20,8 +20,10 @@ Süreler varsayıma dayalı tahminlerdir (1–3 kişi + AI kodlama ajanları, O-
 
 ```mermaid
 flowchart LR
-  P0["Phase 0<br/>Araştırma ve kararlar"] --> P05["Phase 0.5<br/>PoC sprint"]
-  P05 --> M1["M1<br/>İnce dikey dilim"]
+  P0["Phase 0<br/>Araştırma ve kararlar"] --> M1P["M1 platform kısmı"]
+  P0 --> P05["Runtime PoC'si<br/>PoC-0 ve PoC-1"]
+  M1P --> M1["M1<br/>İnce dikey dilim"]
+  P05 --> M1
   M1 --> M2["M2<br/>İlk satılabilir akış"]
   M2 --> M3["M3<br/>Pilot"]
   M3 --> M4["M4<br/>Ticari SaaS hazırlığı"]
@@ -30,34 +32,37 @@ flowchart LR
   M6 --> M7["M7<br/>Genişleme"]
   M2 -.-> APP["Platform API başvuruları"]
   APP -.-> M6
-  P05 -.-> LEG["Hukuk: KVKK, sağlayıcı koşulları"]
+  P0 -.-> LEG["Hukuk: KVKK, sağlayıcı koşulları"]
   LEG -.-> M3
 ```
 
 | Faz | Amaç | Tahmini süre | Önkoşul |
 |---|---|---|---|
 | Phase 0 | Araştırma, karar matrisi, PoC planı | Tamamlandı (owner kararı bekliyor) | — |
-| Phase 0.5 | Dalga 1 PoC'leri, PoC-1 ve PoC-10; ADR'lerin kesinleşmesi; PRD'nin tamamlanması | Tek mühendisle 6–9 hafta; iki kişiyle paralel 4–6 hafta | Owner kararları O-01…O-05, O-12 |
-| M1 | İnce dikey dilim | 6–8 hafta | PoC-1, 2, 3, 4, 10 geçmiş |
-| M2 | İlk satılabilir akış | 8–10 hafta | M1 kapıları; PoC-5, 6, 7 geçmiş |
+| Runtime PoC'si | PoC-0 ortak altyapı ve PoC-1 dört adaylı runtime karşılaştırması; M1'in platform kısmıyla paralel | 13–21 iş günü | Owner kararları O-01, O-09, O-12; API bütçesi |
+| M1 | İnce dikey dilim (tenant izolasyonu, modül sözleşmesi, `ProposedAction` ve auth denemesi M1'in içindedir) | Runtime PoC'si dahil: tek mühendisle 10–14 hafta, iki kişiyle 8–11 hafta | Owner kararları O-02, O-06, O-07, O-08. AI kısmı için PoC-1 sonucu |
+| M2 | İlk satılabilir akış | 8–10 hafta | M1 kapıları; PoC-5 ve 6 geçmiş; hafıza özelliği için PoC-7 |
 | M3 | Pilot | 8–10 hafta | M2 kapıları; PoC-8 geçmiş; hukuki hazırlık |
-| M4 | Ticari SaaS hazırlığı | 6–8 hafta | Pilot geri bildirimi; PoC-9 geçmiş |
+| M4 | Ticari SaaS hazırlığı | 6–8 hafta | Pilot geri bildirimi; sağlayıcı ve maliyet ölçümleri (PoC-9) |
 | M5 | Otonom operasyonlar | Pilot verisine göre | M4 |
 | M6 | Büyüme paketi | Platform onaylarına bağlı | Başvurular onaylanmış |
 | M7 | Genişleme | Sürekli | — |
 
-## Phase 0.5 — PoC sprint
+## Runtime PoC'si ve M1'e hazırlık
 
-Kapsam [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md) içindedir. İki dalga:
+Kapsam ve öncelik [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md) içindedir. Owner geri bildirimiyle PoC'ler yeniden önceliklendirildi: **M1'in başlamasını bloke eden PoC yoktur.**
 
-- **Dalga 1 (temel, M1'in ön koşulu):** ortak sentetik veri seti ve asgari eval altyapısı; PoC-4 tenant izolasyonu, PoC-2 modül sözleşmesi ve veri keşfi, PoC-3 yetkili araç çalıştırma ve `ProposedAction`. Runtime ve kimlik doğrulama seçimi M1'i etkilediği için PoC-1 ve küçük kapsamlı PoC-10 da bu fazda tamamlanır.
-- **Dalga 2 (M1 ile paralel, ilgili kilometre taşının ön koşulu):** PoC-5 özel alanlar ve pack, PoC-6 belge benchmark'ı ve PoC-7 hafıza M2'yi; PoC-8 dayanıklı ajan çalıştırma M3'ü; PoC-9 sağlayıcı uyumu ve maliyet M4'ü kapılar.
+- **Bloke eden tek konu:** agent runtime seçimi (PoC-1, dört aday) ve onun ihtiyaç duyduğu ortak altyapı (PoC-0). Bu, yalnız M1'in AI kısmını bekletir; M1'in platform kısmı paralel başlar.
+- **M1'e alınanlar:** tenant izolasyonu, modül sözleşmesi ve veri keşfi, `ProposedAction` ve auth denemesi artık ayrı PoC değil, M1'in ilk işleridir. Kabul kriterleri M1 kapısıdır.
+- **Sonraki kapılar:** PoC-5 ve PoC-6 M2'yi, PoC-7 yalnız M2'nin hafıza özelliğini, PoC-8 M3'ü kapılar. PoC-9 sürekli ölçümdür.
 
-PoC planı toplam eforu tek mühendis için ardışık 65–104 iş günü olarak tahmin ediyor; bu yüzden bütün PoC'ler M1'den önce bitirilmez. Phase 0.5'in payı (ortak altyapı, PoC-1, 2, 3, 4, 10) yaklaşık 29–46 iş günüdür; bu, tek mühendis için 6–9 hafta demektir. PoC-6 için belge toplama ve etiketleme uzun sürer; dalga 1 sırasında başlatılır.
+İlk sürümde M1 öncesi PoC payı 29–46 iş günüydü; şimdi 13–21 iş günü ve M1 ile paralel. Hepsi tahmindir.
 
-Aynı dönemde, koddan bağımsız: Anthropic ve OpenRouter'a yazılı koşul soruları; KVKK danışmanlığı; ilk dikey için müşteri görüşmeleri.
+Aynı dönemde, koddan bağımsız: Anthropic ve OpenRouter'a yazılı koşul soruları; KVKK danışmanlığı; ilk dikey için müşteri görüşmeleri; PoC-6 için belge toplama.
 
-**Çıkış kapısı:** bu fazdaki her PoC'nin yazılı sonucu ve karar matrisinde durum değişikliği; kabul edilen kararlar için ADR; PRD tamamlanmış; M1 backlog'u kabul kriterleriyle hazır; CI iskeleti (lint, tip kontrolü, test, sınır denetimi, lisans ve sır taraması) hazır.
+**M1 başlamadan hazır olması gerekenler (PoC değil):** owner kararları; kabul edilen kararların ADR'leri; PRD; kabul kriterli M1 backlog'u; CI iskeleti ve geliştirme işleyişi ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md)); geliştirme ve staging ortamı ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)).
+
+**Geliştirme temposu.** M1'in çekirdek işleri (tenancy, yetki, kayıt, runtime sınırı) az sayıda ajanla yapılır; agent swarm, çekirdek oturduktan sonra M2'de modüller çoğalırken devreye girer (D-105).
 
 ## M1 — İnce dikey dilim ("walking skeleton")
 
@@ -65,12 +70,13 @@ Aynı dönemde, koddan bağımsız: Anthropic ve OpenRouter'a yazılı koşul so
 
 **Kapsam:**
 - Tenancy, kimlik doğrulama (auth portu), organizasyon, departman, rol ve veri kapsamı; "neden erişebiliyor" açıklaması.
-- Module Registry ve iki modül: cari/CRM-lite (müşteri, tedarikçi, kişi) ve katalog/stok (ürün, SKU, depo, stok hareketi).
+- Module Registry ve iki modül: cari/CRM-lite (müşteri, tedarikçi, kişi) ve katalog/stok (ürün, SKU, depo, stok hareketi, ürünün tercih edilen tedarikçisi).
 - Tek action/query kaydı; REST/OpenAPI ve AI araçlarının kayıttan türetilmesi; tipli sorgu katmanı.
 - `AgentRuntime`, model gateway (tek sağlayıcı), `UIBlock` ve `ProposedAction` protokolü; uygulama içi asistan paneli.
-- Audit kaydı; kullanım defteri; outbox.
+- Audit kaydı; kullanım defteri; iş verisiyle aynı transaction'da yazılan olaylar (pg-boss).
 - Arayüz kabuğu: tablo, form, detay paneli; TR + EN.
-- CI: iki-tenant sızıntı paketi, AI eval paketi, otomatik deploy ve rollback.
+- CI: iki-tenant sızıntı paketi, AI eval paketi, hedefli testler gölge modda, otomatik deploy ve rollback.
+- Ortam: tek Hetzner sunucusunda Compose, Cloudflare Tunnel arkasında; akış yanıtlarının Tunnel üzerinden çalıştığı doğrulanmış.
 
 **Kabul kapıları:**
 - Sızıntı paketi: her tablo, her API rotası ve her AI aracı için iki-tenant testi; geçme oranı %100. Kapının kendisi bilerek bozularak kırmızıya döndüğü gösterilmiş.

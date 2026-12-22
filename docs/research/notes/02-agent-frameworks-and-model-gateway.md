@@ -1,5 +1,8 @@
 # 02 — Agent framework / runtime ve Model Gateway araştırması
 
+> **Düzeltme (2026-12-22, owner geri bildirimi):** OpenRouter'ın yeniden satış yasağı (§7) ile ürüne AI özelliği gömme (§5.1) bu notun yorum kısmında yeterince ayrılmamıştı; yorum güncellendi. Ayrıntılı değerlendirme: [16-agent-sdk-openrouter-reassessment.md](16-agent-sdk-openrouter-reassessment.md).
+
+
 - Tarih: 2026-12-22. Aşama: architecture discovery (kod yok, kurulum yok).
 - Kapsam dışı (başka ajanlar): Claude Agent SDK / Managed Agents / Anthropic legal, memory, job queue, observability.
 - Durum: bu dosyadaki tüm öneriler **Proposed**.
@@ -111,7 +114,7 @@ PoC önerisi (kod bu fazda yazılmayacak): aynı 3 senaryo (tool + approval, PDF
 | **Reselling** | Terms (2026-08-31) §7: "**reselling API access to Models** or otherwise developing a competing service" yasak. §5.1 civarı "your customers (to the extent you incorporate the Service into your own products)" kullanımını öngörüyor; müşterilerin kurallara uymasından biz sorumluyuz | [V][S19] |
 | Kısıtlı modeller | §5.7: bazı provider'lar ülke/kuruluş kısıtlar; VPN/proxy ile aşma yasak. Türkiye için durum | [V] madde / [U] TR |
 
-**Yorum (hukuki görüş değil):** OpenRouter'ı ürün özelliğinin içinde kullanmak öngörülmüş görünüyor; ama tenant'lara key dağıtıp kredi/token **satmak** "reselling" sayılabilir. Abonelik paketine dahil AI kullanımı gri alan. **Yazılı onay alınmadan platform-managed modeli OpenRouter üstüne kurulmamalı.**
+**Yorum (hukuki görüş değil; 2026-12-22'de güncellendi):** §5.1 OpenRouter'ı kendi ürün ve hizmetlerimize gömmeyi ve müşterilerimize sunmayı açıkça öngörüyor; §7'nin yasakladığı şey modellere **API erişiminin** yeniden satışı ve rakip hizmet geliştirmektir. Abonelik içi veya kullanım bazlı faturalanan ürün özellikleri bu yasağa girmiyor görünüyor; müşteriye ham model erişimi veya OpenRouter anahtarı/kredisi satmak giriyor. Yazılı teyit yalnız AI kullanımını sağlayıcı birimine yakın kalemlerle yansıtan bir fiyat modeli seçilirse anlamlı. Yükümlülükler ve ayrıntı: [not 16](16-agent-sdk-openrouter-reassessment.md).
 
 ### B.2 Gateway karşılaştırması
 
@@ -254,7 +257,7 @@ Riskler: AI SDK stream formatı major'larda değişebilir (kalıcı mesajları k
 
 ## 5. Açık noktalar / doğrulanamayanlar
 
-1. OpenRouter reselling maddesinin abonelik-içi AI kullanımını kapsayıp kapsamadığı (yazılı teyit).
+1. ~~OpenRouter reselling maddesinin abonelik-içi AI kullanımını kapsayıp kapsamadığı.~~ §5.1 ürüne gömmeyi öngörüyor; açık kalan yalnız kalem kalem yansıtmalı fiyat modelidir (not 16).
 2. OpenRouter BYOK'un tenant başına izole edilebilirliği (workspace limiti/sayısı).
 3. NIM capability'leri; Azure ve Bedrock'ta parallel tools / vision / context hücreleri.
 4. LiteLLM CVE'leri ve 2026-12-18 advisory'leri (birincil GitHub advisory okunmadı).

@@ -2,9 +2,9 @@
 
 Durum: Proposed — Phase 0, 2026-12-22
 
-**Özet.** Ajan, versiyonlu konfigürasyon olarak tanımlanan ve kendi service identity'siyle ya da bir kullanıcı adına çalışan bir "dijital personel"dir. Yetkisi hiçbir zaman delege eden kullanıcıyı aşmaz. Ajanlar manuel, zamanlı veya olay tetiklidir; ne kadar otonom davranacakları model dışındaki risk kademeli politika motoruyla belirlenir. Yüksek riskli alanlardaki action'lar her zaman insan onayı ister. Güvenilmeyen içerik bir run'ı yapışkan biçimde "kirletir" ve yazma ile dış eylemleri onaya yükseltir. Uzun süren işler PostgreSQL'deki run/step günlüğüyle dayanıklı yürür; pg-boss uyandırma taşıyıcısıdır ve DBOS Transact aynı testlerle yarışır. V1'de çoklu ajan orkestrasyonu yoktur.
+**Özet.** Ajan, versiyonlu konfigürasyon olarak tanımlanan ve kendi service identity'siyle ya da bir kullanıcı adına çalışan bir "dijital personel"dir. Yetkisi hiçbir zaman delege eden kullanıcıyı aşmaz. Ajanlar manuel, zamanlı veya olay tetiklidir; ne kadar otonom davranacakları model dışındaki risk kademeli politika motoruyla belirlenir. Yüksek riskli alanlardaki action'lar her zaman insan onayı ister. Güvenilmeyen içerik bir run'ı yapışkan biçimde "kirletir" ve yazma ile dış eylemleri onaya yükseltir. Model ↔ araç döngüsü, PoC-1 ile seçilen bir `AgentRuntime` bağdaştırıcısından gelir; kendi döngümüzü yazmayız ([RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md)). Uzun süren işler pg-boss üstünde, yalnız ajan çalışma durumunu tutan ince bir adım günlüğüyle dayanıklı yürür; bu genel amaçlı bir workflow motoru değildir. V1'de çoklu ajan orkestrasyonu yoktur.
 
-İlgili: [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) · [AI_ARCHITECTURE](AI_ARCHITECTURE.md) · [MEMORY_ARCHITECTURE](MEMORY_ARCHITECTURE.md)
+İlgili: [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) · [RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md) · [AI_ARCHITECTURE](AI_ARCHITECTURE.md) · [MEMORY_ARCHITECTURE](MEMORY_ARCHITECTURE.md)
 
 ---
 
@@ -57,6 +57,7 @@ Yayın akışı: taslak → doğrulama (izin, araç, bütçe tutarlılığı) �
 Kurallar:
 
 - Otonom ajanın izinleri onu oluşturandan miras **alınmaz**; açıkça atanır ve atayanın kendi yetkisini aşamaz (öneri).
+- Yetki kontrolü, politika portumuzun arkasında sarmalanmış CASL ile ToolExecutor içinde yapılır; runtime'ın izin sistemi en fazla ikinci hattır (D-060).
 - `tenant_id` ve aktör run başında sunucuda sabitlenir; model argümanında kimlik kabul edilmez.
 - Her arka plan işi zarfında `tenant_id` + aktör zorunludur; yoksa iş reddedilir. Bağlamın göreve taşınmaması mevcut iç sistemde bir özelliği canlıda sessizce işlevsiz bıraktı (N12 §3.4).
 - Delegasyon yetkisi her adımda **yeniden değerlendirilir**; kullanıcı pasifleşirse veya yetkisi daralırsa bekleyen run durur.
@@ -71,16 +72,16 @@ Kurallar:
 |---|---|---|---|
 | Manual | UI, sohbet, API | İstek idempotency key | Kullanıcı adına |
 | Schedule | pg-boss schedule | `agentId + planlanan zaman` | |
-| Business event | Transactional outbox | `eventId + triggerId` | |
+| Business event | pg-boss publish/subscribe | `eventId + triggerId` | |
 | Inbound email | Connector | `connectionId + messageId` | İçerik taint'li |
 | Webhook | Connector veya genel uç | `source + deliveryId` | Önce imza, inbox'a yaz, sonra 2xx |
-| Record change | Outbox | `eventId` | Alan filtresi |
-| Threshold | Outbox veya periyodik sorgu | Kural + kayıt + durum | **Edge-triggered**; koşul sürdükçe yeniden açmaz |
+| Record change | Domain event | `eventId` | Alan filtresi |
+| Threshold | Domain event veya periyodik sorgu | Kural + kayıt + durum | **Edge-triggered**; koşul sürdükçe yeniden açmaz |
 | Workflow event | Workflow motoru | `workflowRun + node` | |
 
 ```mermaid
 flowchart LR
-  TX["Domain transaction"] --> OB["domain_event / outbox"]
+  TX["Domain transaction"] --> OB["pg-boss publish, aynı transaction"]
   EM["Email, webhook"] --> IN["inbox tablosu"]
   CR["Schedule"] --> MX["Trigger matcher"]
   OB --> MX
@@ -90,8 +91,9 @@ flowchart LR
   QU --> EX["AgentRunExecutor"]
 ```
 
-- Outbox tüketimi at-least-once'tır; tüketici idempotenttir ([N04](../research/notes/04-durable-execution-and-jobs.md) §4.1).
-- `domain_event` tablosu queue'dan ayrıdır (audit, replay, birden çok subscriber).
+- Olay, iş verisiyle aynı transaction'da pg-boss'un transaction bağdaştırıcısıyla yazılır; ayrı bir outbox bileşeni kurulmaz (D-011).
+- Teslim at-least-once'tır. Bizde kalan olay zarfı ve tüketicide yineleme korumasıdır ([N04](../research/notes/04-durable-execution-and-jobs.md) §4.1).
+- Kalıcı iz audit tablosudur; queue kayıtları audit sayılmaz.
 - **Döngü koruması:** her olay `causationId` ve derinlik taşır; ajanın kendi yazdığı kayıttan kendini tetiklemesi derinlik limitine takılır.
 - Toplu olaylar (ör. içe aktarma) birleştirilir (coalescing); trigger başına hız limiti vardır (öneri).
 
@@ -156,7 +158,7 @@ Güvenlik ayarı, sürüm bayrağı ve tenant entitlement'ı ayrı kavramlardır
 
 ## 6. Durable execution (D-054, D-030, PoC-8)
 
-Kuyruk tek başına yetmez: pg-boss adım hafızası vermez, heartbeat varsayılan kapalıdır, job tablosu audit değildir ([N04](../research/notes/04-durable-execution-and-jobs.md) §1).
+Kuyruk tek başına yetmez: pg-boss adım hafızası vermez, heartbeat varsayılan kapalıdır, job tablosu audit değildir ([N04](../research/notes/04-durable-execution-and-jobs.md) §1). Bunun üstüne yalnız ajan çalışmasının durumunu tutan ince bir katman yazılır (birkaç tablo, lease, fencing token, araç niyeti/sonucu, idempotency). Yeniden oynatma, sürümleme veya DAG içeren genel amaçlı bir workflow motoru **yazılmaz** (D-054, D-106).
 
 ### 6.1 `AgentRunExecutor`
 
@@ -172,8 +174,9 @@ interface AgentRunExecutor {
 }
 ```
 
-- **Baseline:** pg-boss (uyandırma, schedule) + kendi günlüğümüz.
-- **Rakip:** DBOS Transact (MIT kütüphane). Journal, recovery, timeout ve partitioned queue hazır; bedeli determinism ve version pinning kuralları, yönetim arayüzü (Conductor) kapalı lisanslı ve dışarıya lisans kontrolü yapıyor.
+- Temel: pg-boss (uyandırma, schedule) + ince adım günlüğü.
+- DBOS Transact elendi: yönetim konsolu çevrimiçi lisans kontrolü istiyor ([BUILD_VS_ADOPT](../architecture/BUILD_VS_ADOPT.md) §6).
+- PoC-1'de seçilen runtime kendi kalıcılığını getirirse günlük daha da incelir; doğruluk kaynağı yine bizim kayıtlarımızdır.
 - Domain kodu queue veya executor API'sini doğrudan çağırmaz.
 
 ### 6.2 Günlük modeli (kavramsal)
@@ -184,7 +187,7 @@ interface AgentRunExecutor {
 | `agent_step` | runId, seq, kind (llm/tool/wait), inputHash, output, status, usage | `UNIQUE(run_id, seq)` |
 | `tool_effect` | idempotencyKey, status (intent/succeeded/failed/unknown), externalRef, requestHash | `UNIQUE(idempotency_key)` |
 
-- LLM yanıtı tool çalışmadan **önce** commit edilir; resume modeli yeniden çağırmaz.
+- Döngü süreç içindeyse LLM yanıtı tool çalışmadan **önce** commit edilir ve resume modeli yeniden çağırmaz. Harici runtime'da model çağrısı runtime içindedir; garanti araç intent/sonucu ve bizim kaydımızdan devam düzeyindedir (PoC-1 S12'de ölçülür).
 - Tool: (1) intent commit, (2) çağrı, (3) sonuç commit.
 - Idempotency key: `tenant:run:stepSeq:tool` (deneme numarası dahil değil; modelin tool call id'sine güvenilmez).
 - Yarım stream "completed" yazılmaz; adım baştan çağrılır.
@@ -266,9 +269,9 @@ Her tool registry'de üç sınıftan birindedir. `unsafe` sınıfında (ör. kla
 - Yeni sürüm bekleyen run'ı devam ettirebilmelidir: günlük şeması geriye uyumlu, ajan ve action sürümleri kayıtlı. Kaldırılan action'a denk gelen run `needs_review` olur.
 - V1'de worker DB'ye doğrudan/session mode bağlanır; transaction pooler uyumu [UNVERIFIED].
 
-### 6.8 PoC-8 kabul testleri
+### 6.8 PoC-8 kabul testleri (M3 kapısı)
 
-Aynı paket iki implementasyona koşulur ([N04](../research/notes/04-durable-execution-and-jobs.md) §5.3); sahte LLM ve sahte dış servis, her test en az 50 tekrar, rastgele kill noktaları.
+PoC-8 bir karşılaştırma değil, ince günlük yaklaşımının doğrulamasıdır ([N04](../research/notes/04-durable-execution-and-jobs.md) §5.3); seçilen runtime kalıcılık getiriyorsa aynı testler ona da uygulanır. Sahte LLM ve sahte dış servis, her test en az 50 tekrar, rastgele kill noktaları.
 
 | Test | Özet kabul |
 |---|---|
@@ -283,7 +286,7 @@ Aynı paket iki implementasyona koşulur ([N04](../research/notes/04-durable-exe
 | T9 audit | Zincir yalnız DB'den kurulabilir |
 | T10 24 saat soak | Claim latency ve dead tuple stabil |
 
-Süre hedefleri öneridir. DBOS eşit veya daha az kodla geçer ve upgrade senaryosu kabul edilirse seçilmesi meşrudur. Dallı/paralel adım, child workflow veya saga ihtiyacı doğarsa karar yeniden açılır.
+Süre hedefleri öneridir. Testler geçilemezse D-054 yeniden açılır ve V1'de arka plan ajanları salt-okunur ve onaylı yazma ile sınırlanır. Dallı/paralel adım, child workflow veya saga ihtiyacı doğarsa kendi katmanımız büyütülmez; hazır bir motor (ör. Hatchet, Temporal) değerlendirilir.
 
 ---
 
@@ -295,7 +298,7 @@ Süre hedefleri öneridir. DBOS eşit veya daha az kodla geçer ve upgrade senar
 | Tenant | Atomik slot satırı veya koşullu `UPDATE`; adil sıralama |
 | Ajan | `concurrency` alanı; aynı kayıtta tekil run |
 | Run | Adım sayısı, deadline, token/para tavanı |
-| Model çağrısı | Gateway'de reserve → settle |
+| Model çağrısı | Süreç içinde gateway'de reserve → settle; harici runtime'da harcama sınırlı `EndpointGrant` + mutabakat |
 
 - pg-boss `groupConcurrency` yalnız **kuyruk bazlıdır**; kuyruklar arası tenant sınırı yoktur. Kuyruklar arası tenant adaleti ve sert limit bizim sorumluluğumuzdur ve PostgreSQL'de uygulanır (D-030) ([N04](../research/notes/04-durable-execution-and-jobs.md) §4.10).
 - Tenant başına queue açılmaz.
@@ -311,7 +314,7 @@ Süre hedefleri öneridir. DBOS eşit veya daha az kodla geçer ve upgrade senar
 | Pause | Run veya ajan | Adım sınırında durur; devam edilebilir |
 | Stop | Run | İptal; durum dürüstçe kaydedilir |
 | Disable | Ajan | Yeni trigger kabul etmez; bekleyenler askıda |
-| Kill switch | Ajan, tool, connector, tenant, platform | Dispatcher her tool ve model çağrısından önce okur; yeni çağrı başlamaz |
+| Kill switch | Ajan, tool, connector, tenant, platform | ToolExecutor her araç, gateway her süreç içi model çağrısından önce okur; harici runtime'da süreç iptal edilir ve uç nokta izni geri alınır |
 
 - Her run için görünür: tetikleyen, aktör, sürüm, adımlar, tool argüman ve sonuç referansları (kimlikle), karar ve gerekçesi, onaylayan, taint, maliyet, sonuç.
 - Kullanıcıya "ne yapıyor, neden bekliyor, neden durdu" neden koduyla gösterilir.
@@ -323,21 +326,21 @@ Süre hedefleri öneridir. DBOS eşit veya daha az kodla geçer ve upgrade senar
 
 ## 9. Çoklu ajan orkestrasyonu
 
-V1'de **tek lineer agent loop**. Ajanlar birbiriyle yalnız iş kayıtları ve outbox olayları üzerinden etkileşir (A bir talep kaydı açar, B'nin trigger'ı çalışır). Bu yol mevcut yetki, audit ve döngü korumasını kullanır.
+V1'de çoklu ajan orkestrasyonu için ayrı port veya motor yoktur. Ajanlar birbiriyle yalnız iş kayıtları, domain event'leri ve kuyruğa yazılan işler üzerinden etkileşir (A bir talep kaydı açar, B'nin trigger'ı çalışır). Bu yol mevcut yetki, audit ve döngü korumasını kullanır.
 
 **Bilinçli olarak V1'de yok:**
 
 - Ajandan ajana serbest sohbet, swarm, supervisor/planner hiyerarşisi
-- Alt ajan spawn etme ve paralel dallar
+- İş düzeyinde alt ajan hiyerarşisi ve paralel dallar (runtime'ın kendi alt ajan yeteneği bir bağdaştırıcı özelliğidir; V1 ona bağımlı olmaz, öneri)
 - Paylaşılan scratchpad belleği
 - DAG/saga motoru
 - Üçüncü taraf ajanlarla agent-to-agent protokolü, AG-UI
 - Ajanın kendi araç, prompt veya politika üretmesi
-- Ajanın ürettiği kodun çalıştırılması (izole worker PoC'si dışında)
+- Ajanın ürettiği kodun çalıştırılması (harici runtime'da yerleşik kod/kabuk araçları kapalıdır)
 
 Sınırlı bir istisna adayı (M5 sonrası): salt-okur "alt görev" çağrısı (ör. belge özetleme); aynı run bütçesi ve taint'i ile.
 
-Yeniden değerlendirme tetikleyicisi: eval'de tek döngünün context veya uzmanlaşma nedeniyle ölçülür biçimde yetersiz kalması.
+Yeniden değerlendirme tetikleyicisi: eval'de tek ajan döngüsünün context veya uzmanlaşma nedeniyle ölçülür biçimde yetersiz kalması.
 
 ---
 
@@ -347,7 +350,7 @@ Studio arayüzü M5'tir (D-055). Kilometre taşları [DELIVERY_ROADMAP](../roadm
 
 | Aşama | Kapsam |
 |---|---|
-| M1 | `AgentRuntime` ile uygulama içi asistan; `ProposedAction` ve inline onay (L1); henüz ajan tanımı arayüzü yok |
+| M1 | PoC-1 ile seçilen `AgentRuntime` bağdaştırıcısıyla uygulama içi asistan; `ProposedAction` ve inline onay (L1); henüz ajan tanımı arayüzü yok |
 | M2 | Pack v0 roller/izinler; ajan tanım şeması taslağı (öneri) |
 | M3 | Konfigürasyonla tanımlı ajanlar (ör. düşük stok, teklif takip); zamanlı, olay ve gelen e-posta tetikleri; durdurma, iptal, bütçe; risk kademeli politika ve taint |
 | M4 | Kullanım, bütçe ve plan görünümü (D-004); BYOK |
@@ -361,6 +364,7 @@ Agent Studio kod veya serbest script alanı sunmaz (D-003, D-070).
 ## Açık noktalar
 
 - Yüksek riskli alan tanımına hangi iş action'ları girer (D-053, DECISION_REVIEW Ek B)? Netleşene kadar şüpheli action onaylı sayılır (öneri).
+- Hangi `AgentRuntime` bağdaştırıcısı (veya iş türüne göre hangi ikisi) seçilecek (PoC-1, D-040)?
 - V1 için tek worker process yeterli mi, HA ne zaman?
 - Hangi ilk tool'lar `unsafe` sınıfında (e-posta sağlayıcısı seçimi belirler)?
 - Eşzamanlı run hedefi ve run başına süre (kapasite planı).

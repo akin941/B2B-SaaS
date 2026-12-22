@@ -1,5 +1,8 @@
 # 01 — Claude Agent SDK, Managed Agents, Messages API, ticari/hukuki koşullar, document capabilities, modeller
 
+> **Düzeltme (2026-12-22, owner geri bildirimi):** Bu nottaki "Claude dışı model desteklenmiyor" tespiti resmî destek ile teknik imkânı ayırmıyordu ve OpenRouter'ın Agent SDK entegrasyon rehberini içermiyordu. Güncel ve ayrıştırılmış değerlendirme: [16-agent-sdk-openrouter-reassessment.md](16-agent-sdk-openrouter-reassessment.md). İlgili satırlar aşağıda güncellendi.
+
+
 **Araştırma tarihi:** 2026-12-22. **Kapsam:** Phase 0 (kod yazılmadı, kurulum yapılmadı).
 **Etiketler:** `[VERIFIED]` = birincil kaynak bugün okundu (veya paket/metadata bugün indirildi). `[UNVERIFIED]` = ikincil kaynak, çıkarım, tahmin veya ölçülmemiş.
 Hiçbir şey çalıştırılmadı; "Supported" değerlendirmeleri dokümantasyona dayanır, davranış testi değildir.
@@ -68,8 +71,8 @@ Hiçbir şey çalıştırılmadı; "Supported" değerlendirmeleri dokümantasyon
 | Tenant isolation | Partially (bizim sorumluluğumuz) | Default'lar tehlikeli: `settingSources` verilmezse user/project/local settings, CLAUDE.md, hooks yüklenir; `~/.claude.json`, managed policy, auto memory `settingSources`'tan **bağımsız** yüklenir. Docs: "Do not rely on default query() options for multi-tenant isolation... run each tenant in its own filesystem". Gerekli: `settingSources: []`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, per-tenant `CLAUDE_CONFIG_DIR` + `cwd`, `strictMcpConfig`, egress rules. TS'te `env` subprocess env'ini **replace** eder (`...process.env` yayılırsa app secret'ları subprocess'e gider — çıkarım) | SDK/claude-code-features, SDK/hosting, SDK/typescript | VERIFIED (son parantez UNVERIFIED) |
 | Permission system | Supported | sıra: hooks → deny → ask → mode → allow → `canUseTool`. Modes: `default`, `dontAsk`, `acceptEdits`, `bypassPermissions`, `plan`, `auto`. **Allow edilmiş tool `canUseTool`'a hiç gelmez**; authorization `PreToolUse` hook'una veya tool handler'ın içine konmalı. `allowedTools`, `bypassPermissions`'ı kısıtlamaz. Custom tool `permission_policy: always_ask/always_deny` (TS) | SDK/permissions, SDK/custom-tools | VERIFIED |
 | Sandboxing | Partially | Bash sandbox (`sandbox` option), `sandbox-runtime` (bubblewrap/seatbelt), Docker hardening, gVisor, Firecracker rehberi. In-process custom tool'lar bizim process'imizde, sandbox dışında çalışır (çıkarım) | SDK/secure-deployment | VERIFIED (son cümle UNVERIFIED) |
-| Non-Claude modeller | **Not supported** | "Anthropic ... doesn't support routing Claude Code to non-Claude models through any gateway." | CC/llm-gateway | VERIFIED |
-| `ANTHROPIC_BASE_URL` → LiteLLM vb. (Claude modelleri) | Partially / Supported | Anthropic-format gateway desteklenen yapılandırma; 3rd-party gateway ürünü Anthropic tarafından endorse/audit edilmez. OpenRouter özelinde resmi beyan bulunmadı | CC/llm-gateway, CC/llm-gateway-protocol | VERIFIED (OpenRouter: UNVERIFIED) |
+| Non-Claude modeller | **Teknik olarak mümkün; Anthropic desteklemiyor** | Anthropic: "doesn't support routing Claude Code to non-Claude models through any gateway." Model değişkenleriyle gateway'deki başka modellere yönlenebilir; OpenRouter bunu belgeliyor ama yalnız Anthropic sağlayıcısıyla garanti ediyor. Ayrıntı: [not 16](16-agent-sdk-openrouter-reassessment.md) | CC/llm-gateway; OpenRouter rehberi | VERIFIED |
+| `ANTHROPIC_BASE_URL` → gateway (Claude modelleri) | Supported (gateway ürünü Anthropic tarafından endorse/audit edilmez) | Anthropic-format gateway desteklenen yapılandırma. OpenRouter kendi tarafında resmî bir Agent SDK entegrasyon rehberi yayımlıyor: [not 16](16-agent-sdk-openrouter-reassessment.md) | CC/llm-gateway, CC/llm-gateway-protocol; openrouter.ai/docs/guides/community/anthropic-agent-sdk | VERIFIED |
 | Telemetry (private deployment) | Dikkat | API-key + first-party'de metrics **default açık** (Anthropic + 3rd-party logging infra); `DISABLE_TELEMETRY=1` / `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. WebFetch domain check ayrıca kapatılır | CC/data-usage | VERIFIED |
 | System prompt | — | default "minimal" prompt; `claude_code` preset'in security/safety talimatlarını içermez | SDK/modifying-system-prompts | VERIFIED |
 
@@ -239,7 +242,7 @@ Kaynak: PL/about-claude/models/overview, PL/about-claude/pricing `[VERIFIED]`
 | Multi-tenant | zor (FS/config izolasyonu) | workspace/environment; self-hosted: tenant başına deployment | en doğal (app-level tenancy) |
 | ZDR | ZDR'li commercial API key ile mümkün | hayır (self-hosted + Legacy ZDR istisna) | evet (eligible feature'lar) |
 | Bedrock/Vertex/Foundry | evet | Bedrock beta; Google-managed Vertex/Foundry yok (self-hosted: hepsi) | evet |
-| Non-Claude | desteklenmiyor | self-hosted: lisans kısıtlı | bizim provider abstraction'ımız ile |
+| Non-Claude | gateway ile teknik olarak mümkün, Anthropic desteklemiyor (not 16) | self-hosted: lisans kısıtlı | bizim provider abstraction'ımız ile |
 | Effort to build | düşük başlangıç, yüksek hardening | düşük | orta-yüksek |
 | Uygun rol | izole dosya/kod görevleri | uzun async görevler, hassas olmayan veri | **core chat/business agent (öneri)** |
 
@@ -274,4 +277,4 @@ Claude-specific loop'u bile olsa kendi `AgentRuntime` interface'imizin arkasına
 5. ZDR eligibility kriterleri; Platform ZDR terms ve user_profile zorunluluğu bize uygulanır mı?
 6. Self-hosted Managed Agents: erişim, fiyat, müşteri on-prem senaryosu.
 7. **PoC ölçümleri:** Agent SDK gerçek RSS/CPU per session (tools kapalı); Türkçe scanned belge (e-fatura, irsaliye, GÇB benzeri) extraction doğruluğu ve sayfa başı gerçek maliyet; Tool Runner vs manual loop approval/suspend akışı.
-8. OpenRouter'ı `ANTHROPIC_BASE_URL` ile kullanmaya dair Anthropic beyanı bulunamadı.
+8. ~~OpenRouter'ı `ANTHROPIC_BASE_URL` ile kullanmaya dair Anthropic beyanı bulunamadı.~~ Düzeltildi: OpenRouter'ın kendi entegrasyon rehberi var; Anthropic tarafı gateway'leri genel olarak belgeliyor ama üçüncü taraf ürünleri endorse etmiyor. Bkz. [not 16](16-agent-sdk-openrouter-reassessment.md).

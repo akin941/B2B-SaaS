@@ -139,7 +139,7 @@ flowchart TB
 - Her şey çıkarılmaz (öneri): başlangıçta (M2) açık "hatırla" isteği ve seçili belge türleri; onaylanan kararlar M3 (öneri). Tüm konuşmaların otomatik madenciliği eval kanıtı olmadan açılmaz (maliyet ve zehirlenme riski).
 - Filtreler: §2 sınıfları, sır/kimlik bilgisi desenleri, `special` kategori, scope tutarlılığı (kaynaktan geniş görünürlük verilemez).
 - Güvenilmeyen kaynaktan (e-posta, belge, web) gelen fact kalıcı talimat veya procedural kayıt olamaz; `proposed` kalır (D-091). Prompt injection'ın kalıcılaşmasına karşı temel kapıdır.
-- Extraction çağrısına tool verilmez; gateway'den geçer ve ölçülür.
+- Extraction çağrısına tool verilmez; agent runtime gerektirmez, `ModelPort` üzerinden gateway'den geçer ve ölçülür ([RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md) §3).
 
 ### Deduplication ve çelişki
 
@@ -314,13 +314,11 @@ Golden set: gerçek veri içermeyen TR, EN ve karışık senaryolar; zamanla de�
 | Retrieval p95 (query embedding dahil / hariç) | < 300 ms / < 100 ms |
 | 1.000 yazma başına LLM + embedding maliyeti | Bütçe ile |
 
+PoC-7 yalnız M2'nin memory özelliğini kapılar; gecikirse M2'nin ana akışı etkilenmez ve memory M3'e kayar ([PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md)).
+
 PoC sırası (öneri): (1) Türkçe retrieval — casing, FTS + trigram + vector, en az iki embedding modeli; (2) yetki süzgeci ve sızıntı paketi; (3) supersession ve temporal sorular; (4) erasure cascade; (5) extraction kalitesi ve zehirlenme (injection korpusu).
 
 ---
-
-## Açık çelişkiler
-
-1. **M2 memory ve PoC-7 sırası.** [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) hybrid retrieval'ı M2 kapsamına alıyor, ama PoC-7'yi M3 önkoşulu olarak gösteriyor. Öneri: PoC-7'nin Türkçe retrieval ve yetki süzgeci kısmı M2'den önce koşsun.
 
 ## Açık noktalar
 

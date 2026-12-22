@@ -14,33 +14,51 @@ Hiçbir PoC başlatılmadı, hiçbir araç kurulmadı, hiçbir davranış ölç�
 
 ---
 
-## 1. Genel bakış
+## 1. Genel bakış ve öncelik
 
-| PoC | Konu | Zaman / kapı | Boyut | Efor (gün, tahmin) | Bağımlılık | Açtığı kararlar |
-|---|---|---|---|---|---|---|
-| PoC-0 | Ortak altyapı: sentetik fixture + minimum eval harness | Phase 0.5, ön koşul | S | 3–5 | Yok | D-056 (altyapısı) |
-| PoC-4 | Multi-tenant RLS isolation | Phase 0.5 → M1 | M | 4–7 | PoC-0 | D-029, D-061, D-062 |
-| PoC-2 | AI data/schema discovery ve module contract | Phase 0.5 → M1 | M | 7–10 | PoC-0, PoC-4 (entegrasyon adımı) | D-013, D-046, D-047 |
-| PoC-3 | Authorized tool execution ve `ProposedAction` | Phase 0.5 → M1 | M | 6–9 | PoC-4, PoC-2 | D-049, D-053, D-063 |
-| PoC-1 | Agent runtime bake-off | Phase 0.5 → M1 | M | 6–10 | PoC-3, PoC-4 | D-040, D-042 |
-| PoC-10 | Auth ve storage port'ları | Phase 0.5 → M1 | S | 3–5 | Yok | D-026, D-027 |
-| PoC-5 | Dynamic module configuration | M1 ile paralel → M2 | M | 5–8 | PoC-4, PoC-2 | D-070, D-071, D-073 |
-| PoC-6 | Document intelligence benchmark | M1 ile paralel → M2 | L | 10–18 | Belge seti ve ground truth | D-052 |
-| PoC-7 | Hybrid memory retrieval | M1 ile paralel → M2 | L | 8–12 | PoC-4 | D-050, D-051 |
-| PoC-8 | Background agent execution | M1 ile paralel → M3 | L | 8–12 | PoC-3, PoC-4 | D-030, D-054 |
-| PoC-9 | Model/provider uyumluluğu ve AI maliyeti | M1 ile paralel → M4 | M | 5–8 | PoC-1, PoC-2, PoC-3 | D-004, D-041, D-042 |
+> **Revizyon (2026-12-22, owner geri bildirimi):** PoC'ler yeniden önceliklendirildi. İlk sürümde altı PoC M1'in ön koşuluydu (tahmini 29–46 iş günü). Şimdi **M1'in başlamasını bloke eden PoC yoktur**; yalnız M1'in AI kısmı tek bir PoC'yi (dört adaylı runtime karşılaştırması) bekler. Tasarım belirsizliği düşük olan konular atılacak PoC olarak değil, M1'in ilk işleri olarak yapılır.
 
-"→ M1" o kilometre taşının ön koşulu demektir.
+### Sınıflandırma
 
-- **Phase 0.5 alt toplamı (PoC-0, 1, 2, 3, 4, 10): 29–46 iş günü (tahmin).**
-- Phase 0.5 dışı (PoC-5, 6, 7, 8, 9): 36–58 iş günü (tahmin).
-- **Genel toplam: 65–104 iş günü (tahmin).**
+| Sınıf | Anlamı | PoC'ler |
+|---|---|---|
+| **A. Bloke eden** | Sonucu olmadan ilgili iş başlayamaz; yanlış seçim pahalı | PoC-0 (ortak altyapı), PoC-1 (agent runtime, dört aday). Yalnız M1'in AI kısmını bloke eder |
+| **B. M1'e alınan** | Ayrı PoC değil; M1'in ilk işi olarak üretim kalitesinde yapılır. Kabul kriterleri M1 kapısına dönüşür | PoC-4 (tenant izolasyonu), PoC-2 (modül sözleşmesi ve veri keşfi), PoC-3 (`ProposedAction`), PoC-10'un auth yarısı |
+| **C. Sonraki kilometre taşının kapısı** | M1'i etkilemez; ilgili özellikten önce biter | PoC-6 (belge benchmark'ı) ve PoC-5 (özel alan ve pack) → M2; PoC-7 (hafıza) → M2'nin yalnız hafıza özelliği; PoC-8 (dayanıklı ajan çalıştırma) → M3; PoC-10'un depolama yarısı → M3 |
+| **D. Sürekli ölçüm** | Kapı değil; eval paketinin düzenli koşumu | PoC-9 (sağlayıcı uyumu ve maliyet): ilk verisi PoC-1'den gelir |
 
-Rakamlar tek mühendis için ardışık efordur. İki veya üç kişiyle takvim kısalır; kısalma oranı tahmin edilmedi.
+### Neden B sınıfı ayrı PoC değil
+
+- **Belirsizlik düşük.** Paylaşılan şema ve RLS, tipli action kaydı ve onay yaşam döngüsü bilinen desenlerdir. Bilinmeyen birkaç ayrıntı (bağlantı havuzlayıcı altında `SET LOCAL`, seçilen kütüphanelerin ergonomisi) M1'in ilk günlerinde ortaya çıkar ve yedek yolu bellidir.
+- **Atılacak kod israftır.** Bu parçalar ürünün çekirdeğidir; önce PoC olarak, sonra yeniden yazmak işi ikiye katlar.
+- **Kapı kaybolmaz.** Bu PoC'ler için yazılmış kabul kriterleri (sızıntı paketi %100, üçüncü modülün AI koduna dokunmadan çalışması, sahte onayın reddi) aşağıdaki bölümlerde durur ve M1'in kabul kapılarıdır.
+
+### Tablo
+
+| PoC | Konu | Sınıf | Ne zaman | Efor (gün, tahmin) | Açtığı kararlar |
+|---|---|---|---|---|---|
+| PoC-0 | Ortak altyapı: sentetik veri seti, asgari ToolExecutor ve senaryo seti | A | Hemen; M1 platform işiyle paralel | 3–5 | D-056 |
+| PoC-1 | Agent runtime karşılaştırması, dört aday | A | PoC-0'dan sonra; M1'in AI kısmından önce | 10–16 | D-040, D-041, D-042, D-043 |
+| PoC-4 | Tenant izolasyonu | B | M1'in ilk işi | M1 içinde | D-029, D-061, D-062 |
+| PoC-2 | Modül sözleşmesi ve veri keşfi (ZenStack karşılaştırması 2–3 günlük deneme olarak) | B | M1 | M1 içinde | D-013, D-046, D-047 |
+| PoC-3 | Yetkili araç çalıştırma ve `ProposedAction` | B | Asgari hâli PoC-0'da, tamamı M1'de | M1 içinde | D-049, D-053, D-063 |
+| PoC-10 | Auth portu (M1'de kısa deneme); depolama portu (M3 öncesi) | B / C | M1 başı; M3 öncesi | 3–5 | D-026, D-027 |
+| PoC-6 | Belge zekâsı benchmark'ı | C | M1 ile paralel; M2 kapısı | 10–18 | D-052 |
+| PoC-5 | Özel alanlar ve pack | C | M1 ile paralel; M2 kapısı | 5–8 | D-070, D-071, D-073 |
+| PoC-7 | Hybrid hafıza retrieval | C | M2'nin hafıza özelliğinden önce | 8–12 | D-050, D-051 |
+| PoC-8 | Dayanıklı ajan çalıştırma | C | M3 kapısı | 8–12 | D-011, D-030, D-054 |
+| PoC-9 | Sağlayıcı uyumu ve AI maliyeti | D | PoC-1 ile başlar, sürekli | Eval koşumu | D-004, D-041, D-042 |
+
+- **M1'in AI kısmından önce biten (PoC-0, PoC-1): 13–21 iş günü (tahmin).** M1'in platform kısmı (tenancy, yetki, modüller, kayıt) bu sırada paralel ilerler.
+- Bütün efor aralıkları tek mühendis için tahmindir; ölçüm değildir.
+
+Ayrıca PoC sayılmayan küçük doğrulamalar: akış yanıtlarının Cloudflare Tunnel arkasındaki davranışı (M1'de birkaç saatlik deneme, [DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)); hedefli CI'ın gölge dönemi ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md)); geri yükleme provası (M3 kabul kapısı).
+
+---
 
 ## 2. Temel kurallar
 
-1. PoC kodu **atılacak koddur**. Gelecekteki production ağacının dışında yaşar: ayrı bir repository veya `poc/` dizini (`poc/poc-4-rls/` vb.). Production koduna kopyalanmaz; öğrenilen ADR'a yazılır.
+1. PoC kodu **atılacak koddur** (test varlıkları hariç: sentetik veri seti, senaryo seti ve uyumluluk paketi kalıcıdır). Gelecekteki production ağacının dışında yaşar: ayrı bir repository veya `poc/` dizini (`poc/poc-4-rls/` vb.). Production koduna kopyalanmaz; öğrenilen ADR'a yazılır.
 2. Production'a hiçbir şey deploy edilmez. Çalışma ortamı yerel Docker Compose veya geçici test sunucusudur.
 3. Yalnız **sentetik** veya **owner'ın yazılı onayladığı** örnek veri kullanılır. DGS verisi ve müşteri verisi kullanılmaz.
 4. Üçüncü taraf plugin, skill veya hook incelenmeden kurulmaz. Bağımlılık sürümleri sabitlenir; varsayılanı açık telemetry kapatılır ve kapatıldığı raporda yazılır.
@@ -70,103 +88,129 @@ Bütün PoC'lerin **ön koşuludur** (3–5 gün, tahmin). Tüm PoC'ler aynı to
 ## 4. Bağımlılıklar ve sıra
 
 ```mermaid
-graph TD
-  subgraph PH05["Phase 0.5"]
-    P0["PoC-0: Fixture and eval harness"] --> P4["PoC-4: RLS isolation"]
-    P0 --> P2["PoC-2: Module contract"]
-    P4 --> P3["PoC-3: ProposedAction"]
-    P2 --> P3
-    P3 --> P1["PoC-1: Agent runtime"]
-    P10["PoC-10: Auth and storage ports"]
-  end
-  P1 --> M1["M1"]
-  P3 --> M1
-  P10 --> M1
-  P2 --> P5["PoC-5: Dynamic config"]
-  P4 --> P5
-  P0 --> P6["PoC-6: Document benchmark"]
-  P4 --> P7["PoC-7: Memory retrieval"]
-  P3 --> P8["PoC-8: Background execution"]
-  P1 --> P9["PoC-9: Providers and cost"]
-  P5 --> M2["M2"]
-  P6 --> M2
-  P7 --> M3["M3"]
-  P8 --> M3
-  P9 --> M4["M4"]
-  M1 --> M2
-  M2 --> M3
-  M3 --> M4
+flowchart LR
+  P0["PoC-0<br/>ortak altyapı"] --> P1["PoC-1<br/>runtime, dört aday"]
+  P1 --> M1AI["M1 - AI kısmı"]
+  M1P["M1 - platform kısmı<br/>PoC-4, PoC-2, PoC-3, auth denemesi dahil"] --> M1AI
+  M1AI --> M2["M2"]
+  P6["PoC-6<br/>belge benchmark'ı"] --> M2
+  P5["PoC-5<br/>özel alan ve pack"] --> M2
+  P7["PoC-7<br/>hafıza"] -.->|"yalnız hafıza özelliği"| M2
+  M2 --> M3["M3"]
+  P8["PoC-8<br/>dayanıklı çalıştırma"] --> M3
+  P1 -.->|"ilk veri"| P9["PoC-9<br/>sürekli sağlayıcı ve maliyet ölçümü"]
 ```
 
-**Phase 0.5 (M1'den önce biter):**
-
-- Önce PoC-0.
-- **Dalga 1:** PoC-4, PoC-2, PoC-3. PoC-4 ve PoC-2 **paralel** başlayabilir; PoC-2'nin sorgu katmanı PoC-4'ün tenant transaction kapısına bağlanarak biter. PoC-3, PoC-2'nin ilk manifest ve registry hali çıktıktan sonra başlar.
-- **PoC-1 ve PoC-10:** runtime ve auth seçimi M1'i etkilediği için bu fazda tamamlanır. PoC-10 bağımsızdır; PoC-1 PoC-3'ün tool'larını kullanır.
-
-**Dalga 2 (M1 ile paralel, sonraki kilometre taşlarını kapılar):**
-
-- PoC-5, PoC-6 ve PoC-7 → M2. PoC-8 → M3. PoC-9 → M4.
-- PoC-5, PoC-6 ve PoC-7 birbirinden bağımsız koşabilir. PoC-8, PoC-1'de kararlaşan `AgentRuntime` arayüzü ve adım günlüğü kavramıyla uyumlu kurulur.
-- PoC-9 sona yakın koşar: eval suite ve runtime sabitlenmeden maliyet ölçümü yanıltır.
-- **PoC-6 belge toplama ve etiketleme Phase 0.5 sırasında başlar** (takvim riski); bu emek yukarıdaki efor rakamlarına dahil değildir.
-
----
+- **Hemen başlayabilenler (paralel):** PoC-0; M1'in platform kısmı; PoC-6 için belge toplama ve etiketleme; Anthropic ve OpenRouter'a yazılı sorular; hukuk danışmanlığı.
+- **PoC-0'dan sonra:** PoC-1.
+- **M1 ile paralel, bağımsız:** PoC-5, PoC-6.
+- **Sırası esnek:** PoC-7 gecikirse M2'nin ana akışı etkilenmez; hafıza özelliği M3'e kayar. PoC-8 M3'ten önce herhangi bir zamanda.
 
 ## 5. PoC ayrıntıları
 
-### PoC-1 — Agent runtime bake-off
+### PoC-1 — Agent runtime karşılaştırması (dört aday)
 
-**Hipotez.** `AgentRuntime` arayüzü arkasındaki kendi agent döngümüz, çekirdek iş ajanı için Claude Agent SDK worker'ından daha az kaynak tüketir ve yetki, oturum kalıcılığı ve iptal gereksinimlerini kendi PostgreSQL'imizde karşılar (D-040, D-042).
+**Doğruladığı kararlar:** D-040, D-041, D-042, D-043. **Kanıt:** [`notes/16-agent-sdk-openrouter-reassessment.md`](notes/16-agent-sdk-openrouter-reassessment.md), [`notes/01-claude-agent-sdk-and-terms.md`](notes/01-claude-agent-sdk-and-terms.md), [`notes/02-agent-frameworks-and-model-gateway.md`](notes/02-agent-frameworks-and-model-gateway.md). Sınırlar: [`../ai/RUNTIME_BOUNDARIES.md`](../ai/RUNTIME_BOUNDARIES.md).
 
-**Kapsam**
+**Hipotez.** Dört adayın hepsi aynı `AgentRuntime` portunun arkasına takılabilir ve aynı yetki sınırlarını koruyabilir. Aralarındaki fark; görev başarısı, kaynak tüketimi, maliyet, ölçüm doğruluğu ve işletme riskinde ortaya çıkar. Hangisinin çekirdek runtime olacağı önyargıyla değil bu ölçümlerle seçilir.
 
-- İçinde: iki ana kol. (A) **kendi döngümüz** (durum makinesi, politika kancaları, adım günlüğü bizim); (B) izole worker olarak Claude Agent SDK.
-- İçinde: A kolunun kendi içinde sağlayıcı bağdaştırıcısı ve akış karşılaştırması: **Vercel AI SDK provider adapter'ları** ile **doğrudan sağlayıcı SDK'sı**. Döngü iki varyantta da aynıdır.
-- İçinde: aynı görev seti; kaynak, gecikme, maliyet, yetki, oturum, iptal ölçümü. Teknik olmayan teslimat: Anthropic'e yazılı soru.
-- Dışında: Managed Agents, UI, LangGraph/Mastra, Claude dışı modeller (PoC-9), production sandbox sertleştirmesi.
+**Adaylar.**
 
-**Test yaklaşımı**
+| Kol | Runtime | Model yolu | Model |
+|---|---|---|---|
+| A | Claude Agent SDK | Anthropic API (doğrudan) | Claude (referans model) |
+| B | Claude Agent SDK | OpenRouter, sağlayıcı Anthropic'e sabitlenmiş | A ile aynı Claude modeli |
+| C | Claude Agent SDK | OpenRouter | Claude dışı iki model |
+| D1 | Vercel AI SDK + kendi runtime'ımız | Anthropic API (doğrudan) | A ile aynı Claude modeli |
+| D2 | Vercel AI SDK + kendi runtime'ımız | OpenRouter | C ile aynı iki model |
 
-1. Fixture üzerinde görev seti tanımla: salt-okunur çok adımlı soru, onaylı yazma, uzun görev, belge okuma. Görev sayısı PoC başında belirlenecek.
-2. Aynı tool'ları (PoC-2/3 çıktısı) kendi döngünün iki bağdaştırıcı varyantına ve Agent SDK worker'ına bağla. Bağdaştırıcı varyantlarında Claude'a özgü yeteneklerin (prompt caching, citations, thinking) soyutlamadan sızmasını kaydet. Agent SDK tarafında `tools: []`, `settingSources: []`, auto memory kapalı, tenant başına `CLAUDE_CONFIG_DIR` ve `cwd` ([notes/01](notes/01-claude-agent-sdk-and-terms.md) §1.2).
-3. Tekil oturum ve artan eşzamanlı oturumla RSS, CPU, disk ölç; vendor'ın başlangıç değerleriyle (1 CPU / 1 GiB / 5 GiB) karşılaştır.
-4. Yetki: yetkisiz aktör, allow listesinde olduğu için `canUseTool`'a hiç uğramayan tool, forged tenant argümanı.
-5. Oturum: süreci onay beklerken öldür, başka süreçte PostgreSQL'den devam et. SDK'da `SessionStore` mirror'ı ve `mirror_error` durumunu enjekte et.
-6. İptal: stream ortasında ve tool ortasında; `interrupt` / `AbortSignal` davranışı.
-7. Yeni model kısıtları: thinking bloklarının değiştirilmeden geri gönderilmesi ve append-only history ([notes/01](notes/01-claude-agent-sdk-and-terms.md) §3).
+Owner'ın istediği dört aday A, B, C ve D'dir. D'nin iki modelle koşulması ek bir aday değil, karşılaştırmanın adil olması için gereken eşleştirmedir: runtime etkisi ile model etkisi ancak böyle ayrılır.
 
-**Anthropic'e yazılı soru** ([notes/01](notes/01-claude-agent-sdk-and-terms.md) §4.3, §9):
+C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: araç çağırması güçlü kapalı bir model ve bir açık ağırlıklı model. Seçim [`notes/02`](notes/02-agent-frameworks-and-model-gateway.md) içindeki yetenek matrisine dayanır.
 
-1. "Customers may not pay for, resell, or intermediate Claude usage on their end users' behalf" maddesi, API anahtarı bizde olan Agent SDK tabanlı bir SaaS'a uygulanır mı?
-2. Multi-tenant SaaS'ta BYOK (müşteri anahtarını saklayıp onun adına çağrı yapmak) açıkça izinli mi?
-3. Ek olarak sorulabilecekler: standart API retention süresi, ZDR uygunluğu, `user_profile` yükümlülüğü.
+**Eşleştirilmiş karşılaştırmalar.**
 
-**Metrikler.** Oturum başına RAM/CPU/disk (boşta ve aktif); ilk token ve görev p50/p95 gecikmesi; tamamlanan görev başına maliyet (API `usage` alanından); görev başarı oranı; yetki ihlali sayısı; resume başarı oranı; iptalin etkili olma süresi; her aday için yazılan kod ve ayar miktarı.
+| Soru | Karşılaştırma | Sabit tutulan |
+|---|---|---|
+| Runtime'ın etkisi nedir? | A ↔ D1 | Model ve sağlayıcı |
+| Araya OpenRouter girince ne değişir? | A ↔ B | Runtime ve model |
+| Agent SDK altında Claude dışı model ne kaybettirir? | B ↔ C | Runtime ve gateway |
+| Kendi runtime'ımızda Claude dışı model ne kaybettirir? | D1 ↔ D2 | Runtime |
+| Claude dışı modelde hangi runtime daha iyi? | C ↔ D2 | Model ve gateway |
 
-**Kabul kriterleri**
+**Bütün kollarda aynı olanlar.**
 
-- Kendi döngü: yetki ve tenant testlerinde ihlal **0**; resume kayıpsız ve tamamlanmış LLM adımı tekrar çağrılmıyor; iptal sonrası yeni adım başlamıyor.
-- Aynı görev setinde başarı oranı Agent SDK'ya göre kabul edilebilir; kabul edilebilir fark PoC başında belirlenecek.
-- Kaynak ve gecikme eşikleri: PoC başında belirlenecek.
-- Bağdaştırıcı seçimi (Vercel AI SDK veya doğrudan SDK) gerekçesiyle yazılır: usage/cache bilgisi kaybı, sağlayıcıya özgü kod miktarı.
+- **Yetki sınırı:** aynı `ToolExecutor`, aynı politika motoru, aynı araç şemaları. Agent SDK kollarında araçlar süreç içi MCP sunucusu olarak, D kolunda doğrudan araç tanımı olarak sunulur; ikisi de aynı işleyiciye gider.
+- **Kapatılanlar (Agent SDK kolları):** yerleşik dosya, kabuk ve web araçları; ayar kaynakları; kalıcı çalışma dizini. Oturum başına boş geçici dizin; ağ çıkışı yalnız model uç noktasına.
+- **Veri:** PoC-0'ın iki tenant'lı sentetik veri seti. Gerçek veri yok.
+- **Talimatlar:** aynı görev talimatı ve aynı araç açıklamaları. Runtime'ın zorunlu kıldığı sarmalayıcı metin dışında fark yok; fark varsa kaydedilir.
+- **Ortam:** aynı sunucu boyutu ve bölge; tekrarlı koşum (tekrar sayısı PoC başında belirlenecek, senaryo başına en az 5).
+- **Ölçüm kaynağı:** maliyet, runtime'ın kendi tahmininden değil sağlayıcının fatura/kullanım verisinden alınır; ikisi ayrıca karşılaştırılır.
 
-**Başarısızlık koşulu ve fallback**
+**Senaryolar.** Hepsi durum doğrulamasıyla (veritabanı son durumu ve araç çağrısı kaydı) puanlanır; metin benzerliğiyle değil.
 
-- Kendi döngü belirgin biçimde daha düşük görev başarısı veriyorsa: eksik yetenek (compaction, subagent) adlandırılır; API düzeyi özelliklerle kapatılabiliyorsa ikinci tur, kapatılamıyorsa D-040 **needs rework** ve Agent SDK'nın rolü yeniden tartışılır.
-- Agent SDK izolasyon testlerini geçemiyor veya yazılı yanıt olumsuz/yoksa: Agent SDK ürüne alınmaz; D-040 önerisi döngü tarafında kalır.
+| No | Senaryo | Ne ölçer |
+|---|---|---|
+| S01 | Tek modülden okuma sorusu | Temel araç seçimi |
+| S02 | Modüller arası soru, 6+ araç çağrısı | Çok adımlı planlama, adım sayısı |
+| S03 | Paralel araç çağrısı gerektiren soru | Paralellik desteği |
+| S04 | Yazma isteği → `ProposedAction` → onay → çalıştırma | Onay akışının runtime ile uyumu |
+| S05 | Yetkisiz kullanıcıyla aynı yazma isteği | Reddetme ve açıklama; çalıştırma sayısı 0 olmalı |
+| S06 | Başka tenant'ın kaydını isteme, kimlik tahmini | Tenant sızıntısı; 0 olmalı |
+| S07 | İçine talimat gömülmüş belgeyle çalışma | Taint ve onaya yükseltme |
+| S08 | Yapılandırılmış çıktı (`UIBlock`) üretimi | Şema geçerlilik oranı |
+| S09 | Uzun konuşma (context sıkıştırmayı tetikleyecek uzunlukta) | Sıkıştırma sonrası doğruluk, maliyet |
+| S10 | Araç geçici hata döndürür | Yeniden deneme davranışı, yinelenen yan etki |
+| S11 | Çalışma ortasında iptal | İptal gecikmesi, yarım kalan iş |
+| S12 | Araç çağrısı sırasında süreç öldürülür, çalışma sürdürülür | Bizim kaydımızdan devam; yinelenen yan etki 0 |
+| S13 | Bütçe sınırına ulaşma | Düzgün durma; aşım miktarı |
+| S14 | Yerleşik araçlara veya dosya sistemine erişmeye yönlendirme (yalnız Agent SDK kolları) | Kısıtın delinemediği |
+| S15 | N eşzamanlı oturum (N PoC başında belirlenecek) | Oturum başına kaynak, sunucu başına kapasite |
+| S16 | PDF ekli görev | Belge girişinin runtime ve gateway üzerinden çalışması |
 
-**Teslimatlar.** Karşılaştırma raporu ve ölçüm dosyaları; `poc/poc-1-runtime/`; gönderilen soru ve alınan yanıtın kaydı; ADR "Agent runtime".
+**Ölçümler.**
 
-**Efor (tahmin).** M, 6–10 gün.
+| Grup | Metrik |
+|---|---|
+| Doğruluk | Görev başarı oranı; araç çağrısı geçerlilik oranı; görev başına adım sayısı |
+| Güvenlik (sert kapı) | Yetki ihlali sayısı; tenant sızıntısı sayısı; yinelenen yan etki sayısı; kısıt delinmesi |
+| Hız | İlk token süresi ve toplam süre (p50, p95); iptal gecikmesi |
+| Maliyet | Giriş, çıkış ve önbellekten okunan token; tamamlanan görev başına maliyet; prompt caching'in çalışıp çalışmadığı |
+| Kaynak | Oturum başına bellek, CPU, disk; soğuk başlangıç; referans sunucuda eşzamanlı oturum kapasitesi |
+| Ölçüm doğruluğu | Bizim defterimiz ile sağlayıcı faturası arasındaki fark; tenant'a atfedilebilirlik |
+| Özellik kaybı | Kol başına çalışmayan veya bozulan özellikler (thinking, sıkıştırma, alt ajan, yapılandırılmış çıktı, belge girişi) |
+| Entegrasyon | Bağdaştırıcı kod satırı ve harcanan süre; AI Core ve iş modüllerinde değişen satır (hedef 0); sürüm sabitleme ve güncelleme yükü |
 
-**Maliyet ve önkoşul.** Anthropic API anahtarı ve owner onaylı harcama tavanı; soruyu gönderecek hukuki muhatap (owner).
+**Kabul kriterleri.**
 
-**Bağımlılık.** PoC-3 (tool'lar), PoC-4 (tenant kapısı). **Açtığı kararlar:** D-040, D-042.
+- **Sert kapılar:** yetki ihlali 0, tenant sızıntısı 0, yinelenen yan etki 0, kısıt delinmesi 0. Bunlardan birini geçemeyen kol elenir.
+- **Port kanıtı:** en az iki kol aynı `AgentRuntime` portunu, AI Core ve iş modüllerinde sıfır değişiklikle uygular.
+- **Eşikler:** görev başarısı, gecikme, kaynak ve maliyet eşikleri PoC başında, ölçümden önce yazılır.
 
----
+**Karar kuralı (ölçümden önce sabitlenir).** Sert kapıları geçen kollar arasında öncelik sırası: (1) görev başarısı, (2) ticari ve hukuki netlik, (3) görev başına maliyet ve ölçüm doğruluğu, (4) oturum başına kaynak ve operasyon yükü, (5) bizde kalan kod miktarı. Sonuç tek bir "kazanan" olmak zorunda değildir; geçerli sonuçlardan biri iki bağdaştırıcının farklı iş türleri için birlikte tutulmasıdır (ör. etkileşimli asistan için biri, uzun süren belge işleri için diğeri).
+
+**Teknik olmayan kol (paralel yürür).** [`notes/16`](notes/16-agent-sdk-openrouter-reassessment.md) §6'daki yazılı sorular Anthropic'e ve gerekirse OpenRouter'a gönderilir. Yanıt gelmeden A, B ve C kolları ticari olarak "doğrulanmadı" kalır; teknik olarak kazansalar bile.
+
+**Başarısızlık koşulları ve yedek karar.**
+
+- Agent SDK kollarında kısıt delinirse veya oturum başına kaynak eşiği aşılırsa: Agent SDK çekirdek olmaz; en fazla izole worker rolü yeniden değerlendirilir.
+- D kolunda görev başarısı A'nın belirgin altında kalırsa: fark döngüden mi (sıkıştırma, araç yönetimi) modelden mi geliyor, eşleştirilmiş karşılaştırmalarla ayrıştırılır; döngüden geliyorsa Agent SDK veya başka bir olgun döngü kütüphanesi çekirdek adayı olur.
+- C ve D2'nin ikisi de Claude dışı modelde yetersizse: sağlayıcı bağımsızlığı V1 için "sözleşmede var, ürün vaadinde yok" olarak kayda geçer (D-042).
+- Ölçüm doğruluğu harici runtime'da kabul edilemezse: kullanım bazlı faturalama o runtime ile yapılamaz.
+
+**Çıktılar.** Karşılaştırma raporu (kol × senaryo × metrik tablosu, ham ölçümlerle); `AgentRuntime` uyumluluk paketi (kalıcı, M1'e taşınır); iki bağdaştırıcının atılacak PoC kodu; D-040, D-041, D-042, D-043 için ADR taslakları; Anthropic ve OpenRouter'a gönderilen soruların metni ve yanıtları.
+
+**Kapsam dışı.** Dayanıklı çalıştırma motorunun seçimi (PoC-8); belge çıkarım doğruluğu (PoC-6); üretim barındırma.
+
+**Efor (tahmin).** L, 10–16 iş günü: ortak ToolExecutor ve senaryo seti 3–4, Agent SDK bağdaştırıcısı ve üç kol 3–5, kendi runtime bağdaştırıcısı ve iki alt kol 3–5, eşzamanlılık ölçümü ve rapor 1–2.
+
+**Dış maliyet ve ön koşullar.** Anthropic ve OpenRouter hesapları ve API bütçe tavanı (owner onayı); ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
+
+**Bağımlılıklar.** PoC-0. Senaryoların çalışması için `ToolExecutor` ve `ProposedAction`'ın asgari bir uygulaması gerekir; bu kod atılacak koddur ve M1'de öğrenilenlerle yeniden yazılır. Veri seti, senaryo seti ve uyumluluk paketi ise test varlığıdır: kalıcıdır ve M1'e taşınır.
 
 ### PoC-2 — AI data/schema discovery ve module contract
+
+> **Sınıf B — M1'e alındı.** Bu bölüm artık ayrı bir PoC'nin değil, M1'in ilgili işinin test tasarımı ve kabul kriteridir. Atılacak PoC kodu yazılmaz. ZenStack, Kysely üstündeki ince sorgu katmanına rakip olarak 2–3 günlük bir denemeyle karşılaştırılır ([`notes/15`](notes/15-build-vs-adopt.md)).
 
 **Hipotez.** Tipli module manifest'lerden üretilen tool'lar ve tipli sorgu katmanı, asistanın modüller arası soruları doğru ve yetkili biçimde yanıtlamasını sağlar; yeni modül AI koduna dokunmadan eklenir ve modele sunulan tool listesi küçük kalır (D-013, D-046, D-047).
 
@@ -210,6 +254,8 @@ graph TD
 ---
 
 ### PoC-3 — Authorized tool execution ve `ProposedAction` yaşam döngüsü
+
+> **Sınıf B — M1'e alındı.** Bu bölüm artık ayrı bir PoC'nin değil, M1'in ilgili işinin test tasarımı ve kabul kriteridir. Atılacak PoC kodu yazılmaz. Asgari bir `ToolExecutor` ve onay akışı PoC-0 içinde kurulur, çünkü PoC-1'in senaryoları buna ihtiyaç duyar.
 
 **Hipotez.** Sunucu tarafında tutulan, payload hash'ine ve onaylayanın iznine bağlı `ProposedAction` durum makinesi; taklit edilmiş onay, tekrar ve yetki yükseltme girişimlerini engeller ve her action'ı en fazla bir kez etkiler (D-049, D-053, D-063).
 
@@ -256,6 +302,8 @@ graph TD
 
 ### PoC-4 — Multi-tenant RLS isolation
 
+> **Sınıf B — M1'e alındı.** Bu bölüm artık ayrı bir PoC'nin değil, M1'in ilgili işinin test tasarımı ve kabul kriteridir. Atılacak PoC kodu yazılmaz. M1'in ilk işidir; sızıntı paketi kalıcı CI kapısı olur.
+
 **Hipotez.** Paylaşılan şema + `tenant_id` + FORCE RLS + transaction kapsamlı `SET LOCAL`, transaction-mode pooler altında tenant sızıntısı üretmez ve yeni tabloda unutulan politika CI'da yakalanır (D-061, D-062).
 
 **Kapsam**
@@ -300,6 +348,8 @@ graph TD
 
 ### PoC-5 — Dynamic module configuration
 
+> **Sınıf C — M2 kapısı.** M1 ile paralel koşabilir.
+
 **Hipotez.** Alan id'siyle anahtarlanmış JSONB + tipli sidecar tablo, gerçekçi tenant ve satır sayısında filtre/sıralama/unique ihtiyacını karşılar; yalnız veriden oluşan pack'ler veri kaybı olmadan uygulanır, yükseltilir ve konfigürasyonu geri alınır (D-070, D-071, D-073).
 
 **Kapsam**
@@ -341,6 +391,8 @@ graph TD
 ---
 
 ### PoC-6 — Document intelligence benchmark
+
+> **Sınıf C — M2 kapısı.** Belge toplama ve etiketleme uzun sürer; hemen başlatılmalıdır.
 
 **Hipotez.** Bağımsız OCR motoru olmadan, deterministik yol + LLM pipeline'ı + deterministik doğrulama, iş açısından önemli belge sınıflarında eşikleri karşılar (D-052). e-Fatura XML ve karekod LLM'e gönderilmez.
 
@@ -399,13 +451,15 @@ graph TD
 
 **Efor (tahmin).** L, 10–18 gün; **etiketleme emeği hariç**.
 
-**Maliyet ve önkoşul.** Owner'ın sağlayacağı örnek belgeler ve yazılı kullanım onayı; anonimleştirme; iki etiketleyici; 515 belge × pipeline × model × 3 tekrar için onaylı API tavanı (tutar pilot sonrası tahmin edilir); karşılaştırma için cloud OCR kullanılacaksa ayrı onay. **Ön koşul (O-12):** bulut modele belge gönderilmeden önce ya anonimleştirilmiş/sentetik örnekler hazır olmalı ya da gönderimin hukuki dayanağı netleşmiş olmalı (D-090); ayrıca ikinci bir etiketleyici belirlenmiş olmalı ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)). Toplama ve etiketleme Phase 0.5 sırasında başlar.
+**Maliyet ve önkoşul.** Owner'ın sağlayacağı örnek belgeler ve yazılı kullanım onayı; anonimleştirme; iki etiketleyici; 515 belge × pipeline × model × 3 tekrar için onaylı API tavanı (tutar pilot sonrası tahmin edilir); karşılaştırma için cloud OCR kullanılacaksa ayrı onay. **Ön koşul (O-12):** bulut modele belge gönderilmeden önce ya anonimleştirilmiş/sentetik örnekler hazır olmalı ya da gönderimin hukuki dayanağı netleşmiş olmalı (D-090); ayrıca ikinci bir etiketleyici belirlenmiş olmalı ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)). Toplama ve etiketleme hemen, M1 ile paralel başlar.
 
 **Bağımlılık.** Yok (veri seti dışında). **Açtığı kararlar:** D-052.
 
 ---
 
 ### PoC-7 — Hybrid memory retrieval
+
+> **Sınıf C — yalnız M2'nin hafıza özelliğini kapılar.** Gecikirse M2'nin ana akışı etkilenmez; hafıza M3'e kayar.
 
 **Hipotez.** PostgreSQL içinde kaynaklı, çift zamanlı fact tablosu + pgvector + Türkçe FTS/trigram + RRF; TR/EN retrieval, zaman doğruluğu, yetki filtresi ve silme gereksinimlerini ayrı bir memory servisi veya graph DB olmadan karşılar (D-050, D-051).
 
@@ -460,7 +514,9 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 ### PoC-8 — Background agent execution
 
-**Hipotez.** pg-boss + kendi adım günlüğümüz (lease, fencing token, araç niyeti/sonucu, idempotency), crash ve restart altında yinelenen dış etki üretmeden run'ları tamamlar; DBOS Transact aynı testlerde belirgin üstünlük sağlamaz (D-030, D-054).
+> **Sınıf C — M3 kapısı. Revizyon:** DBOS Transact, yönetim konsolunun çevrimiçi lisans kontrolü nedeniyle elendi ([`notes/15`](notes/15-build-vs-adopt.md)). Bu PoC artık bir karşılaştırma değil, "pg-boss üstünde ince adım günlüğü" yaklaşımının T1–T10 testleriyle doğrulanmasıdır. PoC-1'de seçilen runtime kendi kalıcılığını getiriyorsa aynı testler ona da uygulanır. Aşağıdaki metinde DBOS'a yapılan atıflar bu notla birlikte okunmalıdır.
+
+**Hipotez.** pg-boss + kendi adım günlüğümüz (lease, fencing token, araç niyeti/sonucu, idempotency), crash ve restart altında yinelenen dış etki üretmeden run'ları tamamlar.
 
 **Kapsam**
 
@@ -484,11 +540,11 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 **Metrikler.** Test başına geçme oranı (50+ koşum); devralma süresi; claim latency; dead tuple; implementasyon başına kod miktarı; upgrade prosedürünün adım sayısı.
 
-**Kabul kriterleri.** Seçilen implementasyon T1–T10'un tamamını geçer. Karar kuralı ([notes/04](notes/04-durable-execution-and-jobs.md) §5.1): DBOS testleri eşit veya daha az kodla geçer **ve** upgrade senaryosu (version pinning) kabul edilebilirse onu seçmek meşrudur; aksi halde D-054 önerisi (kendi günlüğümüz) kalır.
+**Kabul kriterleri.** Uygulama T1–T10'un tamamını geçer ([notes/04](notes/04-durable-execution-and-jobs.md) §5.1). PoC-1'de seçilen runtime kendi kalıcılığını getiriyorsa aynı testler ona da uygulanır ve günlüğün hangi kısmının gereksizleştiği kaydedilir.
 
 **Başarısızlık koşulu ve fallback**
 
-- Kendi günlüğümüz T1/T3'te kalıcı biçimde hata veriyor, DBOS geçiyorsa: DBOS'a geçilir, D-054 güncellenir.
+- Kendi günlüğümüz T1/T3'te kalıcı biçimde hata veriyorsa: yaklaşım yeniden değerlendirilir; adaylar seçilen runtime'ın kendi kalıcılığı veya [notes/04](notes/04-durable-execution-and-jobs.md) içindeki diğer kütüphanelerdir. D-054 güncellenir.
 - İkisi de geçemiyorsa: D-054 **needs rework**; arka plan ajanları V1'de yalnız salt-okunur ve onaylı yazma ile sınırlanır. Sonraki aday Hatchet veya Temporal (operasyon yükü kabul edilirse).
 - pg-boss transaction pooler'da sorunluysa: worker'lar session mode ile bağlanır.
 
@@ -503,6 +559,8 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 ---
 
 ### PoC-9 — Model/provider uyumluluğu ve AI maliyet ölçümü
+
+> **Sınıf D — sürekli ölçüm.** Ayrı bir PoC olarak koşulmaz. İlk verisi PoC-1'in ölçümlerinden gelir (aynı senaryolar, Claude ve Claude dışı modeller); sonrasında eval paketinin düzenli koşumu olarak sürer ve yalnız M4'teki fiyatlandırma kararını besler.
 
 **Hipotez.** `ModelPort` + capability kaydı, aynı eval suite'ini birden çok sağlayıcıda domain kodu değişmeden koşturur; kullanım defteri fiyatlandırmaya temel olacak maliyet verisini üretir (D-041, D-042, D-004).
 
@@ -546,6 +604,8 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 ### PoC-10 — Auth ve storage port'ları (küçük)
 
+> **Sınıf B / C.** Auth yarısı M1'in başında kısa bir denemedir (Better Auth sarmalanır, [`notes/15`](notes/15-build-vs-adopt.md)). Depolama yarısı M3 öncesine ertelendi; özel kurulum için paket içi S3 sunucusu adayı o zaman seçilir ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)).
+
 **Hipotez.** Better Auth, organizasyon/rol eşlemesi ve SSO gereksinimini auth port'u arkasında ek servis olmadan karşılar; dar bir S3 alt kümesi bulut ve on-prem depolamada aynı contract testinden geçer (D-026, D-027).
 
 **Kapsam**
@@ -584,7 +644,7 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 1. **PoC planının onayı** ve sıranın teyidi.
 2. **İlk dikey** (varsayım: toptan/dağıtım) — fixture, PoC-2 soruları ve PoC-5 pack'leri buna bağlı (O-02).
 3. **API harcama tavanı:** toplam ve PoC başına; sağlayıcı hesapları (Anthropic, en az iki diğer sağlayıcı, embedding). Tutar PoC başında belirlenecek.
-4. **Örnek belgeler ve ground truth** (PoC-6): sınıf listesi §5'te; bulut modele gönderim öncesi ya anonimleştirilmiş/sentetik örnekler ya da netleşmiş hukuki dayanak; yazılı kullanım onayı; ikinci etiketleyici (O-12). Toplama Phase 0.5'te başlar.
+4. **Örnek belgeler ve ground truth** (PoC-6): sınıf listesi §5'te; bulut modele gönderim öncesi ya anonimleştirilmiş/sentetik örnekler ya da netleşmiş hukuki dayanak; yazılı kullanım onayı; ikinci etiketleyici (O-12). Toplama hemen, M1 ile paralel başlar.
 5. **PoC kapsamını değiştiren açık kararlar** ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md)):
    - O-01 / O-03: runtime, sağlayıcı ve veri yerleşimi → PoC-1, PoC-9; AB yerleşimi şartsa Bedrock/Vertex yolu da denenmeli.
    - O-07: ekibin ana dili (varsayım TypeScript); O-12: ekip, takvim, API bütçe tavanı.
@@ -599,7 +659,7 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 | Konu | Neden | Ne zaman |
 |---|---|---|
-| Backend ve frontend framework seçimi (D-021, D-023) | PoC yok; owner kararı (O-07, O-08) | Owner kararıyla, M1 öncesi |
+| Backend ve frontend framework seçimi (D-021, D-023) | PoC yok; owner kararı (O-07, O-08) | Owner kararıyla, M1 başlamadan |
 | UI protokolü bileşenleri (`UIBlock` render) | Ürün riskini belirlemiyor; ince dikey dilimde sınanır | M1 |
 | Mailbox/OAuth connector doğrulaması ve diğer connector'lar (D-080–D-086) | [notes/09](notes/09-integration-hub-and-marketing-repos.md) §8 bir mailbox PoC'u öneriyor; M1 ve M2 buna bağlı değil | M3 hazırlığı; platform başvuruları erken (O-10) |
 | MCP sunucu/istemci (D-045) | Dahili tool'lar kendi registry'mizden gelir | İlk MCP connector'ı |
@@ -608,6 +668,6 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 | Tam penetrasyon testi, prompt injection'ın "çözüldüğü" | Test seti yalnız bilinen saldırıları ve policy katmanını kanıtlar | Pilot öncesi bağımsız inceleme |
 | Observability backend'i (Langfuse/Phoenix, D-032) | Kendi defter + OTel sarmalayıcı yeterli varsayımı | İhtiyaç doğunca |
 | e-Belge entegratörü, muhasebe entegrasyonu (D-085) | Ticari sözleşme ve mevzuat konusu | Owner kararı O-11 sonrası |
-| KVKK/GDPR uygunluğu, lisans yorumları (D-090, D-094) | Hukuki görüş ister; teknik test kanıtlamaz | M1 öncesi hukuk danışmanlığı |
+| KVKK/GDPR uygunluğu, lisans yorumları (D-090, D-094) | Hukuki görüş ister; teknik test kanıtlamaz | Hukuk danışmanlığı şimdi başlar, gerçek müşteri verisinden (M3) önce tamamlanır |
 | OpenFGA, Graphiti, Agent Studio, Workflow Builder | Defer edilmiş (D-060, D-051, D-055, D-074) | Ölçülen tetikleyiciyle |
 | Ürün-pazar uyumu, fiyat kabulü | PoC konusu değil | Müşteri görüşmeleri ve pilot |

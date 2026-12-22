@@ -8,7 +8,7 @@ Her bölüm bir teknoloji seçimini karşılaştırır: tablo, öneri (karar kim
 - `[UNVERIFIED]` = ikincil kaynak, çıkarım veya bakılmamış.
 - Varsayımlar (D matrisi): ekip 1–3 kişi + AI kodlama ajanları, ana dil TypeScript, V1'de bulut LLM, özel kurulumda dışa çıkış izinli.
 
-**İçindekiler:** [1 Backend](#1-backend) · [2 Agent runtime](#2-agent-runtime) · [3 Multi-tenancy](#3-multi-tenancy) · [4 Authorization](#4-authorization) · [5 Jobs / durable execution](#5-jobs-ve-durable-execution) · [6 Memory](#6-memory) · [7 Entegrasyon](#7-entegrasyon) · [8 Document intelligence](#8-document-intelligence) · [9 Frontend](#9-frontend) · [10 Model gateway](#10-model-gateway-ve-provider-matrisi) · [11 Sürümler](#11-stack-sürüm-tablosu)
+**İçindekiler:** [1 Backend](#1-backend) · [2 Agent runtime](#2-agent-runtime) · [3 Multi-tenancy](#3-multi-tenancy) · [4 Authorization](#4-authorization) · [5 Jobs / durable execution](#5-jobs-ve-durable-execution) · [6 Memory](#6-memory) · [7 Entegrasyon](#7-entegrasyon) · [8 Document intelligence](#8-document-intelligence) · [9 Frontend](#9-frontend) · [10 Model gateway](#10-model-gateway-ve-provider-matrisi) · [11 Sürümler](#11-stack-sürüm-tablosu) · [12 Deployment](#12-deployment-seçenekleri) · [13 CI ve merge train](#13-ci-ve-merge-train-seçenekleri)
 
 ## 1. Backend
 
@@ -43,41 +43,52 @@ Kanıt: [N06](notes/06-stack-backend-frontend.md)
 
 ## 2. Agent runtime
 
-| Seçenek | Loop nerede | Olgunluk / lisans | State | Provider | Onay / yetki | Ana sorun | Sonuç |
-|---|---|---|---|---|---|---|---|
-| Claude Agent SDK | Bizim container'da CLI subprocess | 0.x, günlük release; proprietary (TS) | Yerel disk + best-effort DB mirror | Yalnız Claude | hooks + `canUseTool` (allow edilen tool oraya gelmez) | Session başına process (1 CPU / 1 GiB / 5 GiB başlangıç); multi-tenant için çok opt-out | Yalnız izole worker PoC'si |
-| Claude Managed Agents (hosted) | Anthropic | Beta; servis | Anthropic | Claude | Tool confirmation | ZDR/HIPAA uygun değil; $0,08/session-hour + token | Core olmaz |
-| Managed Agents self-hosted | `cma-server` + Postgres | Talebe bağlı erişim; binary-only lisans | Bizim Postgres | Lisansla kısıtlı | — | Deployment başına tek tenant; binary müşteriye dağıtılamaz | Core olmaz |
-| Kendi döngümüz + doğrudan sağlayıcı SDK'sı (Claude: Messages API) | Bizim process | Messages GA; Tool Runner beta; SDK Apache-2.0 | Tamamen bizim | Kendi abstraction'ımızla | Tamamen bizim | Persistence, retry, metering'i biz yazarız | PoC-1 adayı (a) |
-| Vercel AI SDK Core 7 | Bizim process | Apache-2.0; 19 ayda 3 major | Core'da yok | Çok sayıda adapter | `toolApproval` (HMAC imzası experimental) | String model ID hosted gateway'e gider; client onayı taklit edilebilir | PoC-1 adayı (b): döngümüzün altında adapter + akış |
-| LangGraph JS | Bizim process | MIT; 1.8.1 | `PostgresSaver` checkpoint | LangChain paketleri | `interrupt()` | Lock-in; resume'da node baştan çalışır | Başlangıçta alınmaz |
-| Mastra | Bizim process | Apache-2.0 + `ee/`; 1.91.0 | Storage + snapshot | Model router + AI SDK | `requireApproval` | RBAC/FGA EE'de; EE dağıtım koşulu | Alınmaz |
-| OpenAI Agents SDK | Bizim process | MIT; 0.x | `Session` arayüzü | OpenAI native; diğerleri beta adapter | `needsApproval` | Tracing varsayılan OpenAI'a export | Alınmaz |
+**Ön seçim yapılmaz (D-040).** Çekirdek runtime'ı dört adaylı PoC-1 belirler. Ne kendi döngümüzü yazıyoruz ne de bir adayı baştan eliyoruz (D-106). Runtime her durumda `AgentRuntime` portunun arkasındadır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
 
-**Döngü bizim; adapter katmanını PoC-1 seçer**
+### Dört aday, beş eksen
 
-| | (a) Doğrudan sağlayıcı SDK'ları | (b) Vercel AI SDK bileşenleri |
+| Eksen | A: Agent SDK + Anthropic | B: Agent SDK + OpenRouter + Claude | C: Agent SDK + OpenRouter + Claude dışı | D: Vercel AI SDK + kendi runtime'ımız |
+|---|---|---|---|---|
+| Runtime bağımlılığı | Claude Code binary'si (kapalı lisans) | Aynı | Aynı | Apache-2.0 kütüphane, süreç içi döngü |
+| Model bağımlılığı | Claude | Claude | Yok: model override değişkenleri | Yok |
+| Resmî destek (Anthropic) | Tam | Gateway belgeli yol; üçüncü taraf gateway'i onaylamaz/denetlemez | **Desteklenmiyor** | Uygulanmaz |
+| Resmî destek (OpenRouter) | Uygulanmaz | Belgeli; yalnız Anthropic sağlayıcısıyla garanti | Mümkün, garantisiz | AI SDK için sağlayıcı paketi var |
+| Teknik uyumluluk | Referans davranış | `[UNVERIFIED]` ölçülmedi | `[UNVERIFIED]`: context penceresi, thinking, compaction, subagent model başına test ister | Sağlayıcı yetenekleri soyutlamadan sızar |
+| Ticari koşullar | Anthropic Commercial Terms + API anahtarı | Anthropic binary koşulları + OpenRouter + Model Terms | Aynı üçlü (model Claude olmasa da) | OpenRouter veya doğrudan sağlayıcı koşulları |
+
+Model kilidi teknik değil, destek ve garanti meselesidir; runtime bağımlılığı ise A, B ve C'de aynıdır ([N16](notes/16-agent-sdk-openrouter-reassessment.md)).
+
+**Ticari belirsizlik:** kendi API anahtarımızla SaaS içinde Agent SDK kullanmanın "ürünlerde Claude Code sunma" koşullarına girip girmediği açık değil; N16'nın okuması "girmez" yönünde `[UNVERIFIED]`. Agent SDK'yı ticari üründe OpenRouter üzerinden çalıştırmak Anthropic belgelerinde ne yasaklanmış ne öngörülmüş. İkisi için yazılı teyit gerekir (Ek B).
+
+### Ölçülecek farklar
+
+| Konu | Harici runtime (A–C) | Süreç içi döngü (D) |
 |---|---|---|
-| Döngü (durum makinesi, politika kancaları, adım günlüğü) | Bizim | Bizim |
-| Adapter ve akış | Sağlayıcı başına biz yazarız | Hazır adapter ve stream |
-| Güçlü yan | Claude'a özgü yetenekler kayıpsız | Çok sağlayıcıda daha az bakım |
-| Risk | N sağlayıcı × parse/format/usage bakımı | Özellikler `providerOptions`'a sızar; major churn |
-| Dayanak | [N01](notes/01-claude-agent-sdk-and-terms.md) | [N02](notes/02-agent-frameworks-and-model-gateway.md) |
+| Süreç ve kaynak | Oturum başına alt süreç (başlangıç 1 CPU / 1 GiB / 5 GiB) | API/worker süreci içinde |
+| Durum | Yerel disk; bizim kayıt esas | Bizim kayıtlarımız |
+| Ölçüm | `ModelPort` atlanır; sağlayıcı verisiyle mutabakat | Her çağrı defterde |
+| Yetki | `ToolExecutor` (süreç içi MCP); yerleşik araçlar kapatılır | `ToolExecutor` |
+| Hazır gelen | Döngü, sıkıştırma, alt ajan, kancalar | Döngü, stop condition, onay sinyali, MCP client |
 
-**Öneri (D-040, D-042, D-049):** Kendi agent döngümüz `AgentRuntime` arayüzü arkasında; oturum durumu PostgreSQL'de. Model çağrıları `ModelPort` + capability registry üzerinden; adapter ve akış için (a) mı (b) mi kullanılacağına PoC-1 karar verir. Onay, bütçe, audit ve `ProposedAction` yaşam döngüsü bizimdir; "executed" durumunu yalnız backend yazar. Claude Agent SDK yalnız izole belge/araştırma worker'ı olarak, PoC-1 ve Anthropic'ten yazılı teyit sonrası; MCP SDK v1 istediği için kendi bağımlılığıyla kalır (D-045).
+PoC-1 aynı senaryo, araç, yetki sınırı ve ölçümleri kullanır; D kolu runtime ve model etkisini ayırmak için iki yolla koşar (D1 Anthropic, D2 OpenRouter). Ayrıntı: [PROOF_OF_CONCEPT_PLAN](PROOF_OF_CONCEPT_PLAN.md). D-040'ın test edilecek varsayımı: sohbette süreç içi döngü, uzun belge/araştırma işlerinde Agent SDK uygun çıkabilir; iki bağdaştırıcının birlikte yaşaması geçerli sonuçtur.
 
-**Onay politikası (D-053):** risk kademeli (taslak → satır içi onay → geri alınabilir otomasyon → bütçeli otonom), motor modelin dışında; connector ile dış sisteme yazma varsayılan olarak onaylı. Kullanım politikasındaki yüksek riskli alanlarda insan onayı tenant tarafından kapatılamaz; kapsam netleşmeli (Ek B).
+### PoC-1 dışındaki seçenekler
 
-**Yeniden değerlendirme koşulları**
+| Seçenek | Not | Durum |
+|---|---|---|
+| `@openrouter/agent` 1.3.2 (Apache-2.0, "Beta") | Hazır döngü, OpenRouter'a bağlı; derinlemesine incelenmedi | Not edildi |
+| Claude Managed Agents (hosted / self-hosted) | Beta, ZDR dışı / tek tenant, binary müşteriye dağıtılamaz | Core olmaz |
+| LangGraph JS 1.8.1 (MIT) | Checkpoint + `interrupt`; resume'da node baştan | Başlangıçta alınmaz |
+| Mastra 1.91.0 (Apache-2.0 + `ee/`) | RBAC/FGA Enterprise'da | Alınmaz |
+| OpenAI Agents SDK 0.25.0 (MIT) | Tracing varsayılan OpenAI'a; non-OpenAI adapter beta | Alınmaz |
 
-- Çok günlük, paralel dallı, crash-resume zorunlu akışlar ortaya çıkarsa LangGraph veya Workflow DevKit.
-- AG-UI / A2UI / MCP Apps: üçüncü taraf agent/istemci bağlama veya dinamik cross-platform UI ihtiyacı doğarsa.
-- Anthropic "Customers may not ... intermediate Claude usage" maddesini netleştirince Agent SDK rolü (owner sorusu O-01).
-- Uzun, hassas veri içermeyen async işler için Managed Agents ileride opsiyon.
+**Ortak kurallar (D-042, D-049, D-053):** model bağımsızlığı ile kalite garantisi ayrıdır (Tier 1 eval'den geçen modeller, Tier 2 en-iyi-çaba). `ProposedAction`, onay, bütçe ve audit bizimdir; "executed" yalnız backend yazar. Yüksek riskli alanlarda insan onayı tenant tarafından kapatılamaz.
 
-**Implementasyon uyarıları:** yeni Claude modellerinde thinking blokları geri gönderilirken history değiştirilmemeli; forced `tool_choice` 400 döner. SDK maliyet alanları faturalamada kullanılamaz.
+**Yeniden değerlendirme koşulları:** PoC-1 sonucu; Anthropic yazılı yanıtı; her major runtime sürümü (uyumluluk paketi); çok günlük dallı akış ihtiyacı (LangGraph/Workflow).
 
-Kanıt: [N01](notes/01-claude-agent-sdk-and-terms.md), [N02](notes/02-agent-frameworks-and-model-gateway.md)
+**Implementasyon uyarıları:** thinking blokları geri gönderilirken history değiştirilmemeli; forced `tool_choice` yeni modellerde 400; SDK maliyet alanları faturalamada kullanılamaz; AI SDK'da bazı callback hataları sessizce yutulur, checkpoint `prepareStep` ve executor içinde alınır `[VERIFIED]`.
+
+Kanıt: [N16](notes/16-agent-sdk-openrouter-reassessment.md), [N15](notes/15-build-vs-adopt.md), [N01](notes/01-claude-agent-sdk-and-terms.md), [N02](notes/02-agent-frameworks-and-model-gateway.md). N16, N01 ve N02'nin iki tespitini düzeltir.
 
 ## 3. Multi-tenancy
 
@@ -116,15 +127,17 @@ Kanıt: [N05](notes/05-authz-tenancy-supabase.md), [N08](notes/08-erp-metadata-r
 
 | Model | Güçlü | Zayıf | Ek servis | Sonuç |
 |---|---|---|---|---|
-| Uygulama içi RBAC + data scope + az condition | Tek DB, anında revocation, SQL ile filtreleme | Motoru biz yazarız | Yok | **Öneri** |
+| Uygulama içi RBAC + data scope + az condition (model) | Tek DB, anında revocation, SQL ile filtreleme | Org ağacı, sorgu çevirisi ve açıklama bizde | Yok | **Öneri** |
 | PostgreSQL RLS | Tenant sınırını DB zorlar | İş yetkisini taşımaz; SQL injection'da GUC değiştirilebilir | Yok | İkinci savunma hattı |
 | OpenFGA (ReBAC) | Paylaşım, hiyerarşi | Tuple senkronu; ~1.000 nesne üstünde list filtering pratik değil | Server + datastore | Defer |
 | SpiceDB (ReBAC) | ZedToken ile consistency | Ayrı servis, senkron | Var | OpenFGA'nın en güçlü alternatifi |
 | Cerbos (stateless PDP) | PlanResources → sorgu filtresi; veri senkronu yok | 1.0 öncesi | PDP | Seçilmedi |
-| CASL (in-process) | Hafif TS; Prisma where üretimi | ORM'e bağlı | Yok | Day one için kullanılabilir |
+| **CASL** (in-process, sarmalanarak) | Koşul ağacı (`rulesToAST`), `because()` gerekçesi `[VERIFIED]` | Kysely çevirisi bizim; fiilen tek geliştirici | Yok | **Politika motoru (port arkasında)** |
 | Hybrid (ileride) | Kaba scope SQL'de, paylaşım ReBAC'ta | Dual-write (outbox) | Var | Geçiş yolu |
 
-**Öneri (D-060, D-062, D-063, D-064):** `permission = module.resource.action`; scope = own / team / department / organization; tek organizasyon ağacı (tüzel kişi → şube → departman → ekip), rol ataması isteğe bağlı olarak bir alt ağaca bağlanır; kodda tanımlı küçük condition kataloğu; tek politika motoru; "neden erişebiliyor" ekranı; deploy ile senkron izin kataloğu. Katmanlar: API guard → domain service `authorize()` → repository scope filtresi → RLS (yalnız tenant). Agent "kullanıcı adına" = kullanıcı ∩ ajan; otonom ajan = açıkça atanmış service identity. Destek erişimi süreli, gerekçeli, tenant onaylı; break-glass ayrı yol (iki kişi onayı, otomatik bildirim, sonradan inceleme) (D-064). Audit: alan düzeyinde değişiklik kaydı; prompt, model yanıtı, belge ve hafıza içeriği log/audit'e kopyalanmaz (D-065).
+**Öneri (D-060, D-062, D-063, D-064):** `permission = module.resource.action`; scope = own / team / department / organization; tek organizasyon ağacı (tüzel kişi → şube → departman → ekip), rol ataması isteğe bağlı olarak bir alt ağaca bağlanır; kodda tanımlı küçük condition kataloğu; tek politika motoru: CASL sarmalanarak (organizasyon ağacı, sorgu koşuluna çeviri ve açıklama bizde); "neden erişebiliyor" ekranı; deploy ile senkron izin kataloğu. Katmanlar: API guard → domain service `authorize()` → repository scope filtresi → RLS (yalnız tenant). Agent "kullanıcı adına" = kullanıcı ∩ ajan; otonom ajan = açıkça atanmış service identity. Destek erişimi süreli, gerekçeli, tenant onaylı; break-glass ayrı yol (iki kişi onayı, otomatik bildirim, sonradan inceleme) (D-064). Audit: alan düzeyinde değişiklik kaydı; prompt, model yanıtı, belge ve hafıza içeriği log/audit'e kopyalanmaz (D-065).
+
+**Kimlik doğrulama (D-026):** Better Auth `IdentityProvider` portu arkasında sarmalanır (MIT; SSO/SCIM paketleri gerçek IdP'lerle test edilmedi); yedek Keycloak. Authorization kaynağı yapılmaz; organizasyon, rol ve ajan kimliği kendi tablolarımızda. Seçim M1 başında kısa denemeyle doğrulanır (PoC-10). Risk: sık güvenlik sürümü ve Vercel sahipliği `[VERIFIED]`.
 
 **Yeniden değerlendirme koşulları (OpenFGA/SpiceDB)**
 
@@ -133,15 +146,15 @@ Kanıt: [N05](notes/05-authz-tenancy-supabase.md), [N08](notes/08-erp-metadata-r
 - Çok seviyeli organizasyon/iş ortağı grafı SQL ile bakılamaz hale gelirse.
 - Birden çok bağımsız servis aynı authz'ye ihtiyaç duyarsa.
 
-Kanıt: [N05](notes/05-authz-tenancy-supabase.md)
+Kanıt: [N05](notes/05-authz-tenancy-supabase.md), [N15](notes/15-build-vs-adopt.md)
 
 ## 5. Jobs ve durable execution
 
 | Araç | Lisans | PostgreSQL dışında bileşen | Model | Tenant fairness | On-prem (yargı) | Sonuç |
 |---|---|---|---|---|---|---|
 | pg-boss | MIT (Pro console ücretli) | Yok | Queue | `groupConcurrency` (queue bazlı) | Çok iyi | **Kuyruk için öneri** |
-| Kendi step journal (pg-boss üstünde) | Bizim | Yok | Persisted state machine | Postgres'te slot/bütçe | Çok iyi | **V1 durable execution** |
-| DBOS Transact | MIT (Conductor proprietary) | Yok | Step journal library | Partitioned queue, rate limit | İyi (Conductor'sız) | PoC rakibi |
+| İnce run journal (pg-boss üstünde) | Bizim | Yok | Yalnız agent run durumu | Postgres'te slot/bütçe | Çok iyi | **V1 durable execution** |
+| DBOS Transact | MIT (Conductor proprietary) | Yok (Conductor ayrı) | Step journal library | Partitioned queue, rate limit | Konsol çevrimiçi lisans kontrolü ister | **Elendi** |
 | Graphile Worker | MIT (Pro proprietary) | Yok | Queue | Sınırlı `[UNVERIFIED]` | İyi (4 saat lock) | Seçilmedi |
 | BullMQ | MIT (groups Pro) | Redis (veya yeni PG backend) | Queue + flows | Yalnız Pro | Orta | Seçilmedi |
 | Trigger.dev v4 | Apache-2.0 | 8+ servis | Task run | Çok güçlü | Zayıf | Mimari referans |
@@ -152,20 +165,22 @@ Kanıt: [N05](notes/05-authz-tenancy-supabase.md)
 | Vercel Workflow SDK + PG world | Apache-2.0 | Yok (compiler transform) | Replay journal | Yok | Zayıf-orta | "Reference implementation" |
 | Absurd / OpenWorkflow | Apache-2.0 | Yok | Step checkpoint | `[UNVERIFIED]` | İyi ama pre-1.0 | Tasarım referansı |
 
-**Öneri (D-030, D-031, D-054, D-011):** pg-boss olağan iş, zamanlama ve agent run uyandırma için (`JobQueue` arayüzü arkasında, pin'li). Agent run'lar için kendi adım günlüğü (lease, fencing token, araç niyeti/sonucu, idempotency key) `AgentRunExecutor` arkasında; kapsam tek lineer agent loop. Olaylar PostgreSQL içinde transactional outbox. DBOS aynı testlerle PoC-8'de yarışır; eşit veya daha az kodla geçer ve upgrade senaryosu kabul edilirse seçmek meşrudur.
+**Öneri (D-030, D-031, D-054, D-011):** pg-boss olağan iş, zamanlama ve agent run uyandırma için (`JobQueue` arkasında, pin'li). Onun üstünde ince adım günlüğü, `AgentRunExecutor` arkasında; kapsam yalnız agent run durumu (lease, fencing token, araç niyeti/sonucu, idempotency key). Genel amaçlı workflow motoru (replay, versioning, timer, fan-out) yazılmaz. DBOS, yönetim konsolunun çevrimiçi lisans kontrolü yüzünden elendi. PoC-1'de seçilen runtime kendi kalıcılığını getirirse günlük daha da incelir; PoC-8 bu yaklaşımı doğrular.
+
+**Outbox yerine pg-boss (D-011):** olay, iş verisiyle aynı transaction'da pg-boss'un transaction bağdaştırıcısı (hazır Kysely adapter'ı) ve publish/subscribe ile yazılır; ayrı outbox tablosu ve relay yazılmaz. Bizde: tipli olay zarfı, tüketici tarafında yineleme koruması, gerekirse `domain_event` geçmişi (tamamlanan job silinir). Connection pooler altındaki davranış `[UNVERIFIED]`.
 
 Hiçbir araç dış side effect için exactly-once vermez: at-least-once + idempotent effect; olmuyorsa `unknown` durumu ve insan onayı.
 
 **Yeniden değerlendirme koşulları** (biri yeterli)
 
-- Dallanan/paralel adım, child workflow veya saga ihtiyacı.
+- Dallanan/paralel adım, child workflow veya saga ihtiyacı (journal genel workflow motoruna dönüşüyorsa durulur).
 - Journal/lease kodunda tekrarlayan production hataları.
 - Kuyruk yükü OLTP ile birlikte Postgres'i zorluyor (claim latency, dead tuples).
 - Çok node'lu HA ve ölçekte fairness.
 
-Aday sırası: DBOS → Hatchet → Temporal.
+Aday sırası: Temporal veya Hatchet (control plane kabul edilirse). DBOS ancak lisans kontrolü koşulu değişirse yeniden açılır.
 
-Kanıt: [N04](notes/04-durable-execution-and-jobs.md)
+Kanıt: [N04](notes/04-durable-execution-and-jobs.md), [N15](notes/15-build-vs-adopt.md)
 
 ## 6. Memory
 
@@ -207,7 +222,7 @@ Kanıt: [N03](notes/03-memory-and-retrieval.md)
 
 **MCP'nin rolü (D-045):** MCP, birinci sınıf bir connector türü ve dışa sunum biçimlerinden biridir; dahili araçlar kendi action kaydımızdan gelir (D-013). SDK v2; spec 2026-07-28 stateless ve kırıcı. Multi-tenant kullanım için bizim eklememiz gerekenler: tenant başına server kaydı ve admin onayı, tool allowlist + hash pinning, kendi risk sınıflandırmamız (annotation'a güvenilmez), token passthrough yasağı, SSRF/egress filtresi, SaaS'ta stdio yasağı, audit ve kill switch. Google, AI ajanları için 2027-02-01'den itibaren Google MCP'yi zorunlu kılıyor.
 
-**Öneri (D-080, D-081, D-082, D-083):** Build. Connector sözleşmesine connector başına veri politikası eklenir (LLM'e girebilir mi, saklama süresi, türetilmiş veri TTL'i, provenance). Credential AES-256-GCM; tenant başına sarılı veri anahtarı (envelope encryption), tenant silmede anahtar imhası, rotasyon (D-092); anahtar yoksa sistem başlamaz. İki e-posta kimliği (şirket/agent ve kullanıcı delegated) ayrı bağlantıdır. Aşamalar (D-083): M3'te Microsoft 365 (delegated), IMAP/SMTP, bir e-belge entegratörü; M5'te Gmail yalnız gönderim + `drive.file`, Telegram, Trendyol/WooCommerce, bir ödeme sağlayıcısı; uzun onay başvuruları erken başlar.
+**Öneri (D-080, D-081, D-082, D-083):** Protokol için `openid-client` sarmalanır, bağlantı yaşam döngüsü ince katman olarak bizde ([N15](notes/15-build-vs-adopt.md)); hazır platform satın alınmaz. Connector sözleşmesine connector başına veri politikası eklenir (LLM'e girebilir mi, saklama süresi, türetilmiş veri TTL'i, provenance). Credential AES-256-GCM; tenant başına sarılı veri anahtarı (envelope encryption), tenant silmede anahtar imhası, rotasyon; şifre metni biçimi için hazır kütüphane sarmalanır (aday AWS Encryption SDK, raw keyring; çevrimdışı davranış `[UNVERIFIED]`) (D-092); anahtar yoksa sistem başlamaz. İki e-posta kimliği (şirket/agent ve kullanıcı delegated) ayrı bağlantıdır. Aşamalar (D-083): M3'te Microsoft 365 (delegated), IMAP/SMTP, bir e-belge entegratörü; M5'te Gmail yalnız gönderim + `drive.file`, Telegram, Trendyol/WooCommerce, bir ödeme sağlayıcısı; uzun onay başvuruları erken başlar.
 
 **Platform kısıtları sözleşmeyi belirler:** Google türetilmiş veriyi 30 günle sınırlar; LinkedIn API verisi varsayılan olarak AI girdisi olamaz; Slack kalıcı index yasaklar; Meta/LinkedIn/Google restricted onayları uzun sürer.
 
@@ -288,20 +303,36 @@ Kanıt: [N06](notes/06-stack-backend-frontend.md), [N02](notes/02-agent-framewor
 
 | Seçenek | Lisans / tür | Özel kurulum | Virtual key / budget | Ana risk | Sonuç |
 |---|---|---|---|---|---|
-| Kendi `model-gateway` modülü + sağlayıcı adapter'ları (AI SDK veya doğrudan SDK; PoC-1) | Bizim | Evet | Bizim | Fiyat tablosu bakımı | **Öneri** |
-| OpenRouter | SaaS | Yok | Var | API erişimi "reselling" yasağı; BYOK hatasında krediye düşme | Opsiyonel adapter / müşteri BYOK |
-| LiteLLM proxy | MIT + enterprise; Python | Sidecar | Var (Postgres zorunlu) | Ele geçirilmiş yayın, güvenlik geçmişi | Gömülmez |
-| Portkey gateway | MIT | Evet | OSS'te routing; governance hosted | Yayın temposu düşük | Gömülmez |
-| Bifrost | Apache-2.0, Go | Evet | Var | Bazı özellikler enterprise | Gömülmez (müşteri gateway'i olabilir) |
+| İnce `model-gateway` modülü + benimsenen adapter'lar | Bizim + kütüphane | Evet | Bizim | Fiyat tablosu bakımı | **Öneri** |
+| OpenRouter | SaaS | Yok | Var (workspace, management API) | Tek aracı; API yeniden satışı yasak | Aday platform sağlayıcısı; müşteri BYOK |
+| LiteLLM proxy | MIT + enterprise; Python | Sidecar | Var (Postgres zorunlu) | Ele geçirilmiş yayın, güvenlik geçmişi | Ayrı servis olarak alınmaz |
+| Portkey gateway | MIT | Evet | OSS'te routing | Ek servis; sahiplik değişimi | Ayrı servis olarak alınmaz |
+| Bifrost | Apache-2.0, Go | Evet | Var | Ek servis; bildirilen kimliksiz RCE `[UNVERIFIED]` | Alınmaz (müşteri gateway'i olabilir) |
 | Vercel AI Gateway | SaaS | Yok | Var | BYOK hatasında Vercel key'ine fallback | Varsayılan yapılmaz |
 | Cloudflare AI Gateway | SaaS | Yok | Spend limit `[UNVERIFIED]` | Dış bağımlılık | Seçilmedi |
 | Helicone ai-gateway | GPL-3.0, beta | Evet | — | Bakım durmuş görünüyor `[UNVERIFIED]` | Seçilmedi |
 
-**Öneri (D-041, D-042, D-043, D-044):** Monolith içinde `model-gateway`: anahtar kasası, yönlendirme, ölçüm, bütçe rezervasyonu, capability registry. "Claude-first, sözleşmeyle taşınabilir": Tier 1 tam test, Tier 2 en-iyi-çaba. BYOK'tan platform key'ine sessiz fallback yasak. Abonelik (Pro/Max) kimlik bilgisiyle üçüncü taraf hizmet verilmez (Validated). OpenRouter üstüne platform-managed model kurulmadan önce yazılı teyit (O-09).
+### OpenRouter koşulları ve özellikleri
 
-**Yeniden değerlendirme koşulları:** müşteri kendi gateway'ini isterse OpenAI-compatible base URL ile bağlanır; OpenRouter yazılı teyidi gelirse rolü yeniden bakılır.
+Tümü [N16](notes/16-agent-sdk-openrouter-reassessment.md), `[VERIFIED]`; yorum satırları hukuki görüş değildir.
 
-Kanıt: [N02](notes/02-agent-frameworks-and-model-gateway.md), [N01](notes/01-claude-agent-sdk-and-terms.md)
+| Konu | Bulgu |
+|---|---|
+| Terms §5.1 | Hizmeti kendi ürünümüze gömüp müşterilerimize sunmak **öngörülüyor**; Model Terms müşteriye aktarılır, müşteri ihlalinden biz sorumluyuz, askıya alma riski var |
+| Terms §7 | Modellere **API erişiminin** yeniden satışı ve rakip hizmet **yasak**: ham model erişimi, anahtar, token/kredi satılmaz |
+| Gri alan | AI kullanımını sağlayıcı birimine yakın kalemlerle faturalamak; fiyat modeli netleşince yazılı soru |
+| AB uç noktası | `eu.openrouter.ai`, Business (self-serve); istekler AB'de çözülür; hesap/fatura verisi ABD'de olabilir |
+| DPA | Standart sözleşme maddeleri (SCC) içerir (Business) |
+| Tenant ayrımı | Workspace başına anahtar, guardrail, bütçe; Management API ile programatik yönetim |
+| BYOK geri düşüşü | **Varsayılan "Use shared capacity"**: kendi anahtar hata verince OpenRouter kredisine düşer; "Never use shared capacity" seçeneğiyle kapatılır |
+| Ücret | Inference'a ek yok; kredi alımında kartla %5,5 (min $0,80); BYOK ayda $25.000'a kadar ücretsiz, sonrası %5 |
+| Veri politikası | Uç nokta başına ZDR / Safety Retention / Retention and Training; ZDR zorlanabilir |
+
+**Öneri (D-041, D-042, D-043, D-044):** İnce modül: tenant × ajan × görev yönlendirme politikası, kimlik bilgisi kasası (BYOK tenant ayrımı) ve kullanım defteri bizde; sağlayıcı adapter'ları ve yedeğe geçiş benimsenen kütüphanede veya aggregator'da. Katalog: models.dev anlık görüntüsü; faturalama fiyatı bizim tablomuz. İki yüz: süreç içi `ModelPort`, harici runtime için uç nokta izni. BYOK'ta paylaşılan kapasiteye düşme kapatılır; müşteriye ham model erişimi satılmaz. OpenRouter'ın birincil mi ikincil mi olacağı PoC-1 ve O-09'a bağlı (O-09 önerisi: PoC-1 aksini göstermezse OpenRouter birincil, doğrudan Anthropic hazır ikinci yol). Abonelik kimlik bilgisiyle üçüncü taraf hizmet verilmez (Validated).
+
+**Yeniden değerlendirme koşulları:** PoC-1/PoC-9 ölçümleri (OpenRouter kullanım verisinin faturalama doğruluğu dahil); müşteri kendi gateway'ini isterse OpenAI-compatible base URL; kalem kalem fiyatlandırma seçilirse §7 teyidi.
+
+Kanıt: [N16](notes/16-agent-sdk-openrouter-reassessment.md), [N15](notes/15-build-vs-adopt.md), [N02](notes/02-agent-frameworks-and-model-gateway.md), [RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)
 
 ### Claude ticari/veri notları (provider seçimini etkiler)
 
@@ -428,8 +459,98 @@ PostgreSQL notu: sayfa 19.0 ilk yayınını 2026-11-19 gösteriyor. PG19 yaklaş
 
 **Yeniden değerlendirme koşulları:** `typescript-eslint` ve diğer araçlar TS 7'yi destekleyince; PostgreSQL 19 olgunlaşınca (Türkçe stemmer güncellendiği için reindex gerekir); Drizzle 1.0 ve Prisma 8 GA olunca.
 
+## 12. Deployment seçenekleri
+
+Fiyatlar KDV hariç tahmindir; hiçbir kaynak kurulmadı.
+
+| Kriter | Hetzner + kendi PostgreSQL | Hetzner + dış yönetilen PostgreSQL | AWS Frankfurt (ECS + RDS) |
+|---|---|---|---|
+| Veritabanı işletimi | Bizim (yedek, PITR, upgrade, izleme) | Sağlayıcının | RDS |
+| Not | Hetzner'de yönetilen PostgreSQL yok `[VERIFIED]` | Ek alt işleyen + DB bağlantısı public internetten | Tek sağlayıcı içinde |
+| RPO / RTO `[UNVERIFIED]` | WAL arşiviyle ~1–5 dk / 30 dk–saatler | Single-AZ ~5 dk / onlarca dk–saatler | Multi-AZ ~0 / 1–5 dk |
+| pgvector | 1.0.0 mümkün | Doğrulanan 0.8.x | RDS 0.8.6, Aurora 0.8.2 |
+| Aylık tahmin `[UNVERIFIED]` | ~€110–120 + $25 Cloudflare Pro | Hesaplanmadı | ~$220–450 |
+| Sonuç | **Başlangıç önerisi** | Alternatif (ör. Ubicloud, Neon, Aiven, RDS) | Restore provası sürdürülemeyecekse daha dürüst seçenek |
+
+**Öneri (D-034, D-002):** Hetzner Cloud (Almanya) + Docker Compose + Cloudflare Tunnel. Pilotta tek sunucu; ilk ücretli müşteride app/db ayrı. Yedek iki depoya, biri Hetzner dışında; geri yükleme provası M3 kapısı. Özel kurulum aynı imzalı image'lar. Ayrıntı: [DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md).
+
+Hetzner notları: CX/CAX araştırma günü satışta değildi `[VERIFIED]`; Türkiye'de lokasyon yok; KVKK açısından yurt dışı aktarım `[UNVERIFIED]`.
+
+### Uygulamayı etkileyen Cloudflare sınırları
+
+| Sınır | Değer | Tasarım sonucu |
+|---|---|---|
+| İstek gövdesi | Free/Pro 100 MB `[VERIFIED]` | Büyük dosya presigned URL ile doğrudan depolamaya |
+| Proxy Read Timeout | 125 s; yalnız Enterprise değiştirir `[VERIFIED]` | SSE'de 15–30 s heartbeat (sayacı sıfırladığı çıkarım `[UNVERIFIED]`); uzun iş = job |
+| Tunnel buffering | SSE content-type şart `[UNVERIFIED]` | Gerçek zone'da test |
+| WAF / rate limit | OWASP kuralları Pro+; Free 1, Pro 2 rate kuralı `[VERIFIED]` | Tenant bazlı limit uygulamada |
+| Veri yerelliği | Data Localization yalnız Enterprise `[VERIFIED]` | Cloudflare alt işleyen listesine girer |
+| R2 | Versioning ve S3 Object Lock yok `[VERIFIED]` | Immutable yedek için tek başına yetmez |
+
+### Taşınabilirlik kuralları
+
+1. Ortam farkı yalnız konfigürasyonda; SPA ayarı runtime'da okunur.
+2. Yalnız S3 API'sinin ortak alt kümesi.
+3. Sunucu diskinde kalıcı durum yok (yalnız PostgreSQL ve nesne depolama).
+4. Domain kodunda sağlayıcı SDK'sı yok; Cloudflare header'ı okunmaz.
+5. Standart PostgreSQL; superuser veya yönetilen serviste olmayan eklenti/özellik yok.
+6. Altyapı kod olarak (OpenTofu); bir kez build, digest ile ilerletme, linux/amd64 birincil.
+
+**Yeniden değerlendirme koşulları:** restore provası düzenli yapılamıyorsa RDS; RTO taahhüdü < 1 saat ise DB standby, < 15 dk ise ikinci app sunucusu; müşteri AWS/sertifika şartı veya autoscale ihtiyacı ise AWS.
+
+Kanıt: [N13](notes/13-deployment-hetzner-cloudflare-aws.md)
+
+## 13. CI ve merge train seçenekleri
+
+### Hedefli (affected-only) katmanlar
+
+| Katman | Kapsam | Zaman |
+|---|---|---|
+| 0 Yerel | Tip, lint, ilgili testler | İşi bitirmeden |
+| 1 PR | Etkilenen birim/modül testleri + **tam** tenant sızıntı ve yetki paketi, sınır, sır, test-tamper | Her push |
+| 2 Tren | Birleşik ağaç: build, modüller arası, E2E duman, küçük eval | Her tren |
+| 3 Merge sonrası | Tam paket, image build | Her tren merge'i |
+| 4 Gecelik | Önbelleksiz tam koşum, tam eval, migration, kapı kontrolleri | Zamanlanmış |
+
+Turborepo `--affected` package düzeyinde seçer `[VERIFIED]`. Lockfile, CI, migration, RLS, yetki/tenancy, paylaşılan paket, manifest ve **bilinmeyen dosya** tam paketi zorlar. İlk haftalar gölge mod.
+
+### Yerleşik merge queue erişimi `[VERIFIED]`
+
+| Depo türü | Merge queue |
+|---|---|
+| Kişisel hesap, özel | Yok |
+| Organization Free/Team, özel | Yok |
+| Organization, public | Var |
+| Organization Enterprise Cloud, özel | Var |
+
+Özel depoda dal koruması, ruleset ve auto-merge için en az GitHub Pro gerekir `[VERIFIED]`.
+
+### Train seçenekleri
+
+| Seçenek | Maliyet | Artı | Eksi |
+|---|---|---|---|
+| Mergify Free | $0 (≤5 aktif contributor) `[VERIFIED]` | Batch + bisect hazır | Üçüncü taraf app'e yazma yetkisi; kişisel özel depo desteği `[UNVERIFIED]` |
+| Organization + Enterprise Cloud queue | $21/kullanıcı/ay `[VERIFIED]` | Yerleşik, speculative | Az koltukla satın alma koşulu `[UNVERIFIED]` |
+| Kendi train script'i | $0 | Bağımlılık yok | Zorlama zayıf; kuyruk aracına dönüşme riski |
+| Stacked PRs (GA, tüm planlar) | $0 `[VERIFIED]` | Bağımlı zincirleri atomik indirir | Bağımsız PR train'i olarak `[UNVERIFIED]` |
+| Trunk / Graphite / Aviator | $0 (≤5) / $40 / $20+ kullanıcı | Olgun ürünler | Kişisel depo desteği belirsiz veya ücretli |
+
+### Runner seçenekleri
+
+| Seçenek | Maliyet | Not |
+|---|---|---|
+| GitHub-hosted | Pro: ≈3.000 dk dahil; 2-core Linux $0,006/dk `[VERIFIED]` | Başlangıç önerisi |
+| Self-hosted (ephemeral VPS) | Bugün platform ücreti yok `[VERIFIED]` | İşletim yükü; kalıcı runner güvenlik riski |
+| Üçüncü taraf (Blacksmith, Depot, Namespace, Ubicloud) | Daha ucuz dakika | Blacksmith kişisel hesabı desteklemiyor `[VERIFIED]`; diğerleri kısmen `[UNVERIFIED]` |
+
+**Öneri (D-103, D-104, D-105):** Aşama 1: GitHub Pro, GitHub-hosted, train yok, hedefleme gölgede. Tren yaklaşık 10 ajan ölçeğinde: önce Mergify için 1 günlük deneme; olmazsa küçük script (seçim O-17). "Dal güncel olmak zorunda" kapalı; tek zorunlu kontrol `gate`; worker ajanlar merge edemez. Süre hedefleri ölçülmedi. Ayrıntı: [DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md).
+
+**Yeniden değerlendirme koşulları:** PR kapısı p90 > 10 dk, 4–5'ten fazla hazır PR veya haftada ≥1 "birlikte kırdı" → tren; kaçak sayısı > 0 → seçim kuralları; dakika/kuyruk verisi gerektirirse runner.
+
+Kanıt: [N14](notes/14-ci-velocity-and-agent-swarm.md)
+
 ## Açık çelişkiler
 
-Yalnız bir madde açık:
-
-- **Claude API veri saklama süresi:** [N01](notes/01-claude-agent-sdk-and-terms.md)'e göre retention sayfası "varsayılan olarak saklanmaz", Claude Code data-usage sayfası "30 gün" diyor; §10'daki matris yalnız ilkini aktarır. Sözleşme ve yazılı teyitle kapanacak: [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) Ek B.
+- **Claude API veri saklama süresi:** [N01](notes/01-claude-agent-sdk-and-terms.md)'e göre bir sayfa "varsayılan olarak saklanmaz", diğeri "30 gün" diyor ([DECISION_REVIEW](../architecture/DECISION_REVIEW.md) Ek B).
+- **Agent SDK'nın yeri:** D-040 ön seçim yapmıyor; D-045 Agent SDK'yı MCP v1 nedeniyle "izole worker'da" anıyor. Çekirdek runtime seçilirse D-045 güncellenmeli.
+- **Ek A:** D-043 hem PoC-1'de hem "PoC'si olmayan kararlar" listesinde.

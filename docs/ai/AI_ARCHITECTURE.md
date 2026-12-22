@@ -2,9 +2,9 @@
 
 Durum: Proposed — Phase 0, 2026-12-22
 
-**Özet.** AI, ürünün merkezindeki bir çalışma biçimidir; güvenlik sınırı değildir. Model yalnız yetkili backend action ve query'leri üzerinden iş verisine erişir. Bu action ve query'ler tek bir registry'de, modül manifest'lerinden tanımlanır; REST, UI, workflow ve AI araçları oradan türetilir. Agent döngüsü (durum makinesi, politika kancaları, adım günlüğü) bizimdir (`AgentRuntime`); model çağrıları `ModelPort` arkasında monolith içi model gateway'den geçer. Yazma işlemleri sunucuda yönetilen bir `ProposedAction` yaşam döngüsünden geçer ve "executed" durumunu yalnız backend yazar. Belge okuma tek bir Document Intelligence hattıdır. Bu dosya [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) kararlarını açar; çelişki varsa o dosya geçerlidir.
+**Özet.** AI, ürünün merkezindeki bir çalışma biçimidir; güvenlik sınırı değildir. Model yalnız yetkili backend action ve query'leri üzerinden iş verisine erişir. Bu action ve query'ler tek bir registry'de, modül manifest'lerinden tanımlanır; REST, UI, workflow ve AI araçları oradan türetilir. Model ↔ araç döngüsünü kendimiz yazmayız: döngü benimsenen kütüphane veya runtime'dan gelir ve PoC-1 ile seçilen bir `AgentRuntime` bağdaştırıcısının arkasında durur. Bizde kalan AI Core (araç kataloğu, ToolExecutor, onay yaşam döngüsü, kayıtlar, context politikası, eval) ve ince bir Model Gateway'dir ([RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md)). Yazma işlemleri sunucuda yönetilen bir `ProposedAction` yaşam döngüsünden geçer ve "executed" durumunu yalnız backend yazar. Belge okuma tek bir Document Intelligence hattıdır. Bu dosya [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) kararlarını açar; çelişki varsa o dosya geçerlidir.
 
-İlgili: [AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md) · [MEMORY_ARCHITECTURE](MEMORY_ARCHITECTURE.md)
+İlgili: [RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md) · [BUILD_VS_ADOPT](../architecture/BUILD_VS_ADOPT.md) · [AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md) · [MEMORY_ARCHITECTURE](MEMORY_ARCHITECTURE.md)
 
 ---
 
@@ -17,7 +17,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 | P3 | "Proposed" ile "executed" ayrıdır | Modelin metni hiçbir işlemin yapıldığını kanıtlamaz; kayıt kanıtlar | D-049 |
 | P4 | Finansal doğruluk deterministik kuralların işidir | Toplam, vergi, bakiye, stok, fiyat SQL ve domain koduyla hesaplanır; model hesaplamaz, sunar | D-012, D-085 |
 | P5 | AI kullanıcıdan geniş yetkili olamaz | Etkin yetki = kullanıcı ∩ ajan kapsamı | D-063 |
-| P6 | Claude-first, sözleşmeyle taşınabilir | Sağlayıcı farkları capability kaydında görünür; sahte eşitlik vaat edilmez | D-042 |
+| P6 | Model bağımsızlığı ile kalite garantisi ayrıdır | Her model sözleşmeyle takılabilir; destek kademelidir; sahte eşitlik vaat edilmez | D-042 |
 | P7 | Sessiz başarısızlık yok | Çalışmayan AI yeteneği kullanıcıya ve yöneticiye neden kodu gösterir | Öneri, N12 §4 |
 
 P7'nin gerekçesi: mevcut iç sistemde tek tek makul güvenlik katmanları birlikte "özellik çalışmıyor" hatası üretti ve nedeni görünmedi (N12). Aynı inceleme belge okumanın modül modül yeniden kurulmasını ve her AI yeteneğinin elle araç + katalog + test istemesini de kök neden olarak gösteriyor.
@@ -38,7 +38,8 @@ flowchart TB
   A["In-context asistan"] --> RT["AgentRuntime"]
   W["Conversation workspace"] --> RT
   WF["Workflow / trigger"] --> RT
-  RT --> REG["Action ve Query Registry"]
+  RT --> TE["ToolExecutor"]
+  TE --> REG["Action ve Query Registry"]
   API --> REG
   WF --> REG
   REG --> AUTHZ["Yetki ve politika motoru"]
@@ -51,93 +52,73 @@ Kurallar:
 - Asistan ekran bağlamını **referans** olarak alır (`entity`, `recordId`, aktif filtre); veri sunucuda yetkiyle yeniden okunur. İstemciden gelen kayıt içeriği bağlama doğrudan konmaz.
 - Üç deneyimde aynı onay, audit ve idempotency kuralları geçerlidir. Panelde butonla yapılan işlem ile sohbette onaylanan işlem aynı domain action'ıdır.
 - Taşıma AI SDK UI message stream'dir; payload'lar `data-*` part'larıyla bizim şemamızdır. Kalıcı mesajlar AI SDK `UIMessage` formatında saklanmaz ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §D).
+- Onayın asıl kaynağı yalnız veritabanımızdaki kayıttır; AI SDK'nın onay imzası experimental'dır ve güvenlik sınırı sayılmaz. ToolExecutor çalıştırmadan önce onayı veritabanında doğrular ([BUILD_VS_ADOPT](../architecture/BUILD_VS_ADOPT.md) §5).
 - Kullanıcıya AI ile etkileştiği arayüzde açıkça belirtilir. Anthropic Usage Policy bunu ister ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.5).
 
 ---
 
-## 3. Runtime katmanları (D-040, D-041, D-042)
+## 3. Runtime katmanları (D-040, D-041, D-042, D-043)
 
-```mermaid
-flowchart TB
-  CH["Kanal: web, Telegram, trigger"] --> RT["AgentRuntime: kendi agent loop"]
-  RT --> CE["Context engine"]
-  RT --> TD["Tool dispatcher"]
-  TD --> REG["Registry + politika"]
-  RT --> MP["ModelPort"]
-  MP --> GW["model-gateway modülü"]
-  GW --> AD["Provider adapter: PoC-1 ile seçilir"]
-  AD --> PR["Claude API / Bedrock / Vertex / diğer"]
-  RT -. "PoC-gated" .-> SB["İzole worker: Claude Agent SDK"]
-```
+Sorumluluk dağılımının kanonik yeri [RUNTIME_BOUNDARIES](RUNTIME_BOUNDARIES.md) dosyasıdır; burada yalnız özet vardır.
 
-### 3.1 `AgentRuntime` ve agent döngüsü
-
-Döngü bizimdir: durum makinesi, politika kancaları ve adım günlüğü (D-040). Oturum durumu PostgreSQL'dedir. Dayanıklılık ayrıntısı [AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md) §6'dadır.
-
-```ts
-interface AgentRuntime {
-  start(ctx: RunContext, input: UserInput): RunHandle;
-  resume(runId: string, signal: ResumeSignal): RunHandle;  // onay, timer, event
-  cancel(runId: string, by: ActorRef): Promise<void>;
-  stream(runId: string): AsyncIterable<RunEvent>;
-}
-// RunContext: tenantId, actor, agentVersionId, locale, budget, taint, deadline
-```
-
-Döngü adımı: context derle → model çağır → yanıtı **önce journal'a yaz** → tool çağrılarını dispatcher'a ver → sonucu yaz → tekrar. Stop koşulları (adım sayısı, bütçe, süre, onay bekleme) bizimdir.
-
-Sağlayıcı bağdaştırıcısı ve akış için Vercel AI SDK'nın seçili bileşenleri mi, doğrudan sağlayıcı SDK'ları mı kullanılacağına **PoC-1 karar verir** (D-040, D-042); Claude'a özgü yetenekler soyutlamadan sızarsa doğrudan SDK seçilir. Her iki durumda onay ve kalıcılık kütüphaneye bırakılmaz. AI SDK'nın onayı istemci history'sinden yeniden kurulabildiği ve imzası experimental olduğu için güvenlik sınırı sayılmaz ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §A.3).
-
-Thinking blokları geri gönderilirken history değiştirilmemeli; bu yüzden mesaj deposu append-only ve blok bütünlüklüdür ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §3).
-
-### 3.2 `ModelPort` ve model gateway
-
-```ts
-interface ModelPort {
-  generate(req: ModelRequest, route: RouteHint): AsyncIterable<ModelChunk>;
-  embed(req: EmbedRequest, route: RouteHint): Promise<EmbedResult>;
-  countTokens(req: ModelRequest): Promise<number>;
-}
-// ModelRequest: kendi Message/ToolSpec tiplerimiz + providerPassthrough
-// RouteHint: tenantId, agentId, task, dataPolicy, requiredCapabilities
-```
-
-Domain kodu bağdaştırıcı kütüphanesinin (`ai` veya sağlayıcı SDK'sı) tiplerini import etmez; bu mimari testle zorlanır. Düz string model ID yasaktır: AI SDK seçilirse bunu varsayılan olarak Vercel AI Gateway'e yönlendirir ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §A.3).
-
-**Tüm** model ve embedding çağrıları gateway'den geçer; belge hattı dahil. İkinci bir çağrı yolu, kapatma düğmesi ve ölçümün atlanmasına yol açar (N12 §3.4).
-
-| Gateway sorumluluğu | İçerik |
+| Parça | Sorumluluk |
 |---|---|
-| Key vault | Platform anahtarları ve tenant BYOK anahtarları; envelope encryption: tenant başına sarılı veri anahtarı (AES-256-GCM), tenant silmede anahtar imhası (D-092); anahtar istemciye, log'a, modele gitmez; rotate/revoke; son doğrulama durumu |
-| Routing policy | tenant × ajan × görev → sağlayıcı, model, bölge, saklama şartı, fallback listesi |
-| Fallback | Yalnız aynı veri politikasını sağlayan hedefe. **BYOK'tan platform anahtarına sessiz fallback yasak.** Fallback kullanım defterine yazılır |
-| Usage ledger | Append-only; aşağıdaki §9 |
-| Budget reservation | Çağrı öncesi rezervasyon, sonrası mutabakat; soft/hard limit; iptal edilen çağrı için tahmini kullanım |
-| Capability registry | Model başına tool, parallel, strict, PDF, vision, context, reasoning, cache, ZDR/retention, bölge, emeklilik tarihi; versiyonlu ve probe testli |
-| Retry / rate limit | Tek katmanda retry; tenant adil kullanım |
-| Provider user profile | `tenant_id` → sağlayıcı tarafı `user_profile_id` eşlemesi; istek hattında baştan yer alır |
+| AI Core (bizim, framework'süz) | Araç kataloğu, ToolExecutor (yetki, politika, taint, idempotency, audit), `ProposedAction`, konuşma ve çalışma kayıtları, context politikası, eval paketi |
+| `AgentRuntime` bağdaştırıcısı | Model ↔ araç döngüsü, akış, sıkıştırma mekanizması, iptal ve sınırların uygulanması. İş verisine tek yolu ToolExecutor'dır |
+| `ModelPort` | Süreç içi tek model çağrısının sözleşmesi; agent döngüsü, belge çıkarımı, fact çıkarımı, sınıflandırma ve eval puanlayıcıları kullanır |
+| Model Gateway | İki yüz: süreç içi çağıranlara `ModelPort`; harici runtime'a uç nokta izni (`EndpointGrant`) ve sonradan kullanım mutabakatı |
 
-`user_profile` eşlemesi: son müşteriye ürün sunanlar için belirli durumlarda zorunludur ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.6). ZDR ile ilişkisi belirsizdir; "Açık çelişkiler"e bakın.
+İş modülleri AI Core'u, runtime'ı ve modeli tanımaz; framework tipleri bağdaştırıcı sınırını geçmez. Doğruluk kaynağı bizim veritabanımızdır; runtime'ın yerel oturum durumu önbellektir. Mesaj deposu append-only ve blok bütünlüklüdür, çünkü thinking blokları geri gönderilirken history değiştirilmemelidir ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §3).
 
-Model ID'leri konfigürasyondur, koda gömülmez; sağlayıcılar modelleri yaklaşık yıllık döndürür ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §6).
+### 3.1 Runtime seçimi: PoC-1
 
-### 3.3 Sağlayıcı kademeleri (öneri; owner kararı O-01, O-03)
+Runtime **önceden seçilmemiştir** (D-040). PoC-1 dört adayı aynı yetki sınırı ve senaryolarla karşılaştırır ([PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md)):
 
-| Kademe | Kapsam | Taahhüt |
+1. Claude Agent SDK + Anthropic API
+2. Claude Agent SDK + OpenRouter + Claude
+3. Claude Agent SDK + OpenRouter + Claude dışı model
+4. Vercel AI SDK + kendi runtime'ımız (döngü kütüphaneden; runtime bağdaştırıcısı bizim)
+
+Farklı iş türleri için iki bağdaştırıcının birlikte yaşaması geçerli bir sonuçtur.
+
+Model bağımlılığı konusunda ([N16](../research/notes/16-agent-sdk-openrouter-reassessment.md)):
+
+- Agent SDK teknik olarak Claude'a kilitli değildir: gateway'e yönlendirilebilir ve model override değişkenleriyle başka modeller kullanılabilir.
+- Eksik olan satıcı desteğidir: Anthropic gateway üzerinden Claude dışı modeli desteklemez; OpenRouter entegrasyonu yalnız Anthropic birinci taraf sağlayıcısıyla garanti eder.
+- Runtime bağımlılığı (Claude Code binary'si, kapalı lisans) üç SDK yapılandırmasında aynıdır.
+
+Harici runtime ailesi seçilirse model çağrıları `ModelPort`'u atlar: yönlendirme ve veri politikası izin verilirken, ölçüm sağlayıcı verisiyle mutabakatta uygulanır. SDK'nın maliyet alanı tahmindir. Yerleşik dosya, kabuk ve web araçları ile ayar kaynakları kapatılır; bu kısıtın delinemediği test edilir. Agent SDK MCP SDK v1 istediği için bu bağımlılık bağdaştırıcı içinde kalır (D-045).
+
+AI SDK seçilirse: düz string model ID varsayılan olarak Vercel AI Gateway'e gider, bu yüzden yasaklanır ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §A.3).
+
+### 3.2 Model Gateway: ince modül (D-041)
+
+Sağlayıcı bağdaştırıcıları ve yedeğe geçiş mekanizması benimsenen paketlerden veya bir aggregator'dan gelir. Bizim olan dört şey: yönlendirme politikası, kimlik bilgisi kasası, tenant'a atfedilen kullanım defteri ve bütçeler.
+
+| Konu | İçerik |
+|---|---|
+| Yönlendirme politikası | tenant × ajan × görev → sağlayıcı, model, bölge, saklama şartı; yedeğe geçiş kuralı yalnız aynı veri politikasını sağlayan hedefe. **BYOK'tan platform anahtarına sessiz fallback yasak** |
+| Kimlik bilgisi kasası | Platform ve BYOK anahtarları; tenant başına sarılı veri anahtarı (envelope encryption, AES-256-GCM), tenant silmede anahtar imhası (D-092; kütüphane adayı AWS Encryption SDK, raw keyring) |
+| Kullanım defteri | Append-only, §9; harici runtime'da mutabakat |
+| Bütçe | Süreç içi çağrıda önce rezervasyon; harici runtime'da harcama sınırlı kimlik bilgisi ve adım sınırı |
+| Yetenek kataloğu | Model ve yetenek listesi için models.dev anlık görüntüsü benimsenir, probe ile doğrulanır; faturalama fiyat tablosu bizim |
+| Sağlayıcı user profile | `tenant_id` → `user_profile_id` eşlemesi; bazı durumlarda zorunlu ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.6), ZDR ilişkisi belirsiz |
+
+Model ID'leri konfigürasyondur, koda gömülmez ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §6).
+
+### 3.3 Sağlayıcılar ve destek kademeleri (öneri; owner kararı O-01, O-03, O-09)
+
+| Kademe | Ölçüt | Taahhüt |
 |---|---|---|
-| Tier 1 | Claude (birinci taraf API; AB yerleşimi gerekirse Bedrock veya Vertex) + uyumluluk tanığı olarak bir ikinci sağlayıcı (PoC ile seçilir) | Tam eval seti, sürüm kapısı |
-| Tier 2 | Diğer doğrudan sağlayıcılar, OpenRouter bağdaştırıcısı, müşteri BYOK | En iyi çaba; probe + smoke eval |
-| Tier 3 | Generic OpenAI-compatible, self-hosted (ör. Ollama) | Capability probe geçmeden hiçbir ajan yönlendirilmez |
+| Tier 1 | Eval ve uyumluluk paketinin tamamını geçen model/sağlayıcı | Sürüm kapısı |
+| Tier 2 | Capability probe ve smoke eval geçen diğerleri | En iyi çaba |
 
-- "OpenAI-compatible" tek başına capability garantisi değildir ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §C).
-- OpenRouter yalnız isteğe bağlı adapter'dır; platform anahtarı modeli üstüne yazılı teyit olmadan kurulmaz (D-043).
+Hangi modelin hangi kademede olduğuna PoC-1 ve sürekli eval karar verir. Probe geçmeden hiçbir ajan bir uca yönlendirilmez; "OpenAI-compatible" capability garantisi değildir ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §C).
+
+- **OpenRouter** platform sağlayıcısı adayıdır (D-043): koşullarının §5.1'i hizmeti kendi ürünümüze gömmeyi öngörür; §7 ham model API erişiminin yeniden satışını yasaklar. AB uç noktası (Business) ve workspace başına anahtar ve bütçe sunar. BYOK'ta paylaşılan kapasiteye düşme kapatılır. Birincil mi ikincil mi olacağı PoC-1 ve O-09'a bağlıdır ([N16](../research/notes/16-agent-sdk-openrouter-reassessment.md) §4).
 - Tüketici abonelik kimlik bilgisiyle üçüncü taraf hizmet verilmez (D-044).
-- Birinci taraf Claude API'de AB bölgesi yoktur; Bedrock/Vertex'e geçiş bazı özellikleri (Batch, Files, code execution vb.) kaybettirir. Capability registry bunu yansıtır ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7).
-- ZDR dışı model ve özellikler (Covered Models, Files, Batch, code execution) tenant veri politikası izin vermedikçe yönlendirmeye girmez.
-
-### 3.4 Claude Agent SDK'nın yeri (D-040)
-
-Çekirdek runtime değildir: oturum başına alt süreç, durum yerel diskte, yalnız Claude, kapalı lisans. Yalnız **izole worker** rolünde (dosya/araştırma işleri), PoC-1 **ve** Anthropic'ten yazılı teyit sonrasında kullanılabilir. Kullanılırsa: tenant başına ayrı config ve çalışma dizini, `settingSources: []`, built-in araçlar varsayılan kapalı, egress allowlist, ortam değişkeni sızıntısına karşı temiz env; Agent SDK MCP SDK v1 istediği için bu bağımlılık worker içinde kalır (D-045); authorization `canUseTool`'a değil tool handler'ın içine konur ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §1.2). Maliyet alanları tahmindir; faturalamada kullanılmaz.
+- Birinci taraf Claude API'de AB bölgesi yoktur; Bedrock/Vertex veya OpenRouter AB uç noktası seçenektir. Bedrock/Vertex bazı özellikleri kaybettirir ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7).
+- ZDR dışı model ve özellikler tenant veri politikası izin vermedikçe yönlendirmeye girmez.
 
 ---
 
@@ -171,7 +152,7 @@ type ActionSpec<I, O> = {
 };
 ```
 
-`effect` (action sınıfı) modülün ilan ettiği **sabit** özelliktir; otonomi kademesi değildir, tenant politikası onu hesaplar (§5.3). `egress`, `reversible`, `idempotency` ve `highRiskArea` alanları D-047'ye öneri eklentisidir; politika bunlara dayanır ([N09](../research/notes/09-integration-hub-and-marketing-repos.md) §7, [N04](../research/notes/04-durable-execution-and-jobs.md) §4.5). Beyansız entity veya action CI'da hatadır.
+Kayıt ince bir katmandır: Fastify, Zod, OpenAPI eklentisi ve MCP SDK üstünde `defineAction`; değer tanımlardadır (D-013, D-106). `effect` (action sınıfı) modülün ilan ettiği **sabit** özelliktir; otonomi kademesi değildir, tenant politikası onu hesaplar (§5.3). `egress`, `reversible`, `idempotency` ve `highRiskArea` alanları D-047'ye öneri eklentisidir; politika bunlara dayanır ([N09](../research/notes/09-integration-hub-and-marketing-repos.md) §7, [N04](../research/notes/04-durable-execution-and-jobs.md) §4.5). Beyansız entity veya action CI'da hatadır.
 
 ### 4.2 Tek registry'den türetim
 
@@ -195,7 +176,7 @@ Kullanıcının göremediği alan ve entity katalogda **hiç görünmez**. Özel
 
 ### 4.4 Tipli sorgu katmanı (PoC-2)
 
-AI ham SQL üretmez; V1'de ham SQL yoktur. Model bir query AST üretir; backend doğrular, tenant ve yetki koşullarını ekler, SQL'e derler.
+AI ham SQL üretmez; V1'de ham SQL yoktur. Model bir query AST üretir; backend doğrular, tenant ve yetki koşullarını ekler, SQL'e derler. Katman Kysely üstünde ince tutulur; ZenStack M1 içinde (PoC-2) rakip aday olarak denenir. Yetki motoru politika portumuzun arkasında sarmalanmış CASL'dır; organizasyon ağacı, sorgu koşuluna çeviri ve "neden erişebiliyor" çıktısı bizimdir (D-060).
 
 ```ts
 type QueryAst = {
@@ -257,10 +238,10 @@ Her yazma bir domain action'ıdır; AI için ayrı yazma yolu yoktur.
 2. Yetki (aktör ∩ ajan) ve politika kararı
 3. Transaction + domain invariant'ları (DB kısıtları dahil)
 4. Idempotency kaydı mutation ile atomik; aynı anahtar + farklı parametre = hata
-5. Outbox event (D-011) ve append-only audit aynı transaction'da; iş kaydı değişikliği alan düzeyinde tenant verisi olarak tutulur, hassas alanlar maskelenir (D-065)
+5. Domain event (pg-boss transaction bağdaştırıcısıyla, ayrı outbox bileşeni yok; D-011) ve append-only audit aynı transaction'da; iş kaydı değişikliği alan düzeyinde tenant verisi olarak tutulur, hassas alanlar maskelenir (D-065)
 6. Sonuç `result_ref` olarak döner
 
-Dış sisteme etkisi olan action'lar transaction içinde çağrılmaz; outbox ve effect kaydıyla yürür ([AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md) §6).
+Dış sisteme etkisi olan action'lar transaction içinde çağrılmaz; kuyruğa yazılan iş ve effect kaydıyla yürür ([AGENT_ARCHITECTURE](AGENT_ARCHITECTURE.md) §6).
 
 ---
 
@@ -466,7 +447,7 @@ Ek tetikleyiciler: verinin buluta çıkması yasak; maliyet hedefi aşımı; gü
 
 ### 8.1 Fixture formatı
 
-Vitest tabanlı kendi runner'ımız. Fixture = **tohumlanmış iki tenant'lı DB + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
+Vitest ve üstünde ince bir katman (tohum verisi ve durum doğrulamaları). Fixture = **tohumlanmış iki tenant'lı DB + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
 
 ```ts
 type Scenario = {
@@ -535,26 +516,28 @@ Kullanım kaydı alanları: tenant, kullanıcı, ajan, run, step, sağlayıcı, 
 
 ## 10. Açık noktalar ve doğrulayan PoC'ler
 
-| PoC | Bu dosyada doğruladığı | Kabul ölçütü (öneri) |
-|---|---|---|
-| PoC-1 | Kendi döngü, bağdaştırıcı seçimi (§3.1) ve Agent SDK izole worker (§3.4) | Claude'a özgü yeteneklerin korunması, RSS/CPU ölçümü, tenant izolasyonu, yazılı hukuk teyidi |
-| PoC-2 | Tipli sorgu katmanı (§4.4) | Referans SQL eşleşmesi, sızıntı 0, kapsam dışı ifade edilemez |
-| PoC-3 | `ProposedAction` ve AI UI (§5) | Sahte onay reddi, restart sonrası devam, hash uyuşmazlığında red |
-| PoC-6 | Document Intelligence benchmark (§7.4) | Eşik tablosu |
-| PoC-9 | Sağlayıcı uyumu ve maliyet (§3.3, §9) | Cache token raporlaması, tool davranışı, görev başına maliyet ([N02](../research/notes/02-agent-frameworks-and-model-gateway.md) §A.4) |
-| PoC-4, PoC-7, PoC-8 | Tenant izolasyonu, memory, durable execution | İlgili dokümanlar |
+PoC kapsam, sıra ve kabul kriterlerinin kanonik yeri [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md) dosyasıdır ([DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile birlikte).
 
-PoC kapsam ve kabul kriterlerinin kanonik yeri [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md) dosyasıdır; yukarıdaki sütun özet öneridir.
+| PoC | Bu dosyada doğruladığı | Neyi kapılar |
+|---|---|---|
+| PoC-0, PoC-1 | Ortak altyapı; dört adaylı runtime ve gateway karşılaştırması (§3) | M1'in platform işiyle paralel; yalnız M1'in AI kısmını |
+| PoC-2, PoC-3, PoC-4, PoC-10 (auth) | Sorgu katmanı (§4.4), `ProposedAction` (§5), tenant izolasyonu, auth | M1'in ilk işleri; kabul kriterleri M1 kapısı |
+| PoC-5, PoC-6 | Özel alanlar ve pack; Document Intelligence (§7.4) | M2 |
+| PoC-7 | Memory retrieval | Yalnız M2'nin memory özelliği |
+| PoC-8 | Dayanıklı ajan çalıştırma | M3 |
+| PoC-9 | Sağlayıcı uyumu ve maliyet (§3.3, §9) | Kapı değil; sürekli ölçüm |
 
 Açık sorular:
 
-1. BYOK anahtarını saklayıp adına çağrı yapmak sağlayıcı koşullarında açıkça izinli mi [UNVERIFIED].
-2. Standart API saklama süresi: iki resmi metin farklı; sözleşmeyle netleşmeli ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7).
-3. KVKK yurt dışı aktarım mekanizması (D-090; hukuk danışmanlığı Phase 0.5'te başlar, M3'ten önce tamamlanır).
-4. Connector veri politikası (D-082) LLM'e girişi nasıl engelleyecek: öneri, her veri parçasında `llmAllowed` ve saklama etiketi; gateway'e değil context engine'e girişte uygulanır ([N10](../research/notes/10-platform-api-access-constraints.md) §F4).
-5. Türkçe belge ve sorgu kalitesi hiçbir araçta ölçülmedi.
-6. Yüksek riskli alan tanımı hangi iş action'larını kapsıyor (ör. müşteri kredi limiti, personel kararları)? Politika metni elle okunmalı, gerekirse yazılı soru (D-053, Ek B).
-7. Karekod için QR decoder kütüphanesi araştırılmadı.
+1. Kendi API anahtarımızla SaaS içinde Agent SDK kullanımı ve SDK'nın OpenRouter üzerinden ticari üründe çalıştırılması Anthropic açısından kabul edilebilir mi ([N16](../research/notes/16-agent-sdk-openrouter-reassessment.md) §6)?
+2. BYOK anahtarını saklayıp adına çağrı yapmak sağlayıcı koşullarında açıkça izinli mi [UNVERIFIED].
+3. AI kullanımını müşteriye kalem kalem yansıtan fiyatlandırma OpenRouter §7'ye girer mi?
+4. Standart API saklama süresi: iki resmi metin farklı ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7).
+5. KVKK yurt dışı aktarım mekanizması (D-090); hukuk danışmanlığı şimdi başlar, gerçek müşteri verisinden (M3) önce tamamlanır.
+6. Connector veri politikası (D-082) uygulaması: öneri, her veri parçasında `llmAllowed` ve saklama etiketi; context engine'e girişte uygulanır ([N10](../research/notes/10-platform-api-access-constraints.md) §F4).
+7. Türkçe belge ve sorgu kalitesi hiçbir araçta ölçülmedi.
+8. Yüksek riskli alan tanımı hangi iş action'larını kapsıyor (D-053, DECISION_REVIEW Ek B)?
+9. Karekod için QR decoder kütüphanesi araştırılmadı.
 
 ---
 

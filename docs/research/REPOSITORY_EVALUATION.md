@@ -2,13 +2,13 @@ Durum: Proposed — Phase 0, 2026-12-22
 
 # Repository Evaluation — AI Business OS
 
-Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen repository'leri tek yerde toplar. Kararların kanonik kaynağı [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) dosyasıdır (`D-xxx` kimlikleri oraya aittir).
+Bu doküman, araştırma notlarında (`notes/01`–`notes/16`) incelenen repository'leri tek yerde toplar. Kararların kanonik kaynağı [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) dosyasıdır (`D-xxx` kimlikleri oraya aittir).
 
 **Okuma kuralları**
 
 - Ürün kapalı kaynak ve ticaridir; iki dağıtım vardır: SaaS ve müşteri altyapısına kurulum (on-prem).
 - Hiçbir araç kurulmadı veya çalıştırılmadı. Sürüm, lisans ve bakım bilgileri 2026-12-22 tarihli okumalardır.
-- `[UNVERIFIED]` = ikincil kaynak, çıkarım veya doğrulanamayan bilgi. Kanıt ve kaynak URL'leri ilgili nottadır (`N01`–`N11` bağlantıları).
+- `[UNVERIFIED]` = ikincil kaynak, çıkarım veya doğrulanamayan bilgi. Kanıt ve kaynak URL'leri ilgili nottadır (`N01`–`N16` bağlantıları; N16, N01/N02'nin iki tespitini düzeltir).
 - **Final recommendation** değerleri: `ADOPT`, `ADOPT SELECTED COMPONENTS`, `PROOF OF CONCEPT`, `ARCHITECTURAL REFERENCE`, `DEVELOPMENT TOOL ONLY`, `NOT RECOMMENDED`, `DEFER`.
 - `†` = not bu etiketlerden birini açıkça kullanmıyor; etiket notun önerisinden türetildi.
 
@@ -42,14 +42,14 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [matomo-org/matomo](https://github.com/matomo-org/matomo) | Web analytics (PHP) | Rollup tabloları, ingestion pipeline | GPL-3.0+; `matomo.js` BSD-3-Clause | 6.0.1 (HEAD 6.2.0-alpha), çok aktif | "Connect your Matomo" (Reporting API); motor yeniden yazılmaz ([N09]) | GPL gömme; marka hakkı lisansta yok | ARCHITECTURAL REFERENCE |
 | [knadh/listmonk](https://github.com/knadh/listmonk) | Newsletter/e-posta gönderimi (Go) | Channel arayüzü, sliding window limit, bounce/opt-in modeli | AGPL-3.0 | v6.2.0, aktif | Referans + opsiyonel connector ([N09]) | AGPL | ARCHITECTURAL REFERENCE |
 | [chatwoot/chatwoot](https://github.com/chatwoot/chatwoot) | Support inbox (Rails + Vue) | Inbox/channel kimlik modeli, reauthorization, SSRF-safe fetch | MIT + `enterprise/` ticari | v4.21.0, aktif | Ruby kod tabanı: kod yeniden kullanılmaz; ileride "mevcut Chatwoot'unu bağla" ([N09]). Notun değerlendirmesi: ADOPT SELECTED COMPONENTS | `enterprise/` kopyalanamaz | ARCHITECTURAL REFERENCE |
-| [anthropics/claude-agent-sdk-typescript](https://github.com/anthropics/claude-agent-sdk-typescript) | Claude Code tabanlı agent SDK | Core runtime değil (D-040); izole belge/araştırma worker'ı | Proprietary ("All rights reserved", Anthropic koşulları) | 0.3.355, 0.x, neredeyse günlük release; patch'te breaking change olabilir | `AgentRuntime` arkasında izole worker; PoC-1 ve "intermediate usage" maddesi için Anthropic'ten yazılı teyit; MCP SDK v1 bağımlılığı worker içinde kalır (D-045) ([N01]) | Session başına subprocess (başlangıç 1 CPU / 1 GiB / 5 GiB), 326 MB binary, state yerel diskte, yalnız Claude, hukuki belirsizlik | PROOF OF CONCEPT (yalnız izole worker) |
+| [anthropics/claude-agent-sdk-typescript](https://github.com/anthropics/claude-agent-sdk-typescript) | Claude Code tabanlı agent SDK | PoC-1'de core runtime için dört adaydan biri (3 yapılandırma); önceden izole worker rolüne sınırlanmaz (D-040). Model kilidi teknik değil: gateway + model override değişkenleri | Proprietary ("All rights reserved", Anthropic koşulları) | 0.3.355, 0.x, neredeyse günlük release; patch'te breaking change olabilir | `AgentRuntime` arkasında; araçlar `ToolExecutor`'a giden süreç içi MCP ile ([N16], [N01]) | Her yapılandırmada runtime = Claude Code binary; gateway üzerinden Claude dışı model Anthropic desteği dışında, OpenRouter garanti etmez; ticari koşul yazılı teyit ister (N16 §3); oturum başına alt süreç, yerel disk, `ModelPort` atlanır; MCP SDK v1 ister | PROOF OF CONCEPT |
 | [anthropics/claude-agent-sdk-python](https://github.com/anthropics/claude-agent-sdk-python) | Aynı SDK'nın Python sürümü | Stack TypeScript; ek runtime gerektirir | Repo MIT; kullanım Commercial Terms'e tabi; paketlenen binary MIT sayılmamalı `[UNVERIFIED çıkarım]` | 0.2.202, "Alpha" | Kullanılmaz ([N01]) | TypeScript sürümüyle aynı kısıtlar | NOT RECOMMENDED |
 | [mem0ai/mem0](https://github.com/mem0ai/mem0) | Agent memory kütüphanesi | Extraction ve birleşik skor fikirleri (D-051) | Apache-2.0 | PyPI 2.2.1 / npm 3.3.1 (2026-09-25); repo aktif | Dependency değil; `MemoryStore` arayüzü ileride adapter'a izin verir ([N03]) | ADD-only (supersession yok), delete sonrası metin kalır, zayıf tenant scope, Türkçe zayıf, telemetry açık | ARCHITECTURAL REFERENCE |
 | [getzep/graphiti](https://github.com/getzep/graphiti) | Temporal knowledge graph (Python) | Bi-temporal + provenance deseni bugün kendi şemamıza alınır | Apache-2.0; başlıca graph DB'leri GPL/SSPL (Neo4j Community, FalkorDB); Apache lisanslı seçenek var, olgunluğu kanıtsız | 1.0.1 (2026-12-17), 1.0 çok yeni | Ölçülen tetikleyiciyle PoC ([N03]) | Python sidecar + graph DB; pahalı write path; yetki modeli yok; telemetry açık | DEFER |
-| [vercel/ai](https://github.com/vercel/ai) | TypeScript AI SDK (provider adapter, loop, UI stream) | Sağlayıcı adapter adayı + akış protokolü (D-040, D-042, D-049); agent döngüsü bizim | Apache-2.0 | 7.1.17 (2026-12-21), günlük yayın; 19 ayda 3 major | `core` + provider paketleri yalnız kendi `ModelPort`'umuz arkasında; domain kodu `ai` tiplerini import etmez; adapter/akış için AI SDK mı doğrudan sağlayıcı SDK'ları mı, PoC-1 karar verir ([N02]) | String model ID varsayılan olarak hosted gateway'e gider; client'tan gelen onay HMAC'siz taklit edilebilir (imza experimental) | ADOPT SELECTED COMPONENTS (hosted gateway varsayılanı ve client'a güvenen onay hariç) |
+| [vercel/ai](https://github.com/vercel/ai) | TypeScript AI SDK (provider adapter, loop, UI stream) | PoC-1'de döngü/provider/stream adayı; kendi döngümüzü yazmıyoruz (D-040, D-106). UI akış protokolü (D-049) | Apache-2.0 | 7.1.17 (2026-12-21), günlük yayın; yılda ~2 major | `AgentRuntime` ve `ModelPort` arkasında sarmalanır; `ai` tipleri sınırı geçmez; executor, checkpoint ve onay kaydı bizim ([N15], [N02]) | String model ID hosted gateway'e gider; onay HMAC'i experimental (asıl onay kaynağı DB); bazı callback hataları yutulur; Vercel'de yoğunlaşma | ADOPT SELECTED COMPONENTS (hosted gateway varsayılanı ve client'a güvenen onay hariç) |
 | [activepieces/activepieces](https://github.com/activepieces/activepieces) | Workflow automation + connector framework | Action sınıflandırması, trigger yaşam döngüsü (D-081) | MIT + `packages/ee/` ve `server/api/src/app/ee/` ticari | 0.95.0, HEAD 2026-12-22 | Sözleşme fikirleri alınır, platform alınmaz; yalnız mimari referans (D-081). [N09]'un MIT piece kopyalama/port PoC fikri Phase 0'da benimsenmedi | Embedding ticari; AES-CBC (auth tag yok); denetlenmemiş community connector kodu | ARCHITECTURAL REFERENCE |
 | [triggerdotdev/trigger.dev](https://github.com/triggerdotdev/trigger.dev) | Background job / durable task platformu | Tenant concurrency key, run/attempt modeli, dashboard UX | Apache-2.0 (SDK MIT); yığında AGPL ve SSPL seçenekli bileşenler | SDK 4.9.10 (2026-12-18), aktif | Yalnız tasarım referansı ([N04], D-031) | Self-host'ta checkpoint yok; 9+ servis; ~7 vCPU / 14 GB minimum | ARCHITECTURAL REFERENCE |
-| [timgit/pg-boss](https://github.com/timgit/pg-boss) | PostgreSQL job queue | Kuyruk, cron, DLQ, outbox ile enqueue (D-030) | MIT (Pro console ücretli, kapalı) | 12.43.0; çok aktif; commit'lerin çoğu tek kişiden | Kendi `JobQueue` arayüzümüz arkasında, sürüm pin'li ([N04]) | Bus factor; adım hafızası yok; heartbeat varsayılan kapalı; transaction pooler uyumu `[UNVERIFIED]` | ADOPT |
+| [timgit/pg-boss](https://github.com/timgit/pg-boss) | PostgreSQL job queue | Kuyruk, cron, DLQ (D-030); transaction adapter + pub/sub **outbox bileşeninin yerine** (D-011); ince run journal'ın tabanı (D-054) | MIT (Pro console ücretli, kapalı) | 12.43.0; çok aktif; commit'lerin çoğu tek kişiden | `JobQueue` arayüzü arkasında; hazır Kysely adapter'ı `[VERIFIED]`; olay zarfı ve inbox bizim ([N04], [N15]) | Bus factor; adım hafızası yok; tamamlanan job silinir; heartbeat varsayılan kapalı; pooler uyumu `[UNVERIFIED]` | ADOPT |
 | [langfuse/langfuse](https://github.com/langfuse/langfuse) | LLM observability / eval | Geliştirmede trace ve eval inceleme (D-032) | MIT + `ee/` Enterprise | v4 (4.101.0); v3→v4 ağır geçiş | Sentetik veriyle tek iç/Cloud instance; on-prem'e konmaz; kod OTel'e yazılır ([N07]) | ~11 vCPU / 25,5 GiB; sunucu tarafı masking, proje düzeyi RBAC ve audit log (N07'ye göre retention yönetimi de) Enterprise'da; organizasyon düzeyi RBAC OSS'te | DEVELOPMENT TOOL ONLY |
 | [openfga/openfga](https://github.com/openfga/openfga) | ReBAC authorization servisi | Record-level paylaşım büyürse aday (D-060) | Apache-2.0 | v1.23.1; CNCF Incubating | Şimdi alınmaz; `AuthorizationService` portu geçişe açık ([N05]) | Ayrı servis + tuple senkronu; ~1.000 nesne üstünde list filtering pratik değil | DEFER |
 | [NangoHQ/nango](https://github.com/NangoHQ/nango) | OAuth/integration altyapısı | Token refresh tasarımı referans (D-080) | Elastic License 2.0 | v0.72.10, HEAD 2026-12-22 | Ürüne gömülmez; SaaS'ta ileride ancak ticari sözleşmeyle PoC ([N09]) | Ücretsiz self-host yalnız Auth+Proxy; anahtar yoksa credential düz metin; ELv2 kısıtı | NOT RECOMMENDED |
@@ -70,6 +70,8 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 
 | Repository | Purpose | Architecture relevance | License | Maintenance assessment | Integration approach | Risks | Final recommendation |
 |---|---|---|---|---|---|---|---|
+| [models.dev](https://models.dev) (katalog anlık görüntüsü) | Model ve fiyat verisi | Gateway capability kataloğu (D-041) | MIT | 330 provider `[VERIFIED]`; topluluk verisi | Build'e vendor edilir, diff PR ile ([N15]) | Doğruluk garantisi yok; faturalama fiyatı bizim tablomuz | ADOPT (veri olarak) † |
+| [@openrouter/agent](https://registry.npmjs.org/@openrouter/agent/latest) | Agent döngü kütüphanesi | D-040 alternatifi | Apache-2.0 | 1.3.2, "Beta" | Not edildi, derinlemesine incelenmedi ([N15], [N16]) | OpenRouter'a kilitli | DEFER † |
 | [fastify/fastify](https://github.com/fastify/fastify) | HTTP framework | Backend (D-021) | MIT [VERIFIED]¹ | 5.12.10 (6.0 alpha); lider payı ~%24 `[UNVERIFIED]` | Zod 4 + OpenAPI, explicit composition ([N06]) | Konvansiyonları biz yazarız | ADOPT † |
 | [nestjs/nest](https://github.com/nestjs/nest) | Backend framework | D-021'in ikinci seçeneği | MIT | 12.7.4, aktif; bus factor `[UNVERIFIED]` | Seçilirse domain Nest'ten import etmez ([N06]) | Legacy decorator sürtünmesi | DEFER (ikinci seçenek) † |
 | [Kysely](https://kysely.dev) | Tipli query builder | Veri erişimi, RLS, dinamik sorgu (D-029) | MIT [VERIFIED]¹ | 0.29.10, pre-1.0; fiilen tek maintainer `[UNVERIFIED]` | SQL-first migrations ([N06]) | Pre-1.0; transaction/session davranışı `[UNVERIFIED]` | ADOPT † (RLS PoC ile doğrulanır) |
@@ -77,11 +79,12 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [MikroORM](https://mikro-orm.io/docs/row-level-security) | ORM, native RLS | RLS PoC adayı | MIT [VERIFIED]¹ | 7.2.16 stable | PoC ([N06]) | Unit of Work karmaşıklığı | PROOF OF CONCEPT † |
 | [pgvector/pgvector](https://github.com/pgvector/pgvector) | Vector search | Memory/retrieval (D-028) | PostgreSQL License [VERIFIED] ([LICENSE](https://raw.githubusercontent.com/pgvector/pgvector/master/LICENSE)) | 1.0.0 (2026-12-08), çok yeni | Sürüm pin'li; model+boyut saklanır ([N03]) | Paylaşılan index'te tenant recall etkisi | ADOPT † |
 | [timescale/pg_textsearch](https://github.com/timescale/pg_textsearch) | BM25 extension | Native FTS yetmezse ilk aday | PostgreSQL License | v1.6.1, PG 17–19 | `shared_preload_libraries` ister ([N03]) | Türkçe kalitesi ölçülmedi | DEFER † |
-| [sverweij/dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | Import kuralı denetimi | Modül sınırları CI (D-010) | MIT [VERIFIED]¹ | 18.9 | CI kapısı ([N06]) | Kapı pozitif/negatif test edilmeli | ADOPT † (geliştirme aracı) |
-| [dbos-inc/dbos-transact-ts](https://github.com/dbos-inc/dbos-transact-ts) | Durable execution library | D-054 PoC rakibi | MIT (Conductor proprietary) | 5.9.0 (2026-12-18) | Aynı test paketiyle PoC-8 ([N04]) | Determinism + version pinning; Conductor phone-home; tek vendor | PROOF OF CONCEPT † |
-| [better-auth/better-auth](https://github.com/better-auth/better-auth) | Auth library | `IdentityProvider` portu (D-026) | MIT | 1.7.31; Vercel satın alması `[UNVERIFIED]` | PoC-10 (SSO, SCIM, organization) ([N05]) | Advisory geçmişi kontrol edilmedi `[UNVERIFIED]` | PROOF OF CONCEPT † |
+| [sverweij/dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | Import kuralı denetimi | Modül ve runtime sınırları CI (D-010) | MIT [VERIFIED]¹ | 18.9 | CI kapısı ([N06], [N14]) | Kapı pozitif/negatif test edilmeli | ADOPT † (geliştirme aracı) |
+| [stalniy/casl](https://registry.npmjs.org/@casl/ability) (`@casl/ability`) | In-process yetki | Politika motoru (D-060) | MIT | 7.1.4; fiilen tek geliştirici `[VERIFIED]` | `AuthorizationService` portu arkasında; Kysely çevirici ve "neden" bizim ([N15]) | Tek bakımcı; operatör alt kümesi kapalı tutulmalı | ADOPT (sarmalanarak) † |
+| [ZenStack v3](https://zenstack.dev/docs/orm/access-control/query) | ORM + policy | D-046 ince sorgu katmanına rakip | MIT | 3.10.5; genç major, commit'lerin ~%70'i tek kişi `[VERIFIED]` | M1 içinde 2–3 günlük deneme (PoC-2); geçerse D-029 yeniden açılır ([N15]) | Raw SQL filtrelenmez; RLS/pgvector uyumu `[UNVERIFIED]`; Prisma Migrate bağımlılığı | PROOF OF CONCEPT † |
+| [better-auth/better-auth](https://github.com/better-auth/better-auth) | Auth library | `IdentityProvider` portu (D-026) | MIT | 1.7.31 (1.8 beta); Vercel'e katıldı `[VERIFIED]` | Sarmalanarak benimsenir; M1 başında kısa deneme (PoC-10) ([N15]) | Sık güvenlik sürümü; SSO/SCIM kanıtlanmadı; on-prem yama süreci şart | ADOPT (sarmalanarak) † |
 | [keycloak/keycloak](https://github.com/keycloak/keycloak) | IdP (ayrı JVM servisi) | Auth yedeği / AD-LDAP federation | Apache-2.0 | 26.8.x | PoC başarısız olursa ([N05]) | Ağır ek servis | DEFER (yedek aday) † |
-| [seaweedfs/seaweedfs](https://github.com/seaweedfs/seaweedfs) | S3-uyumlu storage | On-prem storage adayı (D-027) | Apache-2.0 | Aktif | PoC ([N05]) | Backup/upgrade denenmedi | PROOF OF CONCEPT † |
+| [seaweedfs/seaweedfs](https://github.com/seaweedfs/seaweedfs) | S3-uyumlu storage | Özel kurulum paket içi storage adayı (D-027) | Apache-2.0 | Aktif; presigned, multipart, Object Lock | Tercihen müşterinin S3'ü; gerekirse PoC ([N05], [N13]) | Backup/upgrade denenmedi | PROOF OF CONCEPT † |
 | [rustfs/rustfs](https://github.com/rustfs/rustfs) | S3-uyumlu storage | On-prem storage adayı | Apache-2.0 | 1.x, genç | PoC ([N05]) | Olgunluk | PROOF OF CONCEPT † |
 | [minio/minio](https://github.com/minio/minio) | S3 storage | D-027 | AGPL-3.0 | README: artık bakılmıyor | Kullanılmaz ([N05]) | Bakımsız + AGPL | NOT RECOMMENDED † |
 
@@ -93,7 +96,9 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [SheetJS](https://git.sheetjs.com/sheetjs/sheetjs) | XLSX parser | Spreadsheet (D-052) | Apache-2.0 | 0.20.3; npm paketi eski | CDN tarball vendor + hash pin ([N07]) | Scanner tarball'ı kaçırabilir `[UNVERIFIED]` | ADOPT † |
 | [mwilliamson/mammoth.js](https://github.com/mwilliamson/mammoth.js) | DOCX dönüşümü | Document hattı | BSD-2 | 1.13.1 | İzole worker ([N07]) | Sanitize etmez | ADOPT † |
 | [sharp](https://sharp.pixelplumbing.com) | Görsel/TIFF | Document hattı | Apache-2.0 (libvips LGPL `[UNVERIFIED]`) | 0.35.6 | `limitInputPixels` ile ([N07]) | HEIC için ek libvips; HEVC lisansı | ADOPT † |
-| [openid-client](https://registry.npmjs.org/openid-client) / [oauth4webapi](https://registry.npmjs.org/oauth4webapi) | OAuth/OIDC protokol | Kendi token modülü (D-080) | MIT | 6.9.1 / 3.8.9 | İnce modül ([N09]) | Provider review/edge-case yükü kalır `[UNVERIFIED]` | ADOPT † (biri seçilir) |
+| [openid-client](https://registry.npmjs.org/openid-client) | OAuth/OIDC protokol | Token modülünün protokol katmanı (D-080) | MIT | 6.9.1, tek bakımcı; `oauth4webapi` 3.8.9 alternatifi | Sarmalanır; bağlantı yaşam döngüsü ince katman ([N15]) | Provider review/edge-case yükü kalır `[UNVERIFIED]` | ADOPT (sarmalanarak) † |
+| [AWS Encryption SDK](https://registry.npmjs.org/@aws-crypto/client-node) | Envelope encryption | Credential şifreleme (D-092) | Apache-2.0 | `client-node` 5.0.2 | Raw AES keyring ile `SecretVault` arkasında; yedek Node `crypto` GCM ([N15]) | Çevrimdışı davranış ve ağırlık `[UNVERIFIED]` | ADOPT (sarmalanarak; aday) † |
+| [Vitest](https://registry.npmjs.org/vitest) | Test runner | Eval harness tabanı (D-056) | MIT | 5.1.2 | İnce katman: iki tenant seed + durum doğrulaması ([N15], [N07]) | Judge kütüphaneleri sonra | ADOPT (geliştirme aracı) |
 | [Arize-ai/phoenix](https://github.com/Arize-ai/phoenix) | Trace görüntüleme | On-prem opsiyonu (D-032) | Elastic License 2.0 | Hafif (Phoenix + SQLite/Postgres) | Gerekirse PoC ([N07]) | Ürünle paketleme hukuk görüşü ister | PROOF OF CONCEPT (koşullu) † |
 
 ### C.3 Değerlendirilip alınmayan veya yalnız referans olanlar
@@ -103,7 +108,12 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [langchain-ai/langgraphjs](https://github.com/langchain-ai/langgraphjs) | Agent graph | D-040/D-042 alternatifi | MIT | 1.8.1, aktif | Graph ihtiyacı kanıtlanırsa ([N02]) | Lock-in; resume'da node baştan çalışır | DEFER † |
 | [mastra-ai/mastra](https://github.com/mastra-ai/mastra) | Agent framework | Alternatif | Apache-2.0 + `ee/` | 1.91.0, aktif | Başlangıçta alınmaz ([N02]) | EE dağıtım koşulu: hukuk görüşü olmadan kullanılamaz | NOT RECOMMENDED † |
 | [openai/openai-agents-js](https://github.com/openai/openai-agents-js) | Agent SDK | Alternatif | MIT | 0.25.0, 0.x | Alınmaz ([N02]) | Tracing varsayılan OpenAI'a export; non-OpenAI yol beta | NOT RECOMMENDED † |
-| [BerriAI/litellm](https://github.com/BerriAI/litellm) | Model proxy (Python) | D-041 | MIT + `enterprise/` | 1.114.2 | Yalnız müşterinin kendi gateway'i olarak bağlanabilir ([N02]) | 2026-10 ele geçirilmiş yayın; ek runtime | NOT RECOMMENDED (gömülü bağımlılık) † |
+| [BerriAI/litellm](https://github.com/BerriAI/litellm) | Model proxy (Python) | D-041 | MIT + `enterprise/` | 1.114.2 | Ayrı gateway servisi alınmaz; müşterinin kendi gateway'i bağlanabilir ([N15], [N02]) | Ek servis; tüm anahtarları tutan yüzey; ele geçirilmiş yayınlar | NOT RECOMMENDED (ayrı servis olarak) † |
+| [Portkey-AI/gateway](https://github.com/Portkey-AI/gateway) | Model gateway | D-041 | MIT | npm 1.15.2 (2026-01); satın alındı `[UNVERIFIED]` | Ayrı servis olarak alınmaz ([N15]) | Ek servis; sahiplik değişimi | NOT RECOMMENDED (ayrı servis olarak) † |
+| [dbos-inc/dbos-transact-ts](https://github.com/dbos-inc/dbos-transact-ts) | Durable execution library | D-054'te elendi | MIT (Conductor proprietary) | 5.9.0 (2026-12-18) | Alınmaz ([N15]) | Konsol production'da çevrimiçi lisans kontrolü ister; on-prem/air-gap uyumsuz | NOT RECOMMENDED |
+| [vercel/workflow](https://github.com/vercel/workflow) (Postgres world) | Durable workflow | D-054 alternatifi | Apache-2.0 | 5.13.2 / 5.9.0 | Reddedildi ([N15]) | "Reference implementation", authentication yok; ikinci kuyruk ve ORM | NOT RECOMMENDED † |
+| OpenMeter (URL notta yok) | Kullanım ölçümü | Metering | Apache-2.0 | Kong satın aldı `[UNVERIFIED]` | Kendi ince defterimiz; ölçek tetikleyicisine kadar ertelenir ([N15]) | Kafka + ClickHouse + PostgreSQL | DEFER † |
+| Lago (URL notta yok) | Billing | Metering | AGPL-3.0 | — | Ürüne gömülmez ([N15]) | AGPL | NOT RECOMMENDED † |
 | [temporalio/temporal](https://github.com/temporalio/temporal) | Durable workflow | Upgrade yolu | MIT | v1.33.0 | Tetikleyiciyle ([N04]) | Operasyon yükü, determinism | DEFER † |
 | [hatchet-dev/hatchet](https://github.com/hatchet-dev/hatchet) | Durable tasks | Upgrade yolu | MIT | v0.126.1 | Tetikleyiciyle ([N04]) | Ayrı control plane | DEFER † |
 | [inngest/inngest](https://github.com/inngest/inngest) | Durable functions | Alternatif | SSPL (SDK Apache-2.0) | SDK 4.28.1 | Lisans onayı olmadan alınmaz ([N04]) | SSPL | NOT RECOMMENDED † |
@@ -112,7 +122,6 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [taskforcesh/bullmq](https://github.com/taskforcesh/bullmq) | Redis/PG queue | pg-boss alternatifi | MIT (Pro ücretli) | 6.9.0; PG backend yeni | Seçilmedi ([N04]) | Tenant grup limiti Pro'da | NOT RECOMMENDED † |
 | [authzed/spicedb](https://github.com/authzed/spicedb) | ReBAC | OpenFGA alternatifi | Apache-2.0 | v1.58.0 | ReBAC gerekirse ([N05]) | Ayrı servis | DEFER † |
 | [cerbos/cerbos](https://github.com/cerbos/cerbos) | Stateless PDP | D-060 alternatifi | Apache-2.0 | v0.58.0, 1.0 öncesi | Seçilmedi ([N05]) | Ek servis | DEFER † |
-| [@casl/ability](https://registry.npmjs.org/@casl/ability) | In-process yetki | D-060 yardımcı adayı | MIT | 7.1.4 | "Kullanılabilir" ([N05]) | ORM'e bağlı | DEFER † |
 | [letta-ai/letta](https://github.com/letta-ai/letta) | Stateful agent runtime | Memory | Apache-2.0 | V1 API server emekli | Alınmaz ([N03]) | Yön değişikliği | NOT RECOMMENDED |
 | [topoteretes/cognee](https://github.com/topoteretes/cognee) | Memory (Python) | Memory referansı | Apache-2.0 | 1.6.17, aktif | Referans ([N03]) | Production Postgres graph lisanslı ürün | ARCHITECTURAL REFERENCE |
 | [LangMem](https://pypi.org/pypi/langmem/json) | Memory | Consolidation fikri | MIT | 14 aydır sürüm yok | Alınmaz ([N03]) | Bakım | NOT RECOMMENDED |
@@ -123,7 +132,32 @@ Bu doküman, araştırma notlarında (`notes/01`–`notes/11`) incelenen reposit
 | [promptfoo/promptfoo](https://github.com/promptfoo/promptfoo) | Eval / red-team | D-056 | MIT | 0.128.0; OpenAI bünyesinde | Yalnız model karşılaştırma/red-team ([N07]) | Telemetry açık; sahiplik | DEVELOPMENT TOOL ONLY † |
 | [getsentry/vitest-evals](https://github.com/getsentry/vitest-evals) | Vitest eval yardımcıları | D-056 | Apache-2.0 | 0.19.0, 0.x | PoC adayı ([N07]) | 0.x | PROOF OF CONCEPT † |
 
-Notlarda ayrıca değerlendirilen ve burada satır açılmayanlar: Portkey, Bifrost, Helicone, Opik, Laminar, LangSmith, Evalite ([N02], [N07]); Absurd, OpenWorkflow, pgflow, Vercel Workflow SDK ([N04]); Ory, Zitadel, Oso, OPA, Garage ([N05]); TanStack Start, React Router, Hono, tRPC, oRPC, ts-rest, Prisma, TypeORM, Nx ([N06]); ParadeDB, Apache AGE ([N03]); Airbyte, Composio ([N09]); Docling, MarkItDown, Unstructured, ClamAV ve diğer parser/OCR seçenekleri ([N07]).
+### C.4 Deployment ve CI araçları
+
+| Repository / araç | Purpose | Architecture relevance | License | Maintenance assessment | Integration approach | Risks | Final recommendation |
+|---|---|---|---|---|---|---|---|
+| [opentofu/opentofu](https://github.com/opentofu/opentofu) | Altyapı kod olarak | AWS taşınabilirliği (D-034) | MPL-2.0 | — | İlk günden; state şifreli ve uzakta ([N13]) | State yönetimi | ADOPT † (geliştirme/operasyon aracı) |
+| [caddyserver/caddy](https://github.com/caddyserver/caddy) | Reverse proxy / TLS | SaaS ve özel kurulum | Apache-2.0 | — | Mavi/yeşil upstream değişimi ([N13]) | SSE drain ayarı | ADOPT † |
+| [cloudflared / Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/) | Outbound-only giriş | SaaS girişi (D-034) | notta yok | — | Yalnız SaaS; özel kurulumda varsayılmaz ([N13]) | Cloudflare bağımlılığı; SSE buffering `[UNVERIFIED]` | ADOPT † |
+| [pgBackRest](https://pgbackrest.org/news.html) | PostgreSQL yedek/PITR | Kendi işlettiğimiz DB (D-034) | MIT | 2.60.2; 2026-04'te "bakılmıyor" ilanı, 05'te sponsorlarla devam; Ekim'de zayıf anahtar uyarısı (≥2.59.3) | M3 öncesi alternatiflerle (WAL-G) kesinleşir ([N13]) | Bakım kapasitesi | ADOPT † (aday) |
+| [sigstore/cosign](https://github.com/sigstore/cosign) | Image imzalama | İmzalı image, offline paket | Apache-2.0 | — | Key-pair + BuildKit SBOM ([N13]) | Anahtar yönetimi | ADOPT † (geliştirme aracı) |
+| squawk (URL notta yok) | Migration lint | CI kapısı (D-104) | Apache-2.0 OR MIT | — | Migration değişen PR ve gecelik ([N14]) | Kapı iki yönde kanıtlanmalı | ADOPT † (geliştirme aracı) |
+| [gitleaks](https://github.com/gitleaks/gitleaks-action) (CLI) | Sır taraması | Her PR (D-104) | MIT (`gitleaks-action` farklı lisans) | — | CLI kullanılır ([N14]) | Organization'da action anahtar ister | ADOPT † (geliştirme aracı) |
+| knip (URL notta yok) | Kullanılmayan/eksik bağımlılık | Graph doğruluğu (D-104) | ISC | — | CI ([N14]) | Yanlış pozitif ayarı | ADOPT † (geliştirme aracı) |
+| [Mergify](https://docs.mergify.com/merge-queue/batches/) (SaaS app) | Merge queue / batch | Merge train seçeneği (D-104) | notta yok | Free ≤5 contributor | 1 günlük deneme (O-17) ([N14]) | Özel depoda yazma yetkisi; kişisel depo desteği `[UNVERIFIED]` | PROOF OF CONCEPT † |
+
+Notlarda ayrıca değerlendirilen ve burada satır açılmayanlar: Bifrost, Helicone, Opik, Laminar, LangSmith, Evalite ([N02], [N07]); Absurd, OpenWorkflow, pgflow ([N04]); Ory, Zitadel, Oso, OPA, Garage ([N05]); TanStack Start, React Router, Hono, tRPC, oRPC, ts-rest, Prisma, TypeORM, Nx ([N06]); ParadeDB, Apache AGE ([N03]); Airbyte, Composio ([N09]); Docling, MarkItDown, Unstructured, ClamAV ve diğer parser/OCR seçenekleri ([N07]).
+
+## Servisler
+
+Repository değil, dış servistir.
+
+| Servis | Amaç | Önemli koşul / kısıt | Öneri |
+|---|---|---|---|
+| OpenRouter | Model aggregator (D-041, D-043) | §5.1 ürüne gömmeyi öngörür, §7 API erişiminin yeniden satışını yasaklar; AB uç noktası ve SCC'li DPA Business'ta; workspace/management key; BYOK paylaşılan kapasiteye varsayılan düşüş kapatılmalı; kredi ücreti %5,5 ([N16]) | Aday platform sağlayıcısı; birincil/ikincil PoC-1 ve O-09'a bağlı |
+| Hetzner Cloud | Başlangıç altyapısı (D-034) | Yönetilen PostgreSQL ve Türkiye lokasyonu yok; CX/CAX satışta değildi; port 25/465 kapalı; DPA panelden imzalanır `[UNVERIFIED]`; SLA %99,9 ([N13]) | Başlangıç için benimsenir; yedeğin biri Hetzner dışında |
+| Cloudflare | DNS, WAF, Tunnel, R2 (D-034) | Free/Pro 100 MB gövde, 125 s okuma timeout'u; Data Localization yalnız Enterprise; alt işleyen ([N13]) | SaaS'ta benimsenir (prod için Pro); özel kurulumda varsayılmaz |
+| GitHub | Repo, CI (D-103, D-104) | Özel depoda dal koruması için en az Pro; merge queue özel depoda yalnız Enterprise Cloud `[VERIFIED]` ([N14]) | Aşama 1: Pro; queue seçimi O-17 |
 
 ## Lisans özeti
 
@@ -131,40 +165,40 @@ Notlarda ayrıca değerlendirilen ve burada satır açılmayanlar: Portkey, Bifr
 
 | Sınıf | Repository'ler | (i) SaaS kullanımı | (ii) On-prem kuruluma dahil edip dağıtma |
 |---|---|---|---|
-| Permissive (MIT, Apache-2.0, BSD, PostgreSQL License) | ruflo, headroom, graphify, superpowers, mattpocock/skills, diagram-design, ponytail, taste-skill, impeccable (bir parça MPL-2.0), public-apis, frappe, seonaut, mem0, graphiti, vercel/ai, trigger.dev, pg-boss, openfga, MCP typescript-sdk, shadcn/ui, TanStack/table, react-hook-form, playwright, nestjs, pg_textsearch, dbos-transact-ts, better-auth, keycloak, seaweedfs, rustfs, unpdf/pdfjs, SheetJS, mammoth, sharp, openid-client/oauth4webapi, langgraphjs, openai-agents-js, temporal, hatchet, graphile/worker, bullmq, spicedb, cerbos, CASL, letta, cognee, LangMem, payload, promptfoo, vitest-evals, fastify, Kysely, Drizzle, MikroORM, pgvector, dependency-cruiser (ayrıca Tailwind CSS, i18next, Lingui, Zod, TanStack Router) | Genelde serbest | Genelde serbest; telif/lisans notu korunur. `matomo.js` tracker da BSD-3'tür |
+| Permissive (MIT, Apache-2.0, BSD, PostgreSQL License) | ruflo, headroom, graphify, superpowers, mattpocock/skills, diagram-design, ponytail, taste-skill, impeccable (bir parça MPL-2.0), public-apis, frappe, seonaut, mem0, graphiti, vercel/ai, trigger.dev, pg-boss, openfga, MCP typescript-sdk, shadcn/ui, TanStack/table, react-hook-form, playwright, nestjs, pg_textsearch, dbos-transact-ts, better-auth, keycloak, seaweedfs, rustfs, unpdf/pdfjs, SheetJS, mammoth, sharp, openid-client/oauth4webapi, langgraphjs, openai-agents-js, temporal, hatchet, graphile/worker, bullmq, spicedb, cerbos, CASL, letta, cognee, LangMem, payload, promptfoo, vitest-evals, fastify, Kysely, Drizzle, MikroORM, pgvector, dependency-cruiser, ZenStack, @openrouter/agent, AWS Encryption SDK, models.dev, Vitest, vercel/workflow, OpenMeter, Portkey, Caddy, cosign, squawk, gitleaks, knip, pgBackRest (ayrıca Tailwind CSS, i18next, Lingui, Zod, TanStack Router) | Genelde serbest | Genelde serbest; telif/lisans notu korunur. `matomo.js` tracker da BSD-3'tür |
 | Permissive çekirdek + ticari dizin/ürün (open-core) | chatwoot (`enterprise/`), activepieces (`ee/`), langfuse (`ee/`), mastra (`ee/`), litellm (`enterprise/`), medusa (Enterprise modüller) | MIT/Apache kısmı serbest; ticari kısım abonelik ister | Ticari kısım kopyalanamaz/dağıtılamaz; Mastra'da EE kodu pakette olduğundan dağıtım öncesi temas gerekir |
-| Weak copyleft | odoo (LGPL-3); impeccable extension parçası (MPL-2.0) | Kullanım mümkün | LGPL: relink/kaynak yükümlülüğü; TS'e "port" etmek türev eser riski |
+| Weak copyleft | odoo (LGPL-3); impeccable extension parçası ve OpenTofu (MPL-2.0) | Kullanım mümkün | LGPL: relink/kaynak yükümlülüğü; TS'e "port" etmek türev eser riski |
 | Strong copyleft: GPL | erpnext, mautic, matomo | Dağıtım yoksa kaynak açma tetiklenmez `[UNVERIFIED hukuk]` | Pakete koymak/kodunu almak copyleft doğurur; ayrı servis + API en temiz yol |
-| Strong copyleft: AGPL | twenty (+ ticari dosyalar), postiz-app, listmonk, documenso (+ `ee`), minio | Değiştirilmiş sürümü ağ üzerinden sunmak kaynak açtırır | Pakete konmaz; müşteri kendi kurar, biz connector veririz (öneri) |
+| Strong copyleft: AGPL | twenty (+ ticari dosyalar), postiz-app, listmonk, documenso (+ `ee`), minio, Lago | Değiştirilmiş sürümü ağ üzerinden sunmak kaynak açtırır | Pakete konmaz; müşteri kendi kurar, biz connector veririz (öneri) |
 | Source-available / restricted | nango (ELv2), phoenix (ELv2), inngest (SSPL), restate (BSL 1.1), n8n (Sustainable Use), nocobase (kendi lisansı) | Managed/hosted sunum ve rekabet kısıtları; her biri ayrı okunmalı | ELv2 dağıtıma izin verir ama key ile korunan işlev açılamaz; diğerleri onaysız dağıtılmaz |
-| Proprietary | claude-agent-sdk-typescript; claude-agent-sdk-python'un paketlediği binary `[UNVERIFIED]` (repo kodu MIT, kullanım Commercial Terms) | API key ile ürün içinde kullanım Commercial Terms'e tabi; "intermediate usage" maddesi belirsiz | On-prem image'da yeniden dağıtım koşulları teyit edilmeli `[UNVERIFIED]` |
+| Proprietary | claude-agent-sdk-typescript; claude-agent-sdk-python'un paketlediği binary `[UNVERIFIED]` (repo kodu MIT, kullanım Commercial Terms) | API key ile ürün içinde kullanım Commercial Terms'e tabi; "ürünlerde Claude Code sunma" koşulunun SaaS'a uygulanışı belirsiz | On-prem image'da yeniden dağıtım koşulları teyit edilmeli `[UNVERIFIED]` |
+| Notlarda lisansı kaydedilmemiş | cloudflared, Mergify (servis) | Kullanmadan önce doğrulanır | Aynı |
 | Yok veya belirsiz | build-your-own-x (LICENSE dosyası yok, README CC0 beyanı) | Kod/içerik kopyalanmaz | Aynı |
 
 ## Production dependency / development tool / reference ayrımı
 
-| Production dependency (ürüne girer) | Development tool (ürüne girmez) | Reference (yalnız okunur) |
+| Production dependency (ürüne/çalışma ortamına girer) | Development / operasyon aracı | Reference (yalnız okunur) |
 |---|---|---|
 | pg-boss | superpowers | ruflo |
 | MCP typescript-sdk v2 | mattpocock/skills (seçili) | odoo |
-| vercel/ai (seçili paketler; PoC-1'e bağlı) | ponytail (audit/review) | frappe, erpnext |
-| shadcn/ui (kopyalanan kod) | diagram-design | twenty |
-| TanStack/table | graphify (ertelenmiş) | postiz-app, mautic, listmonk |
-| react-hook-form | playwright | seonaut, matomo, chatwoot |
-| fastify, Kysely | langfuse | mem0, cognee |
-| pgvector | dependency-cruiser | activepieces, trigger.dev |
-| unpdf/pdfjs, SheetJS, mammoth, sharp | promptfoo | medusa, payload |
-| openid-client veya oauth4webapi | | |
+| vercel/ai (seçili paketler; PoC-1 adayı) | ponytail (audit/review) | frappe, erpnext |
+| shadcn/ui, TanStack/table, react-hook-form | diagram-design | twenty |
+| fastify, Kysely, pgvector | graphify (ertelenmiş) | postiz-app, mautic, listmonk |
+| CASL, Better Auth, openid-client (sarmalanarak) | playwright, Vitest | seonaut, matomo, chatwoot |
+| AWS Encryption SDK (aday), models.dev (veri) | langfuse, promptfoo | mem0, cognee |
+| unpdf/pdfjs, SheetJS, mammoth, sharp | dependency-cruiser, knip, squawk, gitleaks | activepieces, trigger.dev |
+| Caddy, cloudflared (SaaS), pgBackRest (aday) | OpenTofu, cosign | medusa, payload |
 
 **Üç sütunun dışında kalanlar**
 
-- PoC (henüz hiçbir sütunda değil): claude-agent-sdk-typescript, impeccable, DBOS Transact, Better Auth, SeaweedFS, RustFS, MikroORM, Phoenix, vitest-evals.
-- Ertelenen: headroom (geliştirme aracı olarak), taste-skill, public-apis, graphiti, openfga, documenso, keycloak ve C.3'teki `DEFER` satırları.
-- Alınmayan: build-your-own-x, claude-agent-sdk-python, nango ve C tablolarındaki `NOT RECOMMENDED` satırları.
+- PoC (henüz kesinleşmedi): claude-agent-sdk-typescript, ZenStack, impeccable, Mergify, SeaweedFS, RustFS, MikroORM, Phoenix, vitest-evals.
+- Ertelenen: headroom (geliştirme aracı olarak), taste-skill, public-apis, graphiti, openfga, documenso, keycloak, @openrouter/agent, OpenMeter ve C.3'teki diğer `DEFER` satırları.
+- Alınmayan: build-your-own-x, claude-agent-sdk-python, nango, DBOS Transact ve C tablolarındaki diğer `NOT RECOMMENDED` satırları.
 
 ## Doğrulanamayanlar
 
 - Hiçbir araç çalıştırılmadı; performans, tasarruf, kalite iddiaları ölçülmedi.
-- Lisans yorumları (AGPL/GPL paket dağıtımı, ELv2, Mastra EE, Anthropic "intermediate usage") hukukçu teyidi bekliyor.
+- Lisans yorumları (AGPL/GPL paket dağıtımı, ELv2, Mastra EE, Anthropic "ürünlerde Claude Code sunma" koşulu) hukukçu veya yazılı sağlayıcı teyidi bekliyor.
 - impeccable binary'sinin ağ davranışı; headroom beacon payload'ının tamamı; ruflo'nun uzak mesaj çekme varsayılanı ve issue #1375 iddiaları; CVE-2026-59726 CVE veritabanından ayrıca teyit edilmedi.
 - graphify'nin `v1.0.0` tag'i incelenmedi.
 - Büyük repoların tüm script'leri okunmadı; benimsemeden önce [N11] §B vetting prosedürü uygulanmalı.
@@ -175,9 +209,9 @@ Notlarda ayrıca değerlendirilen ve burada satır açılmayanlar: Portkey, Bifr
 
 ## Açık çelişkiler
 
-Repository değerlendirmesine ilişkin açık çelişki kalmadı. Notların farklı değerlendirmeleri ilgili satırlarda "notun değerlendirmesi" olarak kayıtlıdır.
-
-Phase 0 genelinde açık kalan tek madde Claude API veri saklama süresidir ("varsayılan olarak saklanmaz" ile "30 gün"): [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) Ek B.
+- **Claude API veri saklama süresi** ("varsayılan olarak saklanmaz" ile "30 gün"): [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) Ek B.
+- **Agent SDK'nın yeri:** D-040 ön seçim yapmıyor; D-045 Agent SDK'yı "izole worker'da" anıyor.
+- **OpenMeter:** [N15] `DEFER` diyor, [BUILD_VS_ADOPT](../architecture/BUILD_VS_ADOPT.md) "Elenenler" altında listeliyor; tabloda notun değerlendirmesi kullanıldı.
 
 [N01]: notes/01-claude-agent-sdk-and-terms.md
 [N02]: notes/02-agent-frameworks-and-model-gateway.md
@@ -190,3 +224,7 @@ Phase 0 genelinde açık kalan tek madde Claude API veri saklama süresidir ("va
 [N09]: notes/09-integration-hub-and-marketing-repos.md
 [N10]: notes/10-platform-api-access-constraints.md
 [N11]: notes/11-dev-tooling-and-skills.md
+[N13]: notes/13-deployment-hetzner-cloudflare-aws.md
+[N14]: notes/14-ci-velocity-and-agent-swarm.md
+[N15]: notes/15-build-vs-adopt.md
+[N16]: notes/16-agent-sdk-openrouter-reassessment.md

@@ -22,18 +22,21 @@ Hedef, şirketin yetkili verisini ve işlemlerini doğal dille yönetebilen bir 
 | Yapı | TypeScript modular monolith; modül başına paket, CI'da zorlanan sınırlar | D-010 |
 | Veri | Düz PostgreSQL 18 + pgvector; paylaşılan şema, `tenant_id`, FORCE RLS | D-025, D-061 |
 | Tek kayıt | Tek action/query kaydı: API, arayüz, workflow ve AI araçları oradan türer | D-013, D-047 |
-| AI runtime | Kendi agent döngümüz `AgentRuntime` arkasında; model çağrıları monolith içi gateway'den | D-040, D-041 |
-| Sağlayıcı | Claude-first, sözleşmeyle taşınabilir; kademeli sağlayıcı desteği | D-042 |
+| AI runtime | Ön seçim yok: dört adaylı PoC-1 karar verir. Runtime her durumda `AgentRuntime` portunun arkasında; yetki, onay ve kayıt bizim framework'süz çekirdeğimizde ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)) | D-040, D-041 |
+| Sağlayıcı | Model bağımsızlığı sözleşmede, kalite garantisi kademeli; OpenRouter aday platform sağlayıcısı | D-042, D-043 |
 | AI veri erişimi | Tipli sorgu katmanı; V1'de ham SQL yok | D-046 |
 | AI yazma | Yalnız domain action'ları üzerinden; risk kademeli otonomi; yüksek riskli alanlarda zorunlu insan onayı | D-053 |
-| Ajan çalıştırma | pg-boss + kendi adım günlüğümüz; DBOS PoC'de yarışır | D-030, D-054 |
+| Ajan çalıştırma | pg-boss üstünde ince adım günlüğü; genel amaçlı workflow motoru yazılmaz | D-030, D-054 |
+| Altyapı bileşenleri | Önce benimse veya sarmala; yalnız ürüne özgü olan yazılır ([BUILD_VS_ADOPT](BUILD_VS_ADOPT.md)) | D-106 |
+| Barındırma | Hetzner Cloud + Docker Compose + Cloudflare; AWS'ye taşınabilir ([DEPLOYMENT_PLAN](DEPLOYMENT_PLAN.md)) | D-034 |
+| Geliştirme | Hedefli CI, merge train, çekirdek oturduktan sonra agent swarm ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md)) | D-104, D-105 |
 | Hafıza | PostgreSQL içinde kaynaklı fact tablosu + hybrid retrieval; graph veritabanı yok | D-050, D-051 |
 | Belge | Tek hat: deterministik parser → LLM → deterministik doğrulama → inceleme | D-052 |
 | Yetki | Uygulama içi RBAC + veri kapsamı; tek politika motoru; RLS ikinci hat | D-060, D-062 |
 | Uyarlama | Code-first çekirdek + metadata uzantı; pack yalnız veri | D-012, D-070 |
 | Dağıtım | Özel kurulum = aynı image, aynı şema, tek tenant | D-002 |
 
-Brief'teki önerilerden ayrıldığımız başlıca noktalar: Claude Agent SDK çekirdek runtime değil; Supabase bağımlılık değil; Next.js uygulama kabuğu değil; NestJS yerine daha hafif bir stack; knowledge graph ve Nango, Langfuse, OpenFGA gibi ek bileşenler V1'de yok; yol haritası yatay katmanlar yerine dikey dilimlerle ilerliyor.
+Brief'teki önerilerden ayrıldığımız başlıca noktalar: Supabase bağımlılık değil; Next.js uygulama kabuğu değil; NestJS yerine daha hafif bir stack; knowledge graph ve Nango, Langfuse, OpenFGA gibi ek bileşenler V1'de yok; yol haritası yatay katmanlar yerine dikey dilimlerle ilerliyor. Agent runtime konusunda ilk değerlendirmedeki ön seçim owner geri bildirimiyle kaldırıldı; karar dört adaylı PoC'ye bırakıldı.
 
 ### A.3 En önemli teknik riskler
 
@@ -41,7 +44,7 @@ Tam liste [RISK_REGISTER](RISK_REGISTER.md) içindedir. Kararı en çok etkileye
 
 1. **Kapsam ve ekip kapasitesi.** Diğer bütün riskleri büyütür.
 2. **Veri yerleşimi ve KVKK.** Anthropic'in birinci taraf API'sinde AB bölgesi yok; yurt dışına sürekli aktarım açık rızaya dayandırılamıyor. Türkiye'deki özel kurulum müşterileri için bu sözleşmesel ve hukuki bir konu.
-3. **Agent runtime ve koşullar.** Agent SDK'nın SaaS içinde kullanımına dair "aracılık" maddesi belirsiz; OpenRouter yeniden satışı yasaklıyor. Yazılı teyit olmadan ticari model bunların üstüne kurulamaz.
+3. **Agent runtime ve koşullar.** Runtime adaylarının kaynak tüketimi, ölçüm doğruluğu ve Claude dışı modellerdeki davranışı ölçülmedi. Agent SDK'yı SaaS içinde kullanmanın ticari koşulu ve satıcının desteklemediği yapılandırmalar (Claude dışı model) ayrı risklerdir; yazılı teyit ve PoC-1 gerekir.
 4. **Tenant izolasyonu.** Yanlış veritabanı rolü RLS'i tamamen devre dışı bırakır; RLS enjekte edilmiş SQL'e karşı korumaz.
 5. **Harici içerikle yönlendirme (prompt injection).** Otonom ajan ve bağlı hesaplar birleşince etki büyür; savunma modelin dışında olmak zorunda.
 6. **Platform API koşulları.** Google, LinkedIn, Slack, TikTok ve WhatsApp'ın AI ve veri saklama kısıtları tek tip bir veri gölünü imkânsız kılıyor.
@@ -50,7 +53,7 @@ Tam liste [RISK_REGISTER](RISK_REGISTER.md) içindedir. Kararı en çok etkileye
 
 ### A.4 Teknik yapılabilirlik
 
-Önerilen mimarinin her parçası bilinen desenlere dayanıyor; araştırma, hiçbir parçanın henüz kanıtlanmamış bir teknolojiye bağlı olmadığını gösterdi. Belirsizlik teknolojide değil, şu üç yerde: (a) kendi yazacağımız parçaların maliyeti (adım günlüğü, tipli sorgu katmanı, pack motoru), (b) ölçülmemiş nitelikler (Türkçe belge doğruluğu, hafıza kalitesi, görev başına maliyet), (c) hukuki ve ticari koşullar. Bu yüzden on PoC öneriyoruz; temel olanlar M1'den önce, diğerleri ilgili kilometre taşından önce tamamlanır: [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md).
+Önerilen mimarinin her parçası bilinen desenlere dayanıyor; araştırma, hiçbir parçanın henüz kanıtlanmamış bir teknolojiye bağlı olmadığını gösterdi. Belirsizlik teknolojide değil, şu üç yerde: (a) bize özgü parçaların maliyeti (yetki ve onay çekirdeği, kullanım defteri, pack motoru), (b) ölçülmemiş nitelikler (Türkçe belge doğruluğu, hafıza kalitesi, görev başına maliyet), (c) hukuki ve ticari koşullar. Bu yüzden hedefli PoC'ler öneriyoruz. M1'in başlamasını bloke eden PoC yoktur; yalnız AI kısmı runtime PoC'sini bekler, diğerleri ilgili kilometre taşından önce tamamlanır: [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md).
 
 ### A.5 Önerilen başlangıç kapsamı
 
@@ -121,7 +124,7 @@ flowchart TB
     WRK["Worker süreci<br/>işler ve ajan çalışmaları"]
     SBX["İzole belge worker'ı<br/>opsiyonel, PoC'ye bağlı"]
   end
-  PG[("PostgreSQL 18<br/>iş verisi, outbox, kuyruk,<br/>adım günlüğü, vektörler, audit")]
+  PG[("PostgreSQL 18<br/>iş verisi, olaylar ve kuyruk,<br/>çalışma kayıtları, vektörler, audit")]
   S3[("S3-uyumlu depolama<br/>dosyalar ve belge sürümleri")]
   AUTH["Kimlik sağlayıcı<br/>auth portu arkasında"]
   EXT["Dış sistemler<br/>LLM, e-posta, e-belge, MCP"]
@@ -146,7 +149,7 @@ flowchart TB
     REG["Module Registry<br/>action/query kaydı"]
     META["Metadata ve pack motoru"]
     AUD["Audit"]
-    OUT["Outbox ve olaylar"]
+    OUT["Olaylar - pg-boss"]
     JOB["İş kuyruğu"]
   end
   subgraph AI["AI çekirdeği"]
@@ -234,7 +237,7 @@ Her modül bir pakettir ve tipli bir manifest dışa verir:
 | `entities` | Entity tanımları, ilişkiler, özel alan kabul noktaları | Sorgu katmanı, arayüz, AI şema keşfi |
 | `queries` | Tipli, yetki kapsamlı sorgular | API, arayüz, AI |
 | `actions` | Giriş şeması, sınıf (READ / SEARCH / WRITE / DESTRUCTIVE), önizleme fonksiyonu, idempotency, geri alma bilgisi | API, arayüz, workflow, AI |
-| `events` | Yayımlanan ve dinlenen olaylar | Outbox, ajan tetikleyicileri |
+| `events` | Yayımlanan ve dinlenen olaylar | Olay kuyruğu, ajan tetikleyicileri |
 | `permissions` | `module.resource.action` kataloğu | Politika motoru, rol arayüzü |
 | `migrations` | SQL migration'ları | Deploy |
 | `ui` | Görünüm ve form tanımları | Arayüz |
@@ -321,9 +324,7 @@ Ayrıntı: [MEMORY_ARCHITECTURE](../ai/MEMORY_ARCHITECTURE.md).
 
 ```mermaid
 flowchart LR
-  ACT["Domain action<br/>tek transaction"] --> OB[("Outbox tablosu")]
-  OB --> DSP["Dağıtıcı"]
-  DSP --> Q[("pg-boss kuyrukları")]
+  ACT["Domain action<br/>iş verisi ve olay aynı transaction'da"] --> Q[("pg-boss<br/>yayın/abonelik ve kuyruklar")]
   Q --> H1["Modül olay işleyicileri"]
   Q --> H2["Ajan tetikleyicileri"]
   Q --> H3["Connector senkronu ve webhook"]
@@ -332,7 +333,7 @@ flowchart LR
   WH["Gelen webhook ve e-posta"] --> Q
 ```
 
-İş verisi ve olayı aynı transaction'da yazılır; tüketiciler idempotent'tir. Workflow şablonları, modüllerin ilan ettiği action ve event'lerden kurulur; serbest kod içermez (D-074).
+İş verisi ve olayı aynı transaction'da yazılır (pg-boss'un transaction bağdaştırıcısıyla; ayrı bir outbox bileşeni yazılmaz); tüketiciler idempotent'tir. Workflow şablonları, modüllerin ilan ettiği action ve event'lerden kurulur; serbest kod içermez (D-074).
 
 ### E.11 Authorization architecture
 

@@ -27,7 +27,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 |---|---|---|---|
 | Owner / genel müdür | Genel durumu izler, büyük işleri onaylar | Tek soruda doğru cevap, riskli durum uyarısı | Geniş görüntüleme, onay limitleri |
 | Satış temsilcisi | Müşteri, teklif, sipariş | Hızlı teklif, stok ve teslim bilgisi | Kendi/ekip müşterileri; stok görüntüleme |
-| Depo / stok sorumlusu | Mal kabul, sevk, transfer, sayım | Doğru stok, az veri girişi | Atanmış depolar; fiyat/cari görmez |
+| Depo / stok sorumlusu | Mal kabul, sevk, transfer, sayım | Doğru stok, az veri girişi | Atanmış depolar; tedarikçi adını görür, fiyat/cari görmez |
 | Satın alma sorumlusu | Talep, sipariş, tedarikçi | Kritik stok görünürlüğü, sipariş takibi | Tedarikçi ve satın alma yönetimi |
 | Muhasebe / finans | Fatura, cari, tahsilat/ödeme | Belgeden hatasız kayıt | Finance-lite yönetimi |
 | Organization admin | Kullanıcı, rol, modül, ayar | Anlaşılır yetki, "neden görüyor?" | Tenant yönetimi |
@@ -60,9 +60,15 @@ AI hiçbir zaman kullanıcıdan geniş yetkili değildir (D-063). Action sınıf
 
 ### 5.1 M1 — Walking skeleton
 
+**Demo senaryosu** (roadmap): depo sorumlusu asistana "kritik seviyenin altındaki ürünleri ve tedarikçilerini göster" der; ardından "bu üründen 50 adedi merkez depodan şubeye transfer et" der, önizlemeyi onaylar, işlem audit'e düşer. Yetkisiz kullanıcıya işlem önerilmez ve nedeni söylenir.
+
+M1'in ilk işleri tenant izolasyonu, modül sözleşmesi ve veri keşfi, `ProposedAction` ve auth denemesidir; kabul kriterleri M1 kabul kapısıdır. Gereksinimler runtime'dan bağımsızdır: agent runtime önceden seçilmemiştir, PoC-1'de dört aday karşılaştırılır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
+
 Kapsam: tenant, auth, rol/kapsam; module registry ile Parties/CRM-lite ve Catalog & Inventory; tek action/query registry; asistan (modüller arası okuma + üç yazma action'ı, server-side preview); audit log; usage ledger; iki tenant'lı sızıntı test paketi; AI eval kapıları.
 
-[Öneri] Üç yazma action'ı: `party.create`, `inventory.transfer.create`, `inventory.reorder_rule.set`.
+[Öneri] Üç yazma action'ı: `inventory.transfer.create` (depolar arası transfer, demo senaryosu), `party.create`, `inventory.reorder_rule.set`.
+
+[Öneri] Tedarikçi bilgisi için M1'de ürün–tedarikçi bağı tutulur (satın alma kayıtları M2'dedir).
 
 **M1-01 Kullanıcı ve yetki** — Admin olarak kullanıcı ekleyip rol ve kapsam atamak istiyorum.
 - Admin kullanıcı ekler, preset veya özel rol atar; atama isteğe bağlı olarak organizasyon ağacının (tüzel kişi → şube → departman → ekip) bir alt ağacına bağlanır; değişiklik bir sonraki istekte geçerlidir.
@@ -79,14 +85,15 @@ Kapsam: tenant, auth, rol/kapsam; module registry ile Parties/CRM-lite ve Catalo
 - Kaydedilmiş hareket düzenlenemez/silinemez; düzeltme ters kayıttır.
 - Aynı komutun tekrarı ikinci hareket üretmez.
 
-**M1-04 "Kritik stok altındaki ürünleri göster"**
+**M1-04 "Kritik stok altındaki ürünleri ve tedarikçilerini göster"**
 - *Okuma (proposed aşaması yok):* eşiği tanımlı SKU'lar depo bazında eldeki, ayrılmış, kullanılabilir ve minimum miktarla listelenir; sayılar aynı query'yi kullanan ekranla birebir aynıdır.
+- Her ürünün tedarikçisi (varsa) gösterilir; tanımlı değilse bu belirtilir. Tedarikçi görme izni yoksa tedarikçi verilmez ve cevabın eksik olduğu söylenir.
 - Eşiği tanımsız ürünler "kritik değil" sayılmaz; kaç ürünün eşiksiz olduğu belirtilir.
 - *Yetki yoksa:* stok izni olmayan kullanıcıya liste ya da sayı verilmez; izin gereği söylenir. Depo koşullu kullanıcı yalnız kendi depolarını görür ve cevap bu sınırı belirtir.
 
-**M1-05 "Bu müşteri için kayıt aç / şu depodan transfer hazırla"**
-- *Proposed:* asistan alanları doldurur; preview mükerrer uyarısı ya da iki deponun önceki/sonraki bakiyesini gösterir.
-- *Executed:* kullanıcı onaylar; kayıt numarası/bağlantısı döner; audit'te kullanıcı, asistan run'ı ve onay görünür.
+**M1-05 "Bu üründen 50 adedi merkez depodan şubeye transfer et" (diğer yazmalar aynı davranışla)**
+- *Proposed:* asistan alanları doldurur; preview iki deponun önceki/sonraki bakiyesini (müşteri kaydında mükerrer uyarısını) gösterir. Kaynakta yeterli kullanılabilir stok yoksa uyarılır.
+- *Executed:* kullanıcı onaylar; transfer iki bağlı stok hareketi olur, kayıt bağlantısı döner; audit'te kullanıcı, asistan run'ı ve onay görünür.
 - Preview'den sonra veri değiştiyse onay reddedilir, yeni preview üretilir.
 - *Yetki yoksa:* öneri kartı yürütülebilir olarak sunulmaz; sunucu yürütmeyi de reddeder.
 
@@ -95,6 +102,7 @@ Kapsam: tenant, auth, rol/kapsam; module registry ile Parties/CRM-lite ve Catalo
 
 **M1-07 Audit, kullanım, güvenlik**
 - Her yazma ve onay audit'tedir; her model çağrısı usage ledger'a tenant, aktör, model, token, maliyet ile yazılır.
+- Sahte veya tekrar kullanılan onay reddedilir; üçüncü bir örnek modül AI koduna dokunulmadan asistanca kullanılabilir (M1 kabul kapısı).
 - İki tenant'lı sızıntı paketi CI'da koşar; bir tabloda RLS kasıtlı kapatıldığında kırmızı olur.
 - Yetki, tenant izolasyonu ve yinelenen işlem eval/test eşiği %100'dür (D-056); altında merge edilmez.
 
@@ -191,7 +199,7 @@ Kapsam: schedule/event tetikli dayanıklı ajanlar ve ajan şablonları; risk ka
 
 **M3-08 İşletim**
 - Yedekten geri yükleme tatbikatla kanıtlanır; tek tenant export eksiksizdir; purge ayrı onaylı ve kayıtlıdır.
-- Dedicated kurulum aynı image ve şemayla, tek tenant olarak kurulur (D-002).
+- Dedicated kurulum aynı image ve şemayla, tek tenant olarak ve Cloudflare olmadan kurulur ve çalışır (D-002).
 - Destek erişimi süreli, gerekçeli, tenant onaylı ve audit'lidir; break-glass ayrı yoldur (iki kişi onayı, tenant'a otomatik bildirim, sonradan inceleme).
 
 **M3-09 Pilot veri taşıma**
@@ -209,13 +217,16 @@ M4 self-service signup, plan/entitlement/billing, BYOK, ikinci LLM sağlayıcıs
 | Yetki | Sunucuda, fail-closed; UI yalnız konfor | Test eşiği %100 |
 | Denetlenebilirlik | Tüm yazma, onay, ajan adımı izlenebilir; iş kaydında alan düzeyinde before/after (hassas alan maskeli); prompt, model yanıtı, belge ve hafıza içeriği yalnız id referansı (D-065) | Zincir DB'den yeniden kurulabilir; saklama süresi tenant ayarı |
 | Güvenilirlik | Yinelenen işlem yok; arka plan işi kaybolmaz | Recovery süresi: PoC ile belirlenecek (PoC-8) |
-| Asistan gecikmesi | İlk yanıt ve tamamlanma p95 | PoC ile belirlenecek |
+| Asistan gecikmesi | İlk yanıt ve tamamlanma p95 | PoC ile belirlenecek (PoC-1, sonra sürekli ölçüm) |
+| Akış dayanıklılığı | Akan AI yanıtı yeniden bağlanmayı tolere eder, kaldığı yerden sürer; bağlantı heartbeat ile canlı tutulur ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)) | Kopmada yanıt ve işlem kaybı yok; yinelenen işlem yok |
+| Büyük dosya yükleme | Ön imzalı URL ile doğrudan nesne depolamaya; uygulama sunucusundan geçmez. Yetki URL verilirken denetlenir | Boyut limiti belirlenecek |
+| Dağıtım | SaaS ve özel kurulum aynı container image'larını kullanır; özel kurulum Cloudflare olmadan çalışır | M3 provası |
 | Liste/sorgu gecikmesi | Özel alan filtresi dahil p95 | PoC ile belirlenecek (PoC-5) |
 | Belge işleme | Doğruluk, sessiz hata oranı, süre | PoC ile belirlenecek (PoC-6) |
 | AI maliyeti | Tenant/kullanıcı/belge başına; bütçe aşımında durdurma | PoC ile belirlenecek |
 | Kapasite | Eşzamanlı kullanıcı ve ajan run sayısı | PoC ile belirlenecek |
 | Yedekleme | RPO / RTO | M3 öncesi iş kararı (O-14) |
-| Veri koruma | KVKK/GDPR; sağlayıcı alt işleyen; tenant veri politikası; AES-256-GCM, tenant başına sarılı veri anahtarı (D-090, D-092) | Danışmanlık Phase 0.5'te başlar, gerçek müşteri verisinden (M3) önce tamamlanır |
+| Veri koruma | KVKK/GDPR; sağlayıcı alt işleyen; tenant veri politikası; AES-256-GCM, tenant başına sarılı veri anahtarı (D-090, D-092) | Danışmanlık M1 ile paralel başlar, gerçek müşteri verisinden (M3) önce tamamlanır |
 | Taşınabilirlik | Zorunlu veri deposu yalnız PostgreSQL + S3-uyumlu depolama | — |
 
 **Yerelleştirme:** TR ve EN; İ/ı büyük-küçük harf, Türkçe sıralama ve arama; TRY ve döviz; locale'e göre biçim. M1'den itibaren metinler çeviri anahtarıyla [Öneri]; tam TR/EN kabulü M2.
@@ -268,23 +279,26 @@ Hedef değerler pilot öncesi ölçülecek baz çizgiyle birlikte belirlenecek; 
 
 ## 10. PoC bağımlılıkları
 
-Zamanlama roadmap'e, karar eşlemesi DECISION_REVIEW Ek A'ya göredir. Ortak sentetik veri seti ve asgari eval altyapısı hepsinin ön koşuludur.
+Sınıflandırma ve zamanlama [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md) §1 ve roadmap'e göredir. M1'in başlamasını bloke eden PoC yoktur: PoC-0 ve PoC-1, M1'in platform işiyle paralel koşar ve yalnız M1'in AI kısmını kapılar.
 
-| PoC | Konu | Kapı | Bağlı kapsam |
+| PoC | Konu | Neyi kapılar | Bağlı kapsam |
 |---|---|---|---|
-| PoC-1 | Agent runtime karşılaştırması (D-040, D-042) | M1 öncesi (Phase 0.5) | M1 asistan runtime'ı |
-| PoC-2 | Veri/şema keşfi ve modül sözleşmesi (D-013, D-046, D-047) | M1 öncesi | M1-04, M1-06 |
-| PoC-3 | Yetkili araç çalıştırma ve `ProposedAction` (D-049, D-053, D-063) | M1 öncesi | M1-05 ve tüm yazma story'leri |
-| PoC-4 | Tenant izolasyonu (D-029, D-061, D-062) | M1 öncesi | M1 tamamı |
-| PoC-10 | Auth ve depolama portları (D-026, D-027) | M1 öncesi | M1-01 |
-| PoC-5 | Dinamik modül konfigürasyonu (D-070, D-071, D-073) | M2 | M2-08, M2-09 |
+| PoC-0 | Ortak altyapı: sentetik veri, asgari ToolExecutor, senaryo seti | PoC-1 | — |
+| PoC-1 | Agent runtime, dört aday (D-040) | Yalnız M1'in AI kısmı | Asistan story'leri (M1-04–06) |
+| PoC-5 | Özel alan ve pack (D-070, D-071) | M2 | M2-08, M2-09 |
 | PoC-6 | Belge zekâsı benchmark'ı (D-052) | M2 | M2-06, M2-07 |
-| PoC-7 | Hybrid hafıza retrieval (D-050, D-051) | M2 | M2-12, M3 ajanları |
-| PoC-8 | Arka plan ajan çalıştırma (D-030, D-054) | M3 | M3-01, M3-02 |
-| PoC-9 | Sağlayıcı uyumu ve AI maliyeti (D-004, D-041, D-042) | M4 | M4 faturalama, ikinci sağlayıcı |
+| PoC-7 | Hafıza retrieval (D-050) | Yalnız M2'nin hafıza özelliği; gecikirse hafıza M3'e kayar, M2 akışı beklemez | M2-12 |
+| PoC-8 | Dayanıklı ajan çalıştırma (D-054) | M3 | M3-01, M3-02 |
+| PoC-10 (depolama) | Depolama portu (D-027) | M3 | Dosyalar, özel kurulum |
+| PoC-9 | Sağlayıcı uyumu ve AI maliyeti | Kapı değil; sürekli ölçüm | Maliyet ve kalite metrikleri |
+
+Ayrı PoC olmayıp M1'in ilk işi olanlar (kabul kriterleri M1 kabul kapısıdır): tenant izolasyonu (eski PoC-4), modül sözleşmesi ve veri keşfi (PoC-2), `ProposedAction` (PoC-3), auth portu (PoC-10'un auth yarısı).
 
 Kod dışı bağımlılıklar: LLM sağlayıcı koşulları ve KVKK değerlendirmesi; e-belge entegratörü anlaşması (M3-05); Microsoft 365 uygulama doğrulaması ve admin consent (M3-03, [N10](../research/notes/10-platform-api-access-constraints.md)).
 
 ## 11. Açık çelişkiler
 
-Karar matrisi, yol haritası ve bu taslak arasında bilinen açık çelişki yok. Açık ürün soruları §9'dadır.
+1. Yol haritasının M1 kapsamı "outbox" der; D-011'e göre ayrı outbox bileşeni yazılmaz (bu dosya D-011'i esas alır).
+2. M1 senaryosu ürünlerin tedarikçilerini gösterir; yol haritası kapsamında ürün–tedarikçi bağı yazılı değildir (burada öneri olarak eklendi).
+
+Açık sorular §9'dadır.

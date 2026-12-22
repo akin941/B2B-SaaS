@@ -4,7 +4,7 @@
  * tried: as a tenant without rows, without a context, and as a tenant that has rows.
  */
 import { randomUUID } from 'node:crypto';
-import { GLOBAL_RESULTS, type GlobalResult } from './allowlist.ts';
+import { GLOBAL_RESULTS, TRIED_ELSEWHERE, type GlobalResult } from './allowlist.ts';
 import {
   describeOutcome,
   eachTable,
@@ -44,7 +44,7 @@ interface Source {
  * `pg_relation_is_updatable` answers with one bit per command: 4 UPDATE, 8 INSERT, 16 DELETE.
  */
 const SOURCES = `
-SELECT format('%I.%I(%s)', n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)) AS name,
+SELECT format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes)) AS name,
        p.prokind = 'f' AND p.pronargs = p.pronargdefaults AS callable,
        format('SELECT o::text AS content FROM %I.%I() AS o', n.nspname, p.proname) AS read,
        '{}'::text[] AS update, '{}'::text[] AS insert, false AS delete
@@ -191,7 +191,11 @@ export async function runIndirectAccess(options: IndirectOptions): Promise<Behav
   const sources: { role: string; runWith: RunWith; source: Source }[] = [];
   for (const { role, runWith } of roles) {
     const { rows } = await runWith(a, (tx) => tx.query(SOURCES));
-    for (const row of rows) sources.push({ role, runWith, source: row as unknown as Source });
+    for (const row of rows as unknown as Source[]) {
+      if (row.callable || !TRIED_ELSEWHERE.some(({ object }) => object === row.name)) {
+        sources.push({ role, runWith, source: row });
+      }
+    }
   }
   const tried = new Set<string>();
 

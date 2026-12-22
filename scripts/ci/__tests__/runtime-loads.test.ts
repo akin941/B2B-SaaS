@@ -2,11 +2,11 @@
  * Runs ESLint with the repository's configuration on a scratch copy: loads the boundary check
  * cannot see are errors in apps, packages and modules.
  */
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { root, run } from './helpers.ts';
+import { lintFiles } from './lint-fixture.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'eslint-'));
 afterAll(() => {
@@ -144,44 +144,10 @@ const cts = CTS.map(
 const goodCjs = add('packages/db/src/green.cjs', "module.exports = require('node:path');\n");
 const script = add('scripts/tool.ts', RED[0]?.[1] ?? '');
 
-const messages = new Map<string, string[]>();
+let messages: Map<string, string[]>;
 
 beforeAll(() => {
-  for (const file of ['eslint.config.js', 'tsconfig.base.json', 'package.json']) {
-    cpSync(join(root, file), join(scratch, file));
-  }
-  symlinkSync(join(root, 'node_modules'), join(scratch, 'node_modules'));
-  for (const [file, content] of files) {
-    mkdirSync(dirname(join(scratch, file)), { recursive: true });
-    writeFileSync(join(scratch, file), content);
-  }
-  for (const dir of [...PLACES.map(dirname), '.']) {
-    const up = dir === '.' ? './' : '../../';
-    writeFileSync(
-      join(scratch, dir, 'tsconfig.json'),
-      JSON.stringify({
-        extends: `${up}tsconfig.base.json`,
-        compilerOptions: { allowImportingTsExtensions: true },
-        include: dir === '.' ? ['scripts/**/*.ts'] : ['src/**/*.ts', 'src/**/*.cts'],
-      }),
-    );
-  }
-  const result = run(
-    join(root, 'node_modules/.bin/eslint'),
-    ['--format', 'json', ...files.keys()],
-    { cwd: scratch },
-  );
-  const report = JSON.parse(result.stdout) as {
-    filePath: string;
-    messages: { ruleId: string | null }[];
-  }[];
-  for (const { filePath, messages: found } of report) {
-    const file = [...files.keys()].find((name) => filePath.endsWith(`/${name}`)) ?? filePath;
-    messages.set(
-      file,
-      found.map((message) => message.ruleId ?? 'fatal'),
-    );
-  }
+  messages = lintFiles(scratch, files);
 }, 120_000);
 
 const RESTRICTIONS = /^no-(restricted-imports|restricted-syntax|restricted-globals|eval|new-func)$/;

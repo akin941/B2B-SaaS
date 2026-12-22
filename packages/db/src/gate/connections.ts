@@ -1,0 +1,101 @@
+/** The connection pool. It never leaves this directory. */
+import pg from 'pg';
+import type { Secret } from '@aibos/config';
+import {
+  checkConnection,
+  connectionFailure,
+  DbCheckError,
+  probeSessionIsolation,
+} from './checks.ts';
+
+export interface ConnectionOptions {
+  readonly host: string;
+  readonly port: number;
+  readonly database: string;
+  readonly user: string;
+  readonly password: Secret;
+  readonly poolSize: number;
+  readonly recheckIntervalMs: number;
+  readonly allowedRoleSettings: readonly string[];
+}
+
+/** For opening a connection, and for waiting until one of the pool is free. */
+const TIMEOUT_MS = 10_000;
+
+const ignore = (): void => undefined;
+
+export class Connections {
+  readonly #pool: pg.Pool;
+  readonly #client: pg.ClientConfig;
+  readonly #options: ConnectionOptions;
+  /** When each connection passed the checks. */
+  readonly #checkedAt = new WeakMap<pg.PoolClient, number>();
+  /** A failure on one connection makes every earlier check worthless: the role is shared. */
+  #distrustedAt = -Infinity;
+  #ended: Promise<void> | undefined;
+
+  constructor(options: ConnectionOptions) {
+    const { host, port, database, user, password, poolSize } = options;
+    this.#options = options;
+    this.#client = {
+      ...{ host, port, database, user },
+      // A function, so that the driver keeps no copy among its options.
+      password: () => password.reveal(),
+      connectionTimeoutMillis: TIMEOUT_MS,
+      // What the driver would otherwise take from the environment. TLS is not here yet: until the
+      // deployment decides, the driver follows PGSSLMODE (README.md).
+      application_name: 'aibos',
+      client_encoding: 'UTF8',
+      sslnegotiation: 'postgres',
+    };
+    this.#pool = new pg.Pool({ ...this.#client, max: poolSize });
+    // An idle connection that breaks: the pool has already dropped it.
+    this.#pool.on('error', ignore);
+  }
+
+  /** All checks, on connections made the way every later one is made. */
+  async start(): Promise<void> {
+    this.release(await this.acquire(), true);
+    await probeSessionIsolation(async () => {
+      const probe = new pg.Client(this.#client);
+      probe.on('error', ignore);
+      await probe.connect();
+      return probe;
+    });
+  }
+
+  /** A connection whose role passed the checks less than an interval ago. */
+  async acquire(): Promise<pg.PoolClient> {
+    if (this.#ended) throw new DbCheckError('connection', 'this Db is closed');
+    const client = await this.#pool.connect().catch((error: unknown) => {
+      throw connectionFailure(error);
+    });
+    // The pool listens only while it holds the connection; unheard, its loss ends the process.
+    // Whoever uses the connection next gets the error.
+    client.on('error', ignore);
+    const checkedAt = this.#checkedAt.get(client) ?? -Infinity;
+    const now = performance.now();
+    if (checkedAt > this.#distrustedAt && now - checkedAt < this.#options.recheckIntervalMs) {
+      return client;
+    }
+    try {
+      await checkConnection(client, this.#options.allowedRoleSettings);
+      this.#checkedAt.set(client, now);
+      return client;
+    } catch (error) {
+      this.#distrustedAt = performance.now();
+      this.release(client, false);
+      throw error;
+    }
+  }
+
+  release(client: pg.PoolClient, reusable: boolean): void {
+    client.release(!reusable);
+    client.off('error', ignore);
+  }
+
+  end(): Promise<void> {
+    this.#ended ??= this.#pool.end();
+    return this.#ended;
+  }
+}

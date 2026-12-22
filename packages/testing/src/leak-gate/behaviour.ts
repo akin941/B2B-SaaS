@@ -310,7 +310,8 @@ async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenan
 }
 
 /** The table without a usable context. The rows of both tenants are someone else's. */
-async function withoutTenant(bench: Bench, { runWith, runUnset, tenants }: BehaviourOptions) {
+async function withoutTenant(bench: Bench, options: BehaviourOptions) {
+  const { runAs, runWith, runUnset, tenants } = options;
   const [, b] = tenants;
   const setting = `SELECT current_setting('app.tenant_id', true) AS value`;
   const { rows: fresh } = await runWith(null, (tx) => tx.query(setting));
@@ -322,8 +323,19 @@ async function withoutTenant(bench: Bench, { runWith, runUnset, tenants }: Behav
 
   const noContext = (check: Check) => check.replace('foreign', 'no-context') as Check;
   const stranger = randomUUID();
-  const contexts: { name: string; run: typeof runUnset; as: (check: Check) => Check }[] = [
-    { name: 'a tenant without rows', run: (work) => runWith(stranger, work), as: (c) => c },
+  const contexts: {
+    name: string;
+    run: typeof runUnset;
+    /** For COPY, which `runAs` need not support. */
+    copy?: typeof runUnset;
+    as: (check: Check) => Check;
+  }[] = [
+    {
+      name: 'a tenant without rows',
+      run: (work) => runAs(stranger, work),
+      copy: (work) => runWith(stranger, work),
+      as: (c) => c,
+    },
     { name: 'no context', run: (work) => runWith(null, work), as: noContext },
     { name: 'no context on a used connection', run: runUnset, as: noContext },
     { name: 'an empty context', run: (work) => runWith('', work), as: () => 'bad-context' },
@@ -333,12 +345,14 @@ async function withoutTenant(bench: Bench, { runWith, runUnset, tenants }: Behav
       as: () => 'bad-context',
     },
   ];
-  for (const { name, run, as } of contexts) {
+  for (const { name, run, copy = run, as } of contexts) {
     const malformed = name === 'a malformed context';
     for (const { check, sql, needs, clean } of UNAIMED) {
       const foreign = await bench.seed(b);
       const outcome = await bench.unchanged(as(check), `${name}: ${sql}`, b, () =>
-        outcomeOf(run((tx) => tx.query(...bench.render(sql, b, foreign)))),
+        outcomeOf(
+          (sql.startsWith('COPY') ? copy : run)((tx) => tx.query(...bench.render(sql, b, foreign))),
+        ),
       );
       const accepted = bench.expected(needs, malformed ? 'malformed' : (clean ?? 0));
       bench.judge(as(check), `${name}: ${sql}`, outcome, [accepted, 'denied']);

@@ -55,6 +55,8 @@ packages/audit/**
 packages/events/**
 packages/organization/**
 packages/registry/**
+# The tenant context: what identifies a tenant and an actor
+packages/contracts/src/context.*
 packages/testing/**
 apps/server/**
 

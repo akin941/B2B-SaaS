@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./bootstrap": "./src/bootstrap/index.ts",
     "./migrate": "./src/migrate/index.ts",
     "./test-support": "./src/test-support/index.ts"
   },
@@ -15,10 +16,13 @@
     "test:db": "vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "@aibos/config": "workspace:*",
+    "@aibos/contracts": "workspace:*",
     "kysely": "0.29.10",
     "pg": "8.23.1"
   },
   "devDependencies": {
-    "@types/pg": "8.23.1"
+    "@types/pg": "8.23.1",
+    "zod": "4.6.7"
   }
 }

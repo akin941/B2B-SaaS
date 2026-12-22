@@ -202,6 +202,14 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 
 `apps/**`, `packages/**`, `modules/**` içinde ESLint şunları reddeder: değişkenli `import()`/`require`, doğrudan çağrı dışında `require`, `node:module`/`vm`/`worker_threads`/`child_process`, `createRequire`, `getBuiltinModule`, `eval`, `new Function`, global `Worker`/`SharedWorker` (bir kütüphaneden gelen `Worker` sınıfı serbesttir; `globalThis`/`self`/`window`'dan parçalayarak almak ve bu nesnelere başka ad vermek de reddedilir). `require` adının dolaylı kullanımı ve `module` üyeleri CommonJS dosyalarında (`.cjs`, `.cts`) tümüyle, diğerlerinde yalnız yükleme biçimleriyle reddedilir. Bu dizinlerde `eslint-disable` yorumları **hiçbir kural için** çalışmaz (`noInlineConfig`); gerçek bir ihtiyaç `eslint.config.js` değişikliğiyle (kritik yol) karşılanır. Bu bir statik denetimdir, sandbox değildir: takma adla erişim (ör. `const p = process`) yakalanmayabilir. `boundaries` adımı ayrıca denetlenmeyen üretilmiş klasörlerde izlenen kaynak dosyayı reddeder.
 
+## Tenant kapısını atlatan kod
+
+Tenant verisine tek yol `withTenantTx`'tir ([packages/db/README.md](../../packages/db/README.md)). İki denetim bunu korur; ikisinin de kırmızı durumları testtedir (`boundaries.test.ts`, `tenant-gate-lint.test.ts`).
+
+- **Sınır (`boundaries`):** `@aibos/db/bootstrap` yalnız `apps/server`, `identity`, `platform`, `events`, `testing` ve test dosyalarından (`db-bootstrap-restricted`); sızıntı kapısının ham yürütücüsü yalnız `packages/testing` içinden (`leak-gate-restricted`). Üretim kodu, paketlerin `test/` dizinindeki yardımcıları da içe aktaramaz.
+- **Elden ele geçirme:** izinli bir paket `createDb` ve `issueTenantContext`'i yalnız **çağırabilir**; yeniden dışa aktarmak, başka ada, nesneye veya argümana koymak lint'te reddedilir. `bootstrap-exports.test.ts` ayrıca her paketin genel girişini TypeScript tipleriyle okur.
+- **ESLint**, `packages/db` dışındaki `apps/**`, `packages/**`, `modules/**` için: `pg` ve türevleri (pg-boss hariç) içe aktarılamaz; `kysely`'den değer olarak yalnız `sql` ve `kysely/helpers/*` alınır (tipler serbest). `packages/testing` de muaf tutularak: metinde `set_config`, `SET LOCAL/ROLE/SESSION`, `app.tenant_id` bulunamaz; `sql.raw`, `sql.lit`, `sql`'e başka ad vermek, `executeQuery`, `getExecutor` ve sabit bir eşlemeden gelmeyen tablo, sütun veya fonksiyon adı (Kysely'nin `eb.fn(…)` ve `fn.agg(…)` biçimleri, parametreden veya değişkene parçalanarak alınan `fn`; `fn` adlı sıradan bir callback serbesttir, `nesne.fn(değer)` değildir) reddedilir. Lint atlatılabilir; asıl korumalar çalışma anında ve veritabanındadır. İstisna gerekiyorsa `eslint.config.js` içinde dar ve adıyla yazılır (kritik yol).
+
 ## Kalan riskler (tedarik zinciri kapıları)
 
 - Tarama push'tan sonra koşar: sızan sır artık herkese açıktır; silmek yetmez, **iptal edilip yenilenmelidir**.

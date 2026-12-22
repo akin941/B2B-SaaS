@@ -244,6 +244,69 @@ const violations: Violation[] = [
       'scripts/ci/violation.ts': imports(`../../packages/db/src/${subpath}/index.ts`),
     },
   })),
+  ...[
+    ...['modules/crm', 'packages/ai-core', 'packages/model-gateway', 'apps/web'],
+    // Platform packages beside those on the list.
+    ...['packages/authz', 'packages/audit', 'packages/organization'],
+  ].map((from): Violation => ({
+    title: `${from} -> @aibos/db/bootstrap`,
+    rule: 'db-bootstrap-restricted',
+    files: { [`${from}/src/violation.ts`]: imports('@aibos/db/bootstrap') },
+    links: [[from, 'packages/db']],
+  })),
+  {
+    title: 'type-only import of @aibos/db/bootstrap',
+    rule: 'db-bootstrap-restricted',
+    files: {
+      'modules/crm/src/violation.ts':
+        "import type { DbConfig } from '@aibos/db/bootstrap';\nexport type C = DbConfig;\n",
+    },
+    links: [['modules/crm', 'packages/db']],
+  },
+  {
+    title: 'script -> bootstrap by relative path',
+    rule: 'db-bootstrap-restricted',
+    files: { 'scripts/violation.ts': imports('../packages/db/src/bootstrap/index.ts') },
+  },
+  {
+    title: 'the root entry of db re-exporting bootstrap',
+    rule: 'db-bootstrap-restricted',
+    files: { 'packages/db/src/index.ts': reexports('./bootstrap/index.ts') },
+  },
+  ...['gate/db.ts', 'gate/connections.ts', 'gate/context.ts'].map((file): Violation => ({
+    title: `package allowed at bootstrap -> packages/db/src/${file}`,
+    rule: 'no-deep-import',
+    files: { 'packages/identity/src/violation.ts': imports(`@aibos/db/src/${file}`) },
+    links: [['packages/identity', 'packages/db']],
+  })),
+  ...['modules/crm', 'apps/server', 'packages/identity', 'packages/db'].flatMap((from) =>
+    ['violation.ts', 'violation.test.ts'].map((file): Violation => ({
+      title: `${from}/src/${file} -> the raw executor of the leak gate`,
+      rule: 'leak-gate-restricted',
+      files: {
+        [`${from}/src/${file}`]: imports(
+          '../../../packages/testing/test/leak-gate/behaviour-database.ts',
+        ),
+      },
+    })),
+  ),
+  {
+    title: 'the raw executor of the leak gate by package name',
+    rule: 'leak-gate-restricted',
+    files: {
+      'modules/crm/src/violation.test.ts': imports(
+        '@aibos/testing/test/leak-gate/behaviour-database.ts',
+      ),
+    },
+    links: [['modules/crm', 'packages/testing']],
+  },
+  {
+    title: 'the root entry of testing re-exporting the raw executor',
+    rule: 'leak-gate-restricted',
+    files: {
+      'packages/testing/src/index.ts': reexports('../test/leak-gate/behaviour-database.ts'),
+    },
+  },
   {
     title: 'apps/server -> @aibos/db/test-support',
     rule: 'db-test-support-restricted',
@@ -320,6 +383,11 @@ const violations: Violation[] = [
     },
     links: [['modules/crm', 'packages/testing']],
   },
+  {
+    title: 'production file -> a helper in the test directory',
+    rule: 'no-test-from-production',
+    files: { 'packages/db/src/violation.ts': imports('../test/gate.ts') },
+  },
   ...['coverage', '.turbo'].map((folder): Violation => ({
     title: `forbidden import inside a source folder named ${folder}`,
     rule: 'module-not-to-ai',
@@ -333,6 +401,12 @@ const violations: Violation[] = [
 
 /** Who may use the subpath entries of packages/db. */
 const SUBPATH_IMPORTS: [file: string, specifier: string, from?: string][] = [
+  ['apps/server/src/open.ts', '@aibos/db/bootstrap', 'apps/server'],
+  ['packages/identity/src/issue.ts', '@aibos/db/bootstrap', 'packages/identity'],
+  ['packages/platform/src/issue.ts', '@aibos/db/bootstrap', 'packages/platform'],
+  ['packages/events/src/issue.ts', '@aibos/db/bootstrap', 'packages/events'],
+  ['packages/testing/src/open.ts', '@aibos/db/bootstrap', 'packages/testing'],
+  ['modules/crm/src/open.test.ts', '@aibos/db/bootstrap', 'modules/crm'],
   ['apps/server/src/migrate-step.ts', '@aibos/db/migrate', 'apps/server'],
   ['packages/testing/src/scratch.ts', '@aibos/db/migrate', 'packages/testing'],
   ['packages/testing/src/scratch-db.ts', '@aibos/db/test-support', 'packages/testing'],

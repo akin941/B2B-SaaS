@@ -34,10 +34,117 @@ const MODULE_SELECTORS = [
   "MemberExpression[object.name='module'][property.name=/^(require|constructor|_load)$/]",
   "MemberExpression[object.name='module'][computed=true]:not([property.type='Literal'])",
 ];
-const restricted = (selectors) => [
-  'error',
-  ...selectors.map((selector) => ({ selector, message: UNSEEN })),
+
+// Tenant data is reached through `withTenantTx` alone (packages/db/README.md). The transaction
+// refuses these at run time as well, where it can see them. Proven by
+// scripts/ci/__tests__/tenant-gate-lint.test.ts.
+const DRIVER = 'Only packages/db talks to the driver. Take a Db or a TenantTx as a parameter.';
+const CONTEXT = 'Only packages/db sets the tenant, a role or a session setting.';
+const SQL_TEXT = 'Values are parameters (sql`… ${value}`), and names come from a constant map.';
+// pg and what is built on it (not pg-boss); of kysely, everything that is no helper.
+const DRIVER_MODULE = String.raw`^(pg([/-](?!boss).*)?|postgres|kysely(\/(?!helpers\/).*)?)$`;
+const DRIVER_SELECTORS = [
+  `ImportExpression[source.value=/${DRIVER_MODULE}/]`,
+  `CallExpression[callee.name='require'][arguments.0.value=/${DRIVER_MODULE}/]`,
 ];
+const SETTING = String.raw`/(?<![\w$])(set_config|SET_CONFIG)(?![\w$])|app\.tenant_id|\b(SET\s+(LOCAL|ROLE|SESSION)|set\s+(local|role|session))\b/`;
+const CONTEXT_SELECTORS = [`Literal[value=${SETTING}]`, `TemplateElement[value.raw=${SETTING}]`];
+// A name that is written here, or looked up in a constant: never one that came from outside.
+const NOT_FIXED =
+  ':not(Literal):not(MemberExpression[computed=true][object.name=/^[A-Z][A-Z0-9_]*$/])';
+const ANY_NAME = `> .arguments${NOT_FIXED}`;
+const FIRST_NAME = `> .arguments:first-child${NOT_FIXED}`;
+const SQL_TEXT_SELECTORS = [
+  "MemberExpression[object.name='sql'][property.name=/^(raw|lit)$/]",
+  "MemberExpression[object.name='sql'][computed=true]",
+  "CallExpression[callee.name='sql']",
+  `CallExpression[callee.object.name='sql'][callee.property.name=/^(id|ref|table)$/] ${ANY_NAME}`,
+  `CallExpression[callee.object.property.name='dynamic'][callee.property.name=/^(ref|table)$/] ${ANY_NAME}`,
+  // Kysely writes the name of a function into the SQL text as it is. (`vi.fn` is a mock.)
+  `CallExpression[callee.property.name='fn']:not([callee.object.name='vi']) ${FIRST_NAME}`,
+  `CallExpression[callee.property.value='fn'] ${FIRST_NAME}`,
+  // Kysely's `fn` as a parameter or under another name. A plain callback named `fn` is neither.
+  `:function[params.0.type='ObjectPattern'] CallExpression[callee.name='fn'] ${FIRST_NAME}`,
+  "VariableDeclarator > ObjectPattern > Property[key.name='fn']",
+  "VariableDeclarator > MemberExpression.init[property.name='fn']:not([object.name='vi'])",
+  "AssignmentExpression > MemberExpression.right[property.name='fn']:not([object.name='vi'])",
+  ":function > ObjectPattern.params > Property[key.name='fn']:not([value.name='fn'])",
+  `CallExpression[callee.object.property.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
+  `CallExpression[callee.object.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
+  `CallExpression[callee.property.value='agg'] ${FIRST_NAME}`,
+  // Another name for `sql` would hide it from the selectors above.
+  "ImportSpecifier[imported.name='sql']:not([local.name='sql'])",
+  "VariableDeclarator[init.name='sql']",
+  // They take a query that Kysely did not build. A query runs by its own `execute`.
+  'MemberExpression[property.name=/^(executeQuery|getExecutor)$/]',
+];
+
+// `@aibos/db/bootstrap` stops at the package that may import it: `boundaries` sees who imports it,
+// not who gets it from there. The functions are called and nothing else, so they cannot be exported
+// under any name or in any wrapper. scripts/ci/__tests__/bootstrap-exports.test.ts checks the
+// entries of all packages by type.
+const BOOTSTRAP = 'createDb and issueTenantContext are only called, never passed on or exported.';
+const BOOTSTRAP_NAMES = '/^(createDb|issueTenantContext)$/';
+const BOOTSTRAP_MODULE = '/^@aibos.db.bootstrap$/';
+const BOOTSTRAP_SELECTORS = [
+  `ExportNamedDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
+  `ExportAllDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
+  `ImportDeclaration[source.value=${BOOTSTRAP_MODULE}] > ImportNamespaceSpecifier`,
+  `ImportExpression[source.value=${BOOTSTRAP_MODULE}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${BOOTSTRAP_MODULE}]`,
+  `ImportSpecifier[imported.name='createDb']:not([local.name='createDb'])`,
+  `ImportSpecifier[imported.name='issueTenantContext']:not([local.name='issueTenantContext'])`,
+  `Identifier[name=${BOOTSTRAP_NAMES}]:not(CallExpression > .callee):not(ImportSpecifier > Identifier)`,
+];
+
+const messages = (selectors, message) => selectors.map((selector) => ({ selector, message }));
+const DATABASE = ['packages/db/**'];
+/** What sets the tenant or tests that: the two packages, and nothing else. */
+const DATABASE_AND_GATE = [...DATABASE, 'packages/testing/**'];
+
+/** Later blocks replace the whole rule, so each one lists everything that applies to its files. */
+const syntax = (extensions, selectors) => {
+  const files = [`{apps,packages,modules}/**/*.{${extensions}}`];
+  const loads = messages(selectors, UNSEEN);
+  const driver = [
+    ...messages(DRIVER_SELECTORS, DRIVER),
+    ...messages(BOOTSTRAP_SELECTORS, BOOTSTRAP),
+  ];
+  const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
+  const block = (ignores, ...restrictions) => ({
+    files,
+    ignores,
+    rules: { 'no-restricted-syntax': ['error', ...restrictions] },
+  });
+  return [
+    block([], ...loads),
+    block(DATABASE, ...loads, ...driver),
+    block(DATABASE_AND_GATE, ...loads, ...driver, ...gate),
+  ];
+};
+const driverImports = {
+  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  ignores: DATABASE,
+  rules: {
+    // Beside the core rule of the same name, which the loaders above use.
+    '@typescript-eslint/no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          { name: 'kysely', allowImportNames: ['sql'], allowTypeImports: true, message: DRIVER },
+        ],
+        patterns: [
+          {
+            // `kysely` itself is judged above.
+            regex: DRIVER_MODULE.replace('^(', '^(?!kysely$)('),
+            allowTypeImports: true,
+            message: DRIVER,
+          },
+        ],
+      },
+    ],
+  },
+};
 const runtimeLoads = {
   files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   // No eslint comment can switch a rule off here: the restrictions would be worth nothing.
@@ -54,7 +161,6 @@ const runtimeLoads = {
         })),
       },
     ],
-    'no-restricted-syntax': restricted([...SELECTORS, ...MODULE_SELECTORS]),
     // Only the global: a class named Worker from a job library is an ordinary class.
     // node:worker_threads is refused by no-restricted-imports.
     'no-restricted-globals': [
@@ -66,12 +172,6 @@ const runtimeLoads = {
     ],
   },
 };
-// Later than the block above, so it replaces its selectors for these files.
-const commonJsLoads = {
-  files: ['{apps,packages,modules}/**/*.{cjs,cts}'],
-  rules: { 'no-restricted-syntax': restricted([...SELECTORS, ...COMMONJS_SELECTORS]) },
-};
-
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -103,5 +203,7 @@ export default defineConfig(
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   runtimeLoads,
-  commonJsLoads,
+  driverImports,
+  syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
+  syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

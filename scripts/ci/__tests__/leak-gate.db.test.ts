@@ -28,6 +28,7 @@ describe('pnpm test:leak', () => {
     expect(status).not.toBeNull();
     expect(output).toMatch(/× .*has no catalog leak/);
     expect(output).toMatch(/× .*keeps every tenant table apart in every statement/);
+    expect(output).toMatch(/× .*in every statement: through withTenantTx and the pooler/);
     expect(output).toContain('"check": "foreign-select"');
     expect(output).toContain('"rule": "policy-exact"');
     // It added to the clean run and left nothing out.

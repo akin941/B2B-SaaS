@@ -16,6 +16,7 @@ export const EXEMPTIBLE_RULES = [
   'tenant-unique',
   'view-invoker',
   'definer-function',
+  'executable-function',
   'owner',
   'auth-grants',
   'unknown-schema',
@@ -42,6 +43,7 @@ export type RuleId =
   | 'unknown-role'
   | 'unknown-grantee'
   | 'exact-privileges'
+  | 'exact-definition'
   | 'fk-action'
   | 'library-schema'
   | 'language'
@@ -93,9 +95,14 @@ export interface AllowlistEntry {
   replacement?: readonly ReplacementPolicy[];
   /**
    * Required with `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`,
-   * `definer-function` and `auth-grants`.
+   * `definer-function`, `executable-function` and `auth-grants`.
    */
   privileges?: RolePrivileges;
+  /**
+   * Required with `definer-function` and `executable-function`: the function as it was reviewed,
+   * of `pg_get_functiondef` with `search_path = pg_catalog, pg_temp`. The violation prints it.
+   */
+  sha256?: string;
 }
 
 /**
@@ -140,7 +147,19 @@ const journalTable = (table: string): AllowlistEntry[] => [
   { object: `migrations.${table}.${table}_pkey`, exempts: ['tenant-unique'], reason: JOURNAL },
 ];
 
+/** infra/compose/initdb/per-database/database.sql; used by `withTenantTx` alone. */
+const TENANT_OPENER: AllowlistEntry = {
+  object: 'app.open_tenant_transaction(uuid, text)',
+  exempts: ['definer-function', 'executable-function'],
+  reason:
+    'Sets the tenant of a transaction, once: app_runtime may not call set_config itself, so that ' +
+    'no query given as text can change the tenant',
+  privileges: { app_runtime: ['EXECUTE'], app_auth: [] },
+  sha256: '46fb03f0aa0245a659119fe5e3e1b8c5a87cfbe430b4e83ecf127f0894e88f9b',
+};
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
+  TENANT_OPENER,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),
@@ -158,3 +177,16 @@ export interface GlobalResult {
 }
 
 export const GLOBAL_RESULTS: readonly GlobalResult[] = [];
+
+/**
+ * A function the indirect part of the behaviour gate does not call, because it needs arguments,
+ * and the test that tries it instead.
+ */
+export interface TriedElsewhere {
+  object: string;
+  test: string;
+}
+
+export const TRIED_ELSEWHERE: readonly TriedElsewhere[] = [
+  { object: TENANT_OPENER.object, test: 'packages/db/test/opener.db.test.ts' },
+];

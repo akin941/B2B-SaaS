@@ -43,6 +43,7 @@ describe('classify-critical', () => {
     ['packages/events/src/index.ts', 'packages/events/**'],
     ['packages/organization/src/index.ts', 'packages/organization/**'],
     ['packages/registry/src/index.ts', 'packages/registry/**'],
+    ['packages/contracts/src/context.ts', 'packages/contracts/src/context.*'],
     ['packages/testing/src/index.ts', 'packages/testing/**'],
     ['packages/testing/src/leak-gate/catalog.ts', 'packages/testing/src/leak-gate/**'],
     ['packages/testing/src/leak-gate/allowlist.ts', 'packages/testing/src/leak-gate/**'],

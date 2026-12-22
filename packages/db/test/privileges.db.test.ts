@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { assertRuntimeRole } from '../src/index.ts';
+import { assertRuntimeRole } from '../src/bootstrap/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();

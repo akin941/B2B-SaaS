@@ -18,6 +18,7 @@ import { migratedDatabase, sampleRoot, type Database } from './database.ts';
 const SETTING = `nullif(current_setting('app.tenant_id', true), '')::uuid`;
 const TENANT = `tenant_id = (SELECT ${SETTING})`;
 const SAMPLE = 'app.leak_sample';
+const OPENER = 'app.open_tenant_transaction(uuid, text)';
 const CHILD = 'app.leak_sample_child';
 
 interface TableShape {
@@ -429,7 +430,11 @@ const RED: Red[] = [
   {
     name: 'a schema owned by another role',
     superuser: 'ALTER SCHEMA app OWNER TO postgres',
-    expected: only('owner', 'app'),
+    expected: [
+      ['owner', 'app'],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'a new schema',
@@ -478,7 +483,11 @@ const RED: Red[] = [
     name: 'a function granted to app_auth',
     owner: `CREATE FUNCTION app.lookup() RETURNS int LANGUAGE sql RETURN 1;
             GRANT EXECUTE ON FUNCTION app.lookup() TO app_auth`,
-    expected: only('auth-grants', 'app.lookup()'),
+    expected: [
+      ['auth-grants', 'app.lookup()'],
+      ['executable-function', 'app.lookup()'],
+      ['runtime-role', 'app_auth'],
+    ],
   },
   {
     name: 'a table privilege granted to PUBLIC',
@@ -502,7 +511,89 @@ const RED: Red[] = [
             GRANT EXECUTE ON FUNCTION app.open() TO PUBLIC`,
     expected: [
       ['auth-grants', 'app.open()'],
+      ['executable-function', 'app.open()'],
       ['runtime-grants', 'app.open()'],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    // It would do for its caller what set_config may not: SECURITY DEFINER or not.
+    name: 'an ordinary function that runs SQL text, granted to app_runtime',
+    owner: `CREATE FUNCTION app.run(query text) RETURNS text LANGUAGE plpgsql
+              AS 'DECLARE result text; BEGIN EXECUTE query INTO result; RETURN result; END';
+            GRANT EXECUTE ON FUNCTION app.run(text) TO app_runtime`,
+    expected: [
+      ['executable-function', 'app.run(text)'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'the opener with another body',
+    owner: `CREATE OR REPLACE FUNCTION app.open_tenant_transaction(tenant uuid, actor text)
+              RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS 'BEGIN END'`,
+    expected: only('exact-definition', OPENER),
+  },
+  {
+    name: 'the opener with another safe search_path',
+    owner: `ALTER FUNCTION ${OPENER} SET search_path = pg_catalog, pg_temp`,
+    expected: only('exact-definition', OPENER),
+  },
+  {
+    name: 'the opener without SECURITY DEFINER',
+    owner: `ALTER FUNCTION ${OPENER} SECURITY INVOKER`,
+    expected: [
+      ['exact-definition', OPENER],
+      ['stale-allowlist', OPENER],
+    ],
+  },
+  {
+    name: 'the opener without its fixed search_path',
+    owner: `ALTER FUNCTION ${OPENER} RESET search_path`,
+    expected: [
+      ['definer-function', OPENER],
+      ['exact-definition', OPENER],
+    ],
+  },
+  {
+    name: 'the opener owned by another role',
+    superuser: `ALTER FUNCTION ${OPENER} OWNER TO postgres`,
+    expected: only('owner', OPENER),
+  },
+  {
+    name: 'the opener granted to app_auth',
+    owner: `GRANT EXECUTE ON FUNCTION ${OPENER} TO app_auth`,
+    expected: [
+      ['auth-grants', OPENER],
+      ['exact-privileges', OPENER],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'the opener taken from app_runtime',
+    owner: `REVOKE EXECUTE ON FUNCTION ${OPENER} FROM app_runtime`,
+    expected: [
+      ['exact-privileges', OPENER],
+      ['runtime-role', 'app_runtime'],
+      ['stale-allowlist', OPENER],
+    ],
+  },
+  {
+    name: 'no opener',
+    owner: `DROP FUNCTION ${OPENER}`,
+    expected: [
+      ['exact-privileges', OPENER],
+      ['runtime-role', 'app_runtime'],
+      ['stale-allowlist', OPENER],
+    ],
+  },
+  {
+    name: 'set_config open to PUBLIC again',
+    superuser: 'GRANT EXECUTE ON FUNCTION set_config(text, text, boolean) TO PUBLIC',
+    expected: [
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
     ],
   },
   {
@@ -654,7 +745,6 @@ describe('the sample schema', () => {
       CREATE TYPE app.mood AS ENUM ('calm');
       CREATE TYPE app.pair AS (a int, b int);
       CREATE FUNCTION app.plain() RETURNS int LANGUAGE sql RETURN 1;
-      GRANT EXECUTE ON FUNCTION app.plain() TO app_runtime;
       CREATE TABLE app.log (tenant_id uuid NOT NULL, id uuid NOT NULL,
         PRIMARY KEY (tenant_id, id)) PARTITION BY HASH (tenant_id);
       CREATE TABLE app.log_0 PARTITION OF app.log FOR VALUES WITH (MODULUS 1, REMAINDER 0);
@@ -810,6 +900,18 @@ async function printed(name: string): Promise<string[]> {
   return rows.map((row) => row.using);
 }
 
+/** The hash an entry pins, as the gate computes it. */
+async function definitionOf(signature: string): Promise<string> {
+  await database.owner.query('BEGIN; SET LOCAL search_path = pg_catalog, pg_temp');
+  const { rows } = await database.owner.query<{ sha256: string }>(
+    `SELECT encode(sha256(convert_to(pg_get_functiondef($1::regprocedure), 'UTF8')), 'hex')
+       AS sha256`,
+    [signature],
+  );
+  await database.owner.query('ROLLBACK');
+  return rows[0]?.sha256 ?? '';
+}
+
 /** What a new function of app_owner gives the application roles: nothing. */
 const NOBODY = { app_runtime: [], app_auth: [] };
 
@@ -914,7 +1016,12 @@ describe('the allowlist', () => {
     async (options) => {
       await database.owner.query(definer('app.allowed', options));
       expect(
-        await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+        await audit(
+          entry('app.allowed()', ['definer-function'], {
+            privileges: NOBODY,
+            sha256: await definitionOf('app.allowed()'),
+          }),
+        ),
       ).toEqual([]);
     },
   );
@@ -928,7 +1035,12 @@ describe('the allowlist', () => {
   ])('rejects an allowlisted SECURITY DEFINER function with "%s"', async (options) => {
     await database.owner.query(definer('app.allowed', options));
     expect(
-      await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+      await audit(
+        entry('app.allowed()', ['definer-function'], {
+          privileges: NOBODY,
+          sha256: await definitionOf('app.allowed()'),
+        }),
+      ),
     ).toEqual(['definer-function app.allowed()']);
   });
 
@@ -936,15 +1048,58 @@ describe('the allowlist', () => {
     await database.owner.query(
       `${definer('app.allowed')}; GRANT EXECUTE ON FUNCTION app.allowed() TO app_runtime`,
     );
+    const sha256 = await definitionOf('app.allowed()');
     const listed = (privileges: typeof DML) =>
-      entry('app.allowed()', ['definer-function'], { privileges });
+      entry('app.allowed()', ['definer-function', 'executable-function'], { privileges, sha256 });
     // Not saying who may run it is not acceptable, whoever that is.
-    expect(await audit(entry('app.allowed()', ['definer-function']))).toEqual([
+    expect(await audit(entry('app.allowed()', ['definer-function'], { sha256 }))).toEqual([
       'definer-function app.allowed()',
+      'executable-function app.allowed()',
+      'runtime-role app_runtime',
       'stale-allowlist app.allowed()',
     ]);
-    expect(await audit(listed(NOBODY))).toEqual(['exact-privileges app.allowed()']);
+    expect(await audit(listed(NOBODY))).toEqual([
+      'exact-privileges app.allowed()',
+      'runtime-role app_runtime',
+    ]);
     expect(await audit(listed({ app_runtime: ['EXECUTE'], app_auth: [] }))).toEqual([]);
+  });
+
+  it('accepts an ordinary function that app_runtime executes, as it was reviewed', async () => {
+    const create = (value: number) =>
+      `CREATE OR REPLACE FUNCTION app.plain(int) RETURNS int LANGUAGE sql RETURN ${String(value)}`;
+    await database.owner.query(
+      `${create(1)}; GRANT EXECUTE ON FUNCTION app.plain(int) TO app_runtime`,
+    );
+    const signature = 'app.plain(integer)';
+    const privileges = { app_runtime: ['EXECUTE'], app_auth: [] };
+    const sha256 = await definitionOf(signature);
+    const plain = (more: Partial<AllowlistEntry>) =>
+      entry(signature, ['executable-function'], more);
+    expect(await audit(plain({ privileges, sha256 }))).toEqual([]);
+    await database.owner.query(create(2));
+    expect(await audit(plain({ privileges, sha256 }))).toEqual([`exact-definition ${signature}`]);
+    // Neither who calls it nor what it does can be left out.
+    for (const incomplete of [{ sha256 }, { privileges }]) {
+      expect(await audit(plain(incomplete))).toEqual([
+        `executable-function ${signature}`,
+        'runtime-role app_runtime',
+        `stale-allowlist ${signature}`,
+      ]);
+    }
+  });
+
+  it('cannot accept an aggregate that app_runtime executes: there is nothing to pin', async () => {
+    await database.owner.query(
+      `CREATE AGGREGATE app.total(int) (SFUNC = int4pl, STYPE = int);
+       GRANT EXECUTE ON FUNCTION app.total(int) TO app_runtime`,
+    );
+    const privileges = { app_runtime: ['EXECUTE'], app_auth: [] };
+    const allowed = entry('app.total(integer)', ['executable-function'], {
+      privileges,
+      sha256: '0'.repeat(64),
+    });
+    expect(await audit(allowed)).toEqual(['exact-definition app.total(integer)']);
   });
 
   const OWN_ROWS = `(id = (SELECT nullif(current_setting('app.tenant_id'::text, true), ''::text))::uuid)`;
@@ -1341,17 +1496,10 @@ describe('replacement policies', () => {
     DROP POLICY tenant_isolation ON ${SAMPLE};
     CREATE POLICY own_row ON ${SAMPLE} FOR SELECT TO app_runtime USING (app.visible(id))`;
 
-  /** The identity and hash an entry pins, as the gate computes them. */
-  const pin = async (signature: string) => {
-    await database.owner.query('BEGIN; SET LOCAL search_path = pg_catalog, pg_temp');
-    const { rows } = await database.owner.query<{ sha256: string }>(
-      `SELECT encode(sha256(convert_to(pg_get_functiondef($1::regprocedure), 'UTF8')), 'hex')
-         AS sha256`,
-      [signature],
-    );
-    await database.owner.query('ROLLBACK');
-    return { object: `function ${signature}`, sha256: rows[0]?.sha256 ?? '' };
-  };
+  const pin = async (signature: string) => ({
+    object: `function ${signature}`,
+    sha256: await definitionOf(signature),
+  });
   const pinned = async () =>
     entry([
       {
@@ -1509,7 +1657,7 @@ describe('a library schema', () => {
     const runtime = database.roleClients.app_runtime;
     await runtime.query(
       `BEGIN;
-       SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-000000000001', true);
+       SET LOCAL app.tenant_id = '00000000-0000-4000-8000-000000000001';
        INSERT INTO app.events VALUES
          ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
        COMMIT`,

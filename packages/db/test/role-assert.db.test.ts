@@ -1,16 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   AllowedRoleSettingsError,
   assertRuntimeRole,
   RuntimeRoleError,
   type RoleViolation,
-} from '../src/index.ts';
+} from '../src/bootstrap/index.ts';
+import { SQL_TEXT_FUNCTIONS, TENANT_OPENER } from '../src/role-assert.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
 const secret = randomBytes(24).toString('hex');
+const SET_CONFIG_PUBLIC = 'set_config(text, text, boolean) to PUBLIC';
 /** Statements that undo what the tests created, run last first. */
 const cleanups: string[] = [];
 let admin: pg.Client;
@@ -23,8 +25,21 @@ async function connectAdmin(): Promise<pg.Client> {
   return client;
 }
 
+/** Exactly one role holds the opener: a second one is a violation for the first. */
+let holder = 'app_runtime';
+async function giveOpenerTo(role: string): Promise<void> {
+  if (role === holder) return;
+  await admin.query(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM ${holder};
+                     GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role}`);
+  holder = role;
+}
+
 beforeAll(async () => {
   admin = await connectAdmin();
+});
+
+afterEach(async () => {
+  await giveOpenerTo('app_runtime');
 });
 
 afterAll(async () => {
@@ -40,6 +55,8 @@ async function temporaryRole(suffix: string, options = ''): Promise<string> {
   const role = `${run}_${suffix}`;
   await admin.query(`CREATE ROLE ${role} LOGIN ${options} PASSWORD '${secret}'`);
   cleanups.push(`DROP ROLE ${role}`, `DROP OWNED BY ${role}`);
+  // Like app_runtime: without it every case would also report the missing opener.
+  await giveOpenerTo(role);
   return role;
 }
 
@@ -86,7 +103,9 @@ describe('assertRuntimeRole passes', () => {
   ] as const)('%s (pooled: %s)', async (role, pooled) => {
     const client = await connect(role, { pooled });
     try {
-      await expect(assertRuntimeRole(client)).resolves.toBeUndefined();
+      // app_auth has no opener: it works before there is a tenant.
+      const functions = role === 'app_auth' ? [[], []] : [];
+      await expect(assertRuntimeRole(client, ...functions)).resolves.toBeUndefined();
     } finally {
       await client.end();
     }
@@ -158,7 +177,11 @@ describe('assertRuntimeRole fails', () => {
       'create-in-app',
       'create-in-database',
       'create-in-public',
+      'function-grant-option',
       'server-file-function',
+      'set-config-function',
+      'settings-update',
+      ...Array<string>(6).fill('sql-text-function'),
       'superuser',
     ]);
   });
@@ -183,6 +206,8 @@ describe('assertRuntimeRole fails', () => {
     const object = `app.${run}_${suffix}`;
     cleanups.push(`DROP ${kind} IF EXISTS ${object}`);
     await admin.query(`CREATE ${kind} ${object}${definition}`);
+    // The superuser's functions are open to PUBLIC: the other cases must not see this one.
+    if (kind === 'FUNCTION') await admin.query(`REVOKE EXECUTE ON FUNCTION ${object} FROM PUBLIC`);
     await admin.query(`ALTER ${kind} ${object} OWNER TO ${role}`);
     const violations = await violationsOfLogin(role);
     expect(violations).toContainEqual({ property, role });
@@ -238,6 +263,111 @@ describe('assertRuntimeRole fails', () => {
     const role = await temporaryRole(`grant${String(cleanups.length)}`);
     await admin.query(`GRANT ${grant} TO ${role}`);
     expect(await violationsOfLogin(role)).toEqual([{ property, role }]);
+  });
+
+  // A database that did not run our bootstrap still has these grants to PUBLIC.
+  it.each<[Pick<RoleViolation, 'property' | 'detail'>, string]>([
+    [{ property: 'set-config-function' }, 'EXECUTE ON FUNCTION set_config(text, text, boolean)'],
+    [{ property: 'settings-update' }, 'UPDATE ON pg_settings'],
+    [{ property: 'settings-update' }, 'UPDATE (setting) ON pg_settings'],
+    ...SQL_TEXT_FUNCTIONS.map((detail): [Pick<RoleViolation, 'property' | 'detail'>, string] => [
+      { property: 'sql-text-function', detail },
+      `EXECUTE ON FUNCTION ${detail}`,
+    ]),
+  ])('for %o: GRANT %s, to the role or to PUBLIC', async (violation, grant) => {
+    const role = await temporaryRole(`grant${String(cleanups.length)}`);
+    expect(await violationsOfLogin(role)).toEqual([]);
+    for (const grantee of [role, 'PUBLIC']) {
+      await admin.query(`GRANT ${grant} TO ${grantee}`);
+      try {
+        // Whoever else can call it can change a setting too.
+        const open = violation.property === 'set-config-function' && grantee === 'PUBLIC';
+        expect(await violationsOfLogin(role)).toEqual([
+          { role, ...violation },
+          ...(open ? [{ property: 'shared-set-config', role, detail: SET_CONFIG_PUBLIC }] : []),
+        ]);
+      } finally {
+        await admin.query(`REVOKE ${grant} FROM ${grantee}`);
+      }
+    }
+  });
+
+  it('for an opener or set_config that another role holds, and for a grant option', async () => {
+    const role = await temporaryRole('alone');
+    const cases = [
+      [`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_auth`, 'shared-function', ' to app_auth'],
+      [`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO PUBLIC`, 'shared-function', ' to PUBLIC'],
+      [
+        `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role} WITH GRANT OPTION`,
+        'function-grant-option',
+        '',
+      ],
+    ] as const;
+    for (const [grant, property, to] of cases) {
+      expect(await violationsOfLogin(role)).toEqual([]);
+      await admin.query(grant);
+      expect(await violationsOfLogin(role)).toEqual([
+        { property, role, detail: `${TENANT_OPENER}${to}` },
+      ]);
+      await admin.query(
+        `REVOKE ALL ON FUNCTION ${TENANT_OPENER} FROM PUBLIC, app_auth, ${role};
+         GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role}`,
+      );
+    }
+    const set = 'set_config(text, text, boolean)';
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${set} TO app_auth`);
+    try {
+      expect(await violationsOfLogin(role)).toEqual([
+        { property: 'shared-set-config', role, detail: `${set} to app_auth` },
+      ]);
+    } finally {
+      await admin.query(`REVOKE EXECUTE ON FUNCTION ${set} FROM app_auth`);
+    }
+  });
+
+  it('for an application schema that is not app_owner’s', async () => {
+    const role = await temporaryRole('schema_owner');
+    await admin.query('ALTER SCHEMA app OWNER TO postgres');
+    try {
+      expect(await violationsOfLogin(role)).toEqual([
+        { property: 'schema-owner', role, detail: 'postgres' },
+      ]);
+    } finally {
+      await admin.query('ALTER SCHEMA app OWNER TO app_owner');
+    }
+  });
+
+  it('for a missing opener, and for any other function outside pg_catalog', async () => {
+    const role = await temporaryRole('functions');
+    await admin.query(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM ${role}`);
+    expect(await violationsOfLogin(role)).toEqual([
+      { property: 'missing-function', role, detail: TENANT_OPENER },
+    ]);
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role}`);
+    for (const schema of ['app', 'public']) {
+      const other = `${schema}.${run}_other(integer, text)`;
+      cleanups.push(`DROP FUNCTION IF EXISTS ${other}`);
+      await admin.query(`CREATE FUNCTION ${other} RETURNS int LANGUAGE sql RETURN 1`);
+      expect(await violationsOfLogin(role)).toEqual([
+        { property: 'application-function', role, detail: other },
+      ]);
+      await admin.query(
+        `REVOKE EXECUTE ON FUNCTION ${other} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${other} TO ${role}`,
+      );
+      const client = await connectAs({ user: role, password: secret });
+      try {
+        await expect(
+          assertRuntimeRole(client, [], [TENANT_OPENER, other]),
+        ).resolves.toBeUndefined();
+        // Exactly these: a list that leaves the opener out does not hide it.
+        await expect(assertRuntimeRole(client, [], [other])).rejects.toThrow(
+          `application-function [${TENANT_OPENER}]`,
+        );
+      } finally {
+        await client.end();
+      }
+      await admin.query(`DROP FUNCTION ${other}`);
+    }
   });
 
   it('for a parameter granted to PUBLIC', async () => {
@@ -367,9 +497,23 @@ describe('assertRuntimeRole fails', () => {
     const client = await connectAs({ user: role, password: secret });
     try {
       await client.query(`SET search_path = ${schema}, pg_catalog`);
-      expect(await violationsOf(client)).toEqual([{ property: 'truncate-privilege', role }]);
+      const planted = [
+        'has_table_privilege(oid, oid, text)',
+        'never(name, name)',
+        'never(oid, oid)',
+      ];
+      expect(await violationsOf(client)).toEqual([
+        ...planted.map((name) => ({
+          property: 'application-function',
+          role,
+          detail: `${schema}.${name}`,
+        })),
+        { property: 'truncate-privilege', role },
+      ]);
     } finally {
       await client.end();
+      // PUBLIC may execute them, app_runtime included.
+      await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     }
   });
 
@@ -399,8 +543,16 @@ describe('assertRuntimeRole fails', () => {
       database,
     });
     try {
+      const role = 'app_runtime';
       expect(await violationsOf(client)).toEqual([
-        { property: 'schema-missing', role: 'app_runtime' },
+        { property: 'missing-function', role, detail: TENANT_OPENER },
+        { property: 'schema-missing', role },
+        { property: 'set-config-function', role },
+        { property: 'settings-update', role },
+        { property: 'shared-set-config', role, detail: SET_CONFIG_PUBLIC },
+        ...[...SQL_TEXT_FUNCTIONS]
+          .sort()
+          .map((detail) => ({ property: 'sql-text-function', role, detail })),
       ]);
     } finally {
       await client.end();

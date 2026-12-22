@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { ci, run } from './helpers.ts';
 
@@ -20,6 +20,7 @@ cpSync(join(ci, 'db-integration.sh'), join(scratch, 'scripts/ci/db-integration.s
 const stubs = {
   'scripts/ci/gate.sh': 'echo "gate $*" >>calls\nexit "${GATE_EXIT:-0}"\n',
   'scripts/dev/db': 'echo "db $*" >>calls\n[ "$1" != "${DB_FAILS:-}" ]\n',
+  pnpm: 'echo "pnpm $*" >>calls\n[ "$2" != "${PNPM_FAILS:-}" ]\n',
 };
 for (const [file, body] of Object.entries(stubs)) {
   writeFileSync(join(scratch, file), `#!/usr/bin/env bash\n${body}`);
@@ -29,10 +30,14 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-function integration(env: Record<string, string>) {
+function integration(env: Record<string, string>, args: string[] = []) {
   writeFileSync(join(scratch, 'calls'), '');
-  const result = run('bash', [join(scratch, 'scripts/ci/db-integration.sh')], {
-    env: { COMPOSE_PROJECT_NAME: 'aibos-ci', ...env },
+  const result = run('bash', [join(scratch, 'scripts/ci/db-integration.sh'), ...args], {
+    env: {
+      COMPOSE_PROJECT_NAME: 'aibos-ci',
+      PATH: `${scratch}${delimiter}${process.env['PATH'] ?? ''}`,
+      ...env,
+    },
   });
   const calls = readFileSync(join(scratch, 'calls'), 'utf8').split('\n').filter(Boolean);
   return { ...result, calls };
@@ -67,6 +72,34 @@ describe('db-integration.sh', () => {
   it.each(['logs', 'reset'])('keeps the status of the gate when "db %s" fails', (command) => {
     const result = integration({ GATE_EXIT: '3', DB_FAILS: command });
     expect(result.status).toBe(3);
+    expect(result.calls).toEqual(['gate db', 'db logs', 'db reset']);
+  });
+
+  it('runs the named scripts after the gate step, before the teardown', () => {
+    const result = integration({}, ['test:leak', 'test:unstable']);
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual([
+      'gate db',
+      'pnpm run test:leak',
+      'pnpm run test:unstable',
+      'db reset',
+    ]);
+  });
+
+  it('is red when a named script fails, and still tears down', () => {
+    const result = integration({ PNPM_FAILS: 'test:leak' }, ['test:leak']);
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual(['gate db', 'pnpm run test:leak', 'db logs', 'db reset']);
+  });
+
+  it('only starts the database with --no-gate', () => {
+    const result = integration({}, ['--no-gate', 'test:unstable']);
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual(['db up', 'pnpm run test:unstable', 'db reset']);
+  });
+
+  it('runs no script after a failed gate step', () => {
+    const result = integration({ GATE_EXIT: '1' }, ['test:leak']);
     expect(result.calls).toEqual(['gate db', 'db logs', 'db reset']);
   });
 });

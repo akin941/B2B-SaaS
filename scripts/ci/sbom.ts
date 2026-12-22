@@ -5,52 +5,23 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
-import { join, posix } from 'node:path';
-import { parseAllDocuments } from 'yaml';
+import { join } from 'node:path';
+import { type Lock, productionClosure } from './lockfile.ts';
 
 const OUT = 'dist/sbom/ai-business-os.cdx.json';
 
-interface Dependencies {
-  dependencies?: Record<string, string | { version: string }>;
-}
-
-interface Lock {
-  importers?: Record<string, Dependencies>;
-  snapshots?: Record<string, Dependencies>;
-}
-
-/** name@version of every production dependency of apps/*, from the lockfile. */
-function productionClosure(): Set<string> {
-  // The workspace is the last document; the one before it is pnpm itself.
-  const lock = parseAllDocuments(readFileSync('pnpm-lock.yaml', 'utf8')).at(-1)?.toJS() as
-    Lock | undefined;
-  const found = new Set<string>();
-  const seen = new Set<string>();
-  const importer = (dir: string): void => {
-    if (seen.has(dir)) return;
-    seen.add(dir);
-    const entry = lock?.importers?.[dir];
-    if (!entry) throw new Error(`${dir} is not in the lockfile`);
-    for (const [name, value] of Object.entries(entry.dependencies ?? {})) {
-      const version = typeof value === 'string' ? value : value.version;
-      if (version.startsWith('link:')) importer(posix.join(dir, version.slice('link:'.length)));
-      else snapshot(name, version);
-    }
-  };
-  const snapshot = (name: string, version: string): void => {
-    const key = `${name}@${version}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    found.add(`${name}@${version.split('(')[0] ?? ''}`);
-    const entry = lock?.snapshots?.[key];
-    if (!entry) throw new Error(`${key} is not in the lockfile`);
-    // Optional dependencies are platform builds; only the installed one is listed.
-    for (const [child, value] of Object.entries(entry.dependencies ?? {})) {
-      snapshot(child, typeof value === 'string' ? value : value.version);
-    }
-  };
-  for (const app of readdirSync('apps')) importer(`apps/${app}`);
-  return found;
+/** Whether pnpm installs the package here; a build for another platform is not listed. */
+function installable(key: string, lock: Lock): boolean {
+  const { os, cpu, libc } = lock.packages?.[key] ?? {};
+  const header = (process.report.getReport() as { header: { glibcVersionRuntime?: string } })
+    .header;
+  const fits = (list: string[] | undefined, value: string): boolean =>
+    !list || list.includes(value) || list.every((e) => e.startsWith('!') && e !== `!${value}`);
+  return (
+    fits(os, process.platform) &&
+    fits(cpu, process.arch) &&
+    (process.platform !== 'linux' || fits(libc, header.glibcVersionRuntime ? 'glibc' : 'musl'))
+  );
 }
 
 /** Every production dependency an app's manifest names, whatever the lockfile says. */
@@ -58,8 +29,9 @@ function declared(): { name: string; version: string }[] {
   return readdirSync('apps').flatMap((app) => {
     const manifest = JSON.parse(readFileSync(join('apps', app, 'package.json'), 'utf8')) as {
       dependencies?: Record<string, string>;
+      optionalDependencies?: Record<string, string>;
     };
-    return Object.entries(manifest.dependencies ?? {})
+    return Object.entries({ ...manifest.dependencies, ...manifest.optionalDependencies })
       .filter(([, version]) => !version.startsWith('workspace:'))
       .map(([name, version]) => ({ name, version }));
   });
@@ -86,7 +58,8 @@ try {
       .filter((c) => c.scope !== 'excluded')
       .map((c) => `${c.group ? `${c.group}/` : ''}${c.name}@${c.version}`),
   );
-  const expected = productionClosure();
+  const apps = readdirSync('apps').map((app) => `apps/${app}`);
+  const expected = productionClosure(apps, installable);
   for (const { name, version } of declared()) expected.add(`${name}@${version}`);
   const missing = [...expected].filter((key) => !listed.has(key));
   if (missing.length > 0) throw new Error(`production dependencies missing: ${missing.join(', ')}`);

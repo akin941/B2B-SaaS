@@ -87,6 +87,46 @@ describe('gate.sh', () => {
     expect(calls).toHaveLength(COMMANDS.length - skipped);
   });
 
+  it.each(['install', 'prompt', 'warn', ''])(
+    'refuses verify_deps_before_run=%j, which lets pnpm run install or continue',
+    (value) => {
+      writeFileSync(join(scratch, 'calls'), '');
+      const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), 'install'], {
+        env: {
+          pnpm_config_verify_deps_before_run: value,
+          PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+        },
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('pnpm_config_verify_deps_before_run');
+    },
+  );
+
+  it.each(['false', 'error'])('runs with verify_deps_before_run=%s', (value) => {
+    const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), 'install'], {
+      env: {
+        FAIL: '',
+        pnpm_config_verify_deps_before_run: value,
+        PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+      },
+    });
+    expect(result.status).toBe(0);
+  });
+
+  it.each(['pnpm_config_script_shell', 'npm_config_named_registries', 'pnpm_config_pnpr_server'])(
+    'refuses to run while %s is set',
+    (name) => {
+      const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), 'install'], {
+        env: {
+          [name]: 'x',
+          PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
+        },
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(name);
+    },
+  );
+
   it('stops before the scan when gitleaks cannot be installed', () => {
     const { status, calls } = gate('gitleaks:install', ['secret-scan']);
     expect(status).toBe(1);

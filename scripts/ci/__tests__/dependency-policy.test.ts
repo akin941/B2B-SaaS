@@ -57,6 +57,7 @@ const LOCK = [
   "      '@x/app':",
   '        specifier: workspace:*',
   '        version: link:../web',
+  '  apps/web: {}',
   'packages:',
   '  left@1.0.0:',
   `    resolution: {integrity: ${INTEGRITY}}`,
@@ -64,10 +65,20 @@ const LOCK = [
   `    resolution: {integrity: ${INTEGRITY}}`,
   '',
 ].join('\n');
-const list = (license: string, name: string) => ({
-  [license]: [{ name, versions: ['1.0.0'] }],
-});
+/** What `pnpm licenses list` reports: `name` under `license`, the other locked packages as MIT. */
+const list = (license: string, name: string) => {
+  const others = ['left', 'lightning'].filter((other) => other !== name);
+  const listed: Record<string, { name: string; versions: string[] }[]> = {
+    MIT: others.map((other) => ({ name: other, versions: ['1.0.0'] })),
+  };
+  (listed[license] ??= []).push({ name, versions: ['1.0.0'] });
+  return listed;
+};
 const CLEAN = { advisories: {}, metadata: { vulnerabilities: { high: 0, critical: 0 } } };
+const SECRET = ['s3cr', 'etValue'].join('');
+const credentialUrl = ['git+https', '://user:', SECRET, '@example.invalid/left.git'].join('');
+const soon = (days: number): string =>
+  new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 const GOOD: Answers = { config: CONFIG, licenses: list('MIT', 'left'), audit: CLEAN };
 
 const ROOT_MANIFEST = { name: 'root', private: true, devDependencies: { left: '1.0.0' } };
@@ -277,7 +288,7 @@ describe('dependency policy', () => {
     reason: 'tooling',
     devOnly: true,
   };
-  const licenses = { ...list('MIT', 'left'), ...list('MPL-2.0', 'lightning') };
+  const licenses = list('MPL-2.0', 'lightning');
 
   it('accepts a named exception for a development package', () => {
     expect(policy(allowlist({ exceptions: [exception] }), { licenses }).status).toBe(0);
@@ -296,7 +307,7 @@ describe('dependency policy', () => {
   it('rejects a development-only package that ships', () => {
     const result = policy(allowlist({ exceptions: [exception] }), {
       licenses,
-      licensesProd: list('MPL-2.0', 'lightning'),
+      licensesProd: { 'MPL-2.0': [{ name: 'lightning', versions: ['1.0.0'] }] },
     });
     red(result, 'is marked devOnly but is a production dependency');
   });
@@ -368,7 +379,7 @@ describe('dependency policy: audit', () => {
 
   it('accepts an exception until its expiry date', () => {
     const result = policy(
-      { ...bump, ...excepted('2999-01-01') },
+      { ...bump, ...excepted(soon(89)) },
       { audit: report('critical'), auditStatus: 1 },
     );
     expect(result.status).toBe(0);
@@ -432,14 +443,201 @@ describe('dependency policy: the real repository', () => {
     },
   );
 
-  it('lists only MPL packages as exceptions, all for development', () => {
+  it('accepts copyleft only for the lightningcss family, for development', () => {
     const file = join(root, 'scripts/ci/license-allowlist.json');
-    const { exceptions } = JSON.parse(readFileSync(file, 'utf8')) as {
-      exceptions: { name: string; license: string; devOnly: boolean }[];
+    const { licenses, exceptions } = JSON.parse(readFileSync(file, 'utf8')) as {
+      licenses: string[];
+      exceptions: { family?: string; license: string; devOnly?: boolean; reason: string }[];
     };
     for (const each of exceptions) {
-      expect(each).toMatchObject({ license: 'MPL-2.0', devOnly: true });
-      expect(each.name).toMatch(/^lightningcss(-|$)/);
+      expect(each.reason).not.toBe('');
+      if (!licenses.includes(each.license)) {
+        expect(each).toMatchObject({
+          family: 'lightningcss',
+          license: 'MPL-2.0',
+          devOnly: true,
+        });
+      }
     }
+    expect(licenses.filter((id) => /GPL|MPL/.test(id))).toEqual([]);
+  });
+});
+
+describe('dependency policy: locked packages that are not installed here', () => {
+  const EXTRA = ['musl@1.0.0', 'lightningcss-linux-arm64-musl@1.0.0'];
+  const lock = `${LOCK}${EXTRA.map(
+    (key) => `  ${key}:\n    resolution: {integrity: ${INTEGRITY}}\n`,
+  ).join('')}`;
+  const musl = { name: 'musl', version: '1.0.0', license: 'MIT', reason: 'musl build' };
+  const family = {
+    family: 'lightningcss',
+    version: '1.0.0',
+    license: 'MPL-2.0',
+    devOnly: true,
+    reason: 'tooling',
+  };
+  const files = (exceptions: object[]): Record<string, string> => ({
+    'pnpm-lock.yaml': lock,
+    'scripts/ci/license-allowlist.json': manifest({ licenses: ['MIT', 'ISC'], exceptions }),
+  });
+  const view = {
+    'musl@1.0.0': 'MIT',
+    'lightningcss-linux-arm64-musl@1.0.0': 'MPL-2.0',
+  };
+
+  it('is red for each one that no entry names, and lists them', () => {
+    const result = policy({ 'pnpm-lock.yaml': lock });
+    for (const key of EXTRA) red(result, `${key}: not installed here and no entry names it`);
+  });
+
+  it('passes with an entry each and one for the family, listing every package', () => {
+    const { status, output } = policy(files([musl, family]), { view }, ['--audit']);
+    for (const key of EXTRA) expect(output).toContain(`  ${key} `);
+    expect(output).toContain('dependency-policy: PASSED');
+    expect(status).toBe(0);
+  });
+
+  it.each<[string, object[], Record<string, string>, string]>([
+    [
+      'a licence the registry contradicts',
+      [musl, family],
+      { ...view, 'musl@1.0.0': 'GPL-3.0-only' },
+      'registry says',
+    ],
+    [
+      'a licence the registry cannot give',
+      [musl, family],
+      { 'musl@1.0.0': 'MIT' },
+      'no licence from the registry',
+    ],
+    [
+      'a copyleft licence in the entry',
+      [{ ...musl, license: 'GPL-3.0-only', reason: '' }, family],
+      view,
+      'musl@1.0.0',
+    ],
+    [
+      'an entry for another version',
+      [{ ...musl, version: '2.0.0' }, family],
+      view,
+      'no entry names it',
+    ],
+    [
+      'a family entry not for development',
+      [musl, { ...family, devOnly: false }],
+      view,
+      'must be devOnly',
+    ],
+  ])('rejects %s', (_, exceptions, answers, message) => {
+    red(policy(files(exceptions), { view: answers }, ['--audit']), message);
+  });
+
+  it('rejects a development-only family that a workspace package ships', () => {
+    const shipped = files([musl, family]);
+    shipped['pnpm-lock.yaml'] = `${lock.replace(
+      "      '@x/app':",
+      "      lightningcss-linux-arm64-musl: { specifier: 1.0.0, version: 1.0.0 }\n      '@x/app':",
+    )}snapshots:\n  lightningcss-linux-arm64-musl@1.0.0: {}\n`;
+    red(policy(shipped, { view }), 'is marked devOnly but is a production dependency');
+  });
+});
+
+describe('dependency policy: the workspace file is a closed list', () => {
+  it.each([
+    'strictSsl: false',
+    'verifyStoreIntegrity: false',
+    'auditLevel: critical',
+    'ignoredBuiltDependencies: [left]',
+    'namedRegistries: {x: y}',
+    'pnprServer: https://example.invalid/',
+    'scriptShell: ./x.sh',
+    'somethingNew: true',
+    'catalog: {left: 1.0.0}',
+  ])('rejects %s', (line) => {
+    const key = line.split(':')[0] ?? '';
+    red(policy({ 'pnpm-workspace.yaml': `${SETTINGS}${line}\n` }), `${key} is not allowed`);
+  });
+
+  const patched = (entry: string): Record<string, string> => ({
+    'pnpm-workspace.yaml': `${SETTINGS}patchedDependencies:\n${entry}\n`,
+    'patches/left.patch': 'x\n',
+    'docs/left.patch': 'x\n',
+  });
+
+  it('accepts a patch with a reason under patches/', () => {
+    const files = patched('  # upstream bug 1\n  left@1.0.0: patches/left.patch');
+    expect(policy(files).status).toBe(0);
+  });
+
+  it.each([
+    ['a patch without a reason', '  left@1.0.0: patches/left.patch', 'has no reason comment'],
+    ['a patch outside patches/', '  # why\n  left@1.0.0: docs/left.patch', 'under patches/'],
+    [
+      'a patch that climbs out',
+      '  # why\n  left@1.0.0: patches/../docs/left.patch',
+      'under patches/',
+    ],
+    ['a missing patch file', '  # why\n  left@1.0.0: patches/none.patch', 'under patches/'],
+  ])('rejects %s', (_, entry, message) => {
+    red(policy(patched(entry)), message);
+  });
+});
+
+describe('dependency policy: nothing printed carries a credential', () => {
+  const clean = (result: { output: string }): void => {
+    expect(result.output).not.toContain(SECRET);
+  };
+
+  it('in a specifier', () => {
+    const changed = { ...ROOT_MANIFEST, devDependencies: { left: credentialUrl } };
+    const result = policy({ 'package.json': manifest(changed) });
+    red(result, 'devDependencies left');
+    clean(result);
+  });
+
+  it('in an override', () => {
+    const settings = `${SETTINGS}overrides:\n  left: ${credentialUrl}\n`;
+    const result = policy({ 'pnpm-workspace.yaml': settings });
+    red(result, 'overrides left');
+    clean(result);
+  });
+
+  it('in the output of pnpm', () => {
+    const result = policy({}, { installStatus: 1, installOutput: `cannot use ${credentialUrl}` });
+    red(result, 'not in sync');
+    clean(result);
+  });
+
+  it('in a commit subject', () => {
+    made.commit({ 'pnpm-lock.yaml': `${LOCK}\n` }, `chore(deps): ${credentialUrl}`);
+    const result = policy();
+    expect(result.output).toContain('chore(deps): git+https://****@example.invalid');
+    clean(result);
+  });
+});
+
+describe('dependency policy: audit exceptions expire', () => {
+  const bump = { 'package.json': manifest({ ...ROOT_MANIFEST, description: 'changed' }) };
+  const line = (date: string): string => `GHSA-aaaa-bbbb-cccc ${date} no fix yet\n`;
+  const critical = { audit: report('critical'), auditStatus: 1 };
+
+  it.each(['9999-12-31', soon(92)])('rejects an expiry of %s', (date) => {
+    const result = policy({ ...bump, 'scripts/ci/audit-exceptions.txt': line(date) }, critical);
+    red(result, 'more than 90 days');
+  });
+
+  it('rejects an exception whose advisory is gone', () => {
+    const result = policy({ ...bump, 'scripts/ci/audit-exceptions.txt': line(soon(30)) });
+    red(result, 'stale exception: GHSA-aaaa-bbbb-cccc');
+  });
+
+  it('says that dependency commits are not reported for a whole history', () => {
+    for (const [file, content] of Object.entries(FILES)) made.write(file, content);
+    stub.answer(GOOD);
+    const result = run('node', [join(ci, 'dependency-policy.ts')], {
+      cwd: made.dir,
+      env: { ...NEUTRAL, PATH: stub.path },
+    });
+    expect(result.stdout).toContain('dependency commits not reported');
   });
 });

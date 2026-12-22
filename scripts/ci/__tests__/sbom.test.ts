@@ -34,10 +34,21 @@ importers:
   apps/web:
     dependencies:
       direct: { specifier: 1.0.0, version: 1.0.0 }
+    optionalDependencies:
+      maybe: { specifier: 4.0.0, version: 4.0.0 }
   modules/mod:
     dependencies:
       '@scope/viamodule': { specifier: 2.0.0, version: 2.0.0(peer@1.0.0) }
+packages:
+  extra@5.0.0: {}
+  'foreign@6.0.0': { os: [aix] }
 snapshots:
+  maybe@4.0.0:
+    optionalDependencies:
+      extra: 5.0.0
+      foreign: 6.0.0
+  extra@5.0.0: {}
+  foreign@6.0.0: {}
   direct@1.0.0: {}
   '@scope/viamodule@2.0.0(peer@1.0.0)':
     dependencies:
@@ -50,6 +61,8 @@ const components = [
   { name: 'direct', version: '1.0.0' },
   { group: '@scope', name: 'viamodule', version: '2.0.0' },
   { name: 'deep', version: '3.0.0' },
+  { name: 'maybe', version: '4.0.0' },
+  { name: 'extra', version: '5.0.0' },
   { name: 'devtool', version: '1.0.0', scope: 'excluded' },
 ];
 const bom = (list: object[]): string =>
@@ -74,11 +87,11 @@ describe('sbom', () => {
   it('passes a file holding every production dependency of the apps', () => {
     const { status, output } = sbom(bom(components));
     expect(output).toContain('sbom: PASSED');
-    expect(output).toContain('3 production dependencies of apps/* checked');
+    expect(output).toContain('5 production dependencies of apps/* checked');
     expect(status).toBe(0);
   });
 
-  it.each(['direct', 'viamodule', 'deep'])('fails when %s is missing', (name) => {
+  it.each(['direct', 'viamodule', 'deep', 'maybe', 'extra'])('fails when %s is missing', (name) => {
     const { status, output } = sbom(bom(components.filter((c) => c.name !== name)));
     expect(output).toContain('production dependencies missing');
     expect(output).toContain(name);

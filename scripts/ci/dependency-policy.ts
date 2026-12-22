@@ -6,11 +6,12 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { isMap, isScalar, parse, parseAllDocuments, parseDocument } from 'yaml';
 import { commitsOf, describeRange, git, gitList, type Range, resolveRange } from './git-range.ts';
-import { guardedVariables } from './pnpm-env.ts';
+import { productionClosure, workspaceLock } from './lockfile.ts';
+import { DANGEROUS_KEYS, guardedVariables, WORKSPACE_KEYS } from './pnpm-env.ts';
 
 type Json = Record<string, unknown>;
 
@@ -37,27 +38,16 @@ const REQUIRED: Json = {
  */
 const FILE_ONLY: Json = { verifyDepsBeforeRun: 'error' };
 
-/** Keys that weaken or bypass a rule of this check, whatever their value. */
-const FORBIDDEN = [
-  'auditConfig',
-  'configDependencies',
-  'dangerouslyAllowAllBuilds',
-  'globalPnpmfile',
-  'minimumReleaseAgeExclude',
-  'minimumReleaseAgeIgnoreMissingTime',
-  'neverBuiltDependencies',
-  'onlyBuiltDependencies',
-  'pnpmfile',
-  'registries',
-  'registry',
-  'trustLockfile',
-  'trustPolicyExclude',
-  'trustPolicyIgnoreAfter',
-];
-
 const problems: string[] = [];
 const fail = (section: string, text: string): void => {
   problems.push(`${section}: ${text}`);
+};
+
+/** The log of a public repository must not carry the credential of a URL, wherever it came from. */
+const mask = (text: string): string =>
+  text.replace(/:\/\/(?:[^\s"'/@]*:[^\s"'@]*|[^\s"'/@]+)@/g, '://****@');
+const say = (text: string): void => {
+  console.log(mask(text));
 };
 
 const isObject = (value: unknown): value is Json =>
@@ -83,6 +73,25 @@ const files = (): string[] =>
   gitList(['ls-files', '-z', '--cached', '--others', '--exclude-standard']).filter((file) =>
     existsSync(file),
   );
+
+/** Every entry of this map in the workspace file needs a comment that says why. */
+function requireReasons(text: string, name: string): void {
+  const node = parseDocument(text).get(name, true);
+  if (node === undefined) return;
+  if (!isMap(node)) {
+    fail('settings', `${name} must be a map`);
+    return;
+  }
+  for (const [index, pair] of node.items.entries()) {
+    const key = pair.key;
+    const reason =
+      (isScalar(key) && key.commentBefore) ||
+      (isScalar(pair.value) && pair.value.comment) ||
+      // yaml gives the comment above the first entry to the map itself.
+      (index === 0 && node.commentBefore);
+    if (!reason) fail('settings', `${name} ${String(key)} has no reason comment`);
+  }
+}
 
 function checkSettings(): void {
   const text = readFileSync(WORKSPACE, 'utf8');
@@ -111,8 +120,10 @@ function checkSettings(): void {
       fail('settings', `${WORKSPACE}: ${key} must be ${JSON.stringify(expected)}`);
     }
   }
-  for (const key of FORBIDDEN) {
-    if (settings[key] !== undefined) fail('settings', `${WORKSPACE}: ${key} is not allowed`);
+  for (const key of Object.keys(settings)) {
+    if (!WORKSPACE_KEYS.includes(key)) fail('settings', `${WORKSPACE}: ${key} is not allowed`);
+  }
+  for (const key of DANGEROUS_KEYS) {
     // pnpm always reports these two; their default is what is allowed.
     if (key !== 'registry' && key !== 'registries' && effective[key] !== undefined) {
       fail('settings', `the effective pnpm configuration: ${key} is not allowed`);
@@ -124,24 +135,20 @@ function checkSettings(): void {
   if (!isDeepStrictEqual(effective['allowBuilds'] ?? {}, builds)) {
     fail('settings', 'the effective allowBuilds differs from the file');
   }
-  const node = parseDocument(text).get('allowBuilds', true);
-  if (isMap(node)) {
-    for (const [index, pair] of node.items.entries()) {
-      const key = pair.key;
-      const reason =
-        (isScalar(key) && key.commentBefore) ||
-        (isScalar(pair.value) && pair.value.comment) ||
-        // yaml gives the comment above the first entry to the map itself.
-        (index === 0 && node.commentBefore);
-      if (!reason) fail('settings', `allowBuilds ${String(key)} has no reason comment`);
-    }
-  } else if (node !== undefined) {
-    fail('settings', 'allowBuilds must be a map');
+  requireReasons(text, 'allowBuilds');
+  requireReasons(text, 'patchedDependencies');
+  for (const [key, patch] of Object.entries((settings['patchedDependencies'] ?? {}) as Json)) {
+    const inside =
+      typeof patch === 'string' &&
+      patch === posix.normalize(patch) &&
+      patch.startsWith('patches/') &&
+      existsSync(patch);
+    if (!inside) fail('settings', `patchedDependencies ${key} must name a file under patches/`);
   }
 
   for (const [name, specifier] of Object.entries((settings['overrides'] ?? {}) as Json)) {
     if (typeof specifier !== 'string' || !EXACT.test(specifier)) {
-      fail('specifiers', `overrides ${name}: ${JSON.stringify(specifier)} is not an exact version`);
+      fail('specifiers', `overrides ${name}: the specifier is not an exact version`);
     }
   }
   for (const file of files()) {
@@ -179,7 +186,8 @@ function checkSpecifiers(): Manifests {
     const names: string[] = [];
     for (const field of FIELDS) {
       for (const [name, specifier] of Object.entries((content[field] ?? {}) as Json)) {
-        const where = `${file} ${field} ${name}: ${JSON.stringify(specifier)}`;
+        // The specifier itself is not echoed: it can be a URL with a credential.
+        const where = `${file} ${field} ${name}: the specifier`;
         if (workspace.has(name)) {
           if (specifier !== 'workspace:*') fail('specifiers', `${where} must be "workspace:*"`);
           continue;
@@ -247,8 +255,10 @@ function checkLockfile({ workspace }: Manifests): Set<string> {
   return resolved;
 }
 
+/** An entry names one package, or the platform builds of a family ("x" and "x-<os>-<cpu>"). */
 interface Exception {
-  name: string;
+  name?: string;
+  family?: string;
   version: string;
   license: string;
   reason: string;
@@ -258,6 +268,17 @@ interface Exception {
 interface Allowlist {
   licenses: string[];
   exceptions: Exception[];
+}
+
+const PLATFORM = /^-(?:android|darwin|freebsd|linux|netbsd|openharmony|sunos|wasm32|win32)-/;
+
+function names(exception: Exception, key: string): boolean {
+  const at = key.lastIndexOf('@');
+  const name = key.slice(0, at);
+  if (exception.version !== key.slice(at + 1)) return false;
+  const { family } = exception;
+  if (family === undefined) return exception.name === name;
+  return name === family || (name.startsWith(family) && PLATFORM.test(name.slice(family.length)));
 }
 
 /** name@version -> licence of what `pnpm licenses list` reports. */
@@ -282,40 +303,89 @@ function permitted(expression: string, allowed: string[]): boolean {
   return text.split(' OR ').some((id) => allowed.includes(id));
 }
 
-function checkLicenses(manifests: Manifests, resolved: Set<string>): void {
+/** The licence the registry states for this exact version; undefined if it cannot be had. */
+function registryLicense(key: string): string | undefined {
+  const { status, stdout } = pnpm(['view', key, 'license', '--json']);
+  if (status !== 0) return undefined;
+  try {
+    const value: unknown = JSON.parse(stdout);
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Returns the check that needs the registry: it runs when the audit does. */
+function checkLicenses(manifests: Manifests, resolved: Set<string>): () => void {
   const { licenses, exceptions } = JSON.parse(readFileSync(LICENSES, 'utf8')) as Allowlist;
   const all = installed([]);
   const production = installed(['--prod']);
   // A list that misses what the manifests declare is not evidence about the licences.
-  const names = new Set([...all.keys()].map((key) => key.slice(0, key.lastIndexOf('@'))));
+  const listed = new Set([...all.keys()].map((key) => key.slice(0, key.lastIndexOf('@'))));
   for (const [file, declared] of manifests.declared) {
-    for (const name of declared.filter((name) => !names.has(name))) {
+    for (const name of declared.filter((name) => !listed.has(name))) {
       fail('licences', `${name} of ${file} is not in the installed list; run pnpm install`);
     }
   }
   for (const [key, license] of all) {
     if (permitted(license, licenses)) continue;
-    const exception = exceptions.find(
-      (e) => `${e.name}@${e.version}` === key && e.license === license && e.reason,
-    );
+    const exception = exceptions.find((e) => names(e, key) && e.license === license && e.reason);
     if (!exception) fail('licences', `${key}: ${license || 'no licence'} is not allowed`);
   }
+
+  // Builds for other platforms are locked, may ship elsewhere and cannot be read here.
+  const elsewhere: [key: string, entry: Exception][] = [];
+  for (const key of [...resolved].filter((key) => !all.has(key)).sort()) {
+    const entry = exceptions.find((e) => names(e, key) && e.reason && e.license);
+    if (entry) elsewhere.push([key, entry]);
+    else fail('licences', `${key}: not installed here and no entry names it`);
+  }
+  if (elsewhere.length > 0) {
+    say(
+      [
+        `dependency-policy: ${String(elsewhere.length)} locked packages are not installed here; licence as entered:`,
+        ...elsewhere.map(([key, entry]) => `  ${key} ${entry.license}`),
+      ].join('\n'),
+    );
+  }
+
+  const shipped = productionClosure(Object.keys(workspaceLock().importers ?? {}));
   for (const exception of exceptions) {
-    const key = `${exception.name}@${exception.version}`;
-    if (!resolved.has(key)) fail('licences', `stale exception: ${key} is not in the lockfile`);
+    const label = `${exception.family ?? exception.name ?? ''}@${exception.version}`;
+    const covered = [...resolved].filter((key) => names(exception, key));
+    if (covered.length === 0) {
+      fail('licences', `stale exception: ${label} is not in the lockfile`);
+    }
     // Copyleft is accepted for development tooling only.
     if (exception.license.startsWith('MPL') && exception.devOnly !== true) {
-      fail('licences', `${key}: an ${exception.license} exception must be devOnly`);
+      fail('licences', `${label}: an ${exception.license} exception must be devOnly`);
     }
-    if (exception.devOnly === true && production.has(key)) {
+    if (exception.devOnly !== true) continue;
+    for (const key of covered.filter((key) => production.has(key) || shipped.has(key))) {
       fail('licences', `${key} is marked devOnly but is a production dependency`);
     }
   }
+
+  return () => {
+    for (const [key, entry] of elsewhere) {
+      const actual = registryLicense(key);
+      if (actual === undefined) fail('licences', `${key}: no licence from the registry`);
+      else if (actual !== entry.license) {
+        fail('licences', `${key}: the registry says ${actual}, the entry ${entry.license}`);
+      }
+    }
+  };
 }
+
+/** An accepted advisory is looked at again within this time. */
+const LONGEST_EXCEPTION_DAYS = 90;
 
 function auditExceptions(): Map<string, string> {
   const found = new Map<string, string>();
-  const today = new Date().toISOString().slice(0, 10);
+  const day = (offset: number): string =>
+    new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  const today = day(0);
+  const latest = day(LONGEST_EXCEPTION_DAYS);
   for (const line of readFileSync(EXCEPTIONS, 'utf8').split('\n')) {
     if (line.trim() === '' || line.startsWith('#')) continue;
     const match = /^(GHSA(?:-[0-9a-z]{4}){3})[ \t]+(\d{4}-\d{2}-\d{2})[ \t]+\S.*$/.exec(line);
@@ -324,6 +394,8 @@ function auditExceptions(): Map<string, string> {
       fail('audit', `exception is not "<GHSA id> <YYYY-MM-DD> <reason>": ${line}`);
     } else if (expires < today) {
       fail('audit', `the exception for ${id} expired on ${expires}`);
+    } else if (expires > latest) {
+      fail('audit', `the exception for ${id} lasts more than 90 days (${expires})`);
     } else {
       found.set(id, expires);
     }
@@ -350,6 +422,12 @@ function audit(): void {
   }
   const serious = ['high', 'critical'];
   let listed = 0;
+  const reported = new Set(
+    (Object.values(advisories) as Json[]).map((a) => String(a['github_advisory_id'])),
+  );
+  for (const id of excepted.keys()) {
+    if (!reported.has(id)) fail('audit', `stale exception: ${id} is not reported any more`);
+  }
   for (const advisory of Object.values(advisories) as Json[]) {
     const severity = String(advisory['severity']);
     if (['info', 'low', 'moderate'].includes(severity)) continue;
@@ -370,7 +448,7 @@ function auditReason(range: Range, forced: boolean): string | undefined {
   if (forced) return 'requested';
   if (range.kind === 'history') return 'no base to compare with';
   const relevant =
-    /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|\.pnpmfile\.[cm]?js)$|^scripts\/ci\/audit-exceptions\.txt$/;
+    /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.npmrc|\.pnpmfile\.[cm]?js)$|^scripts\/ci\/(audit-exceptions\.txt|license-allowlist\.json)$/;
   const diff = ['diff', '--name-only', '--no-renames', '-z'];
   const changed = [
     ...gitList([...diff, `${range.base}...${range.head}`]),
@@ -383,7 +461,10 @@ function auditReason(range: Range, forced: boolean): string | undefined {
 
 /** Which commits change dependencies: they should be `chore(deps)` commits of their own. */
 function reportDependencyCommits(range: Range): void {
-  if (range.kind !== 'range') return;
+  if (range.kind !== 'range') {
+    say('dependency-policy: dependency commits not reported (the whole history has no base)');
+    return;
+  }
   const blocks = (ref: string, file: string): string => {
     if (gitList(['ls-tree', '-z', ref, '--', file]).length === 0) return '{}';
     const content = JSON.parse(git(['show', `${ref}:${file}`]).toString()) as Json;
@@ -402,7 +483,7 @@ function reportDependencyCommits(range: Range): void {
     const note = subject.startsWith('chore(deps)') ? '' : '  <- not a chore(deps) commit';
     lines.push(`  ${commit.slice(0, 10)} ${JSON.stringify(subject)}${note}`);
   }
-  console.log(
+  say(
     lines.length === 0
       ? 'dependency-policy: no commit changes dependencies'
       : `dependency-policy: commits that change dependencies (report only):\n${lines.join('\n')}`,
@@ -420,14 +501,15 @@ function main(): void {
   }
   checkSettings();
   const manifests = checkSpecifiers();
-  checkLicenses(manifests, checkLockfile(manifests));
+  const verifyElsewhere = checkLicenses(manifests, checkLockfile(manifests));
   const reason = auditReason(range, values.audit === true);
   if (reason === undefined) {
-    console.log(
+    say(
       `dependency-policy: audit NOT RUN (no manifest or lockfile change in ${describeRange(range)})`,
     );
   } else {
-    console.log(`dependency-policy: audit runs (${reason})`);
+    say(`dependency-policy: audit runs (${reason})`);
+    verifyElsewhere();
     audit();
   }
   reportDependencyCommits(range);
@@ -436,7 +518,7 @@ function main(): void {
     console.log('dependency-policy: PASSED');
     return;
   }
-  console.error(['dependency-policy: FAILED', ...problems.map((p) => `  - ${p}`)].join('\n'));
+  console.error(mask(['dependency-policy: FAILED', ...problems.map((p) => `  - ${p}`)].join('\n')));
   process.exitCode = 1;
 }
 
@@ -447,7 +529,8 @@ if (!existsSync(join(process.cwd(), WORKSPACE))) {
   try {
     main();
   } catch (error) {
-    console.error(`dependency-policy: ${error instanceof Error ? error.message : String(error)}`);
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(mask(`dependency-policy: ${message}`));
     process.exitCode = 2;
   }
 }

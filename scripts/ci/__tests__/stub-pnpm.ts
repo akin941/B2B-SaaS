@@ -13,6 +13,9 @@ export interface Answers {
   audit: unknown;
   auditStatus?: number;
   installStatus?: number;
+  installOutput?: string;
+  /** name@version -> licence that `pnpm view` answers; a missing name fails. */
+  view?: Record<string, string>;
   /** The SBOM `pnpm sbom --out` writes; undefined writes nothing. */
   sbom?: string;
 }
@@ -31,7 +34,13 @@ if (args[0] === 'config') print(answers.config);
 else if (args[0] === 'licenses') {
   print(args.includes('--prod') ? (answers.licensesProd ?? {}) : answers.licenses);
 } else if (args[0] === 'audit') print(answers.audit, answers.auditStatus ?? 0);
-else if (args[0] === 'install') print('', answers.installStatus ?? 0);
+else if (args[0] === 'install') {
+  print(answers.installOutput ?? '', answers.installStatus ?? 0);
+} else if (args[0] === 'view') {
+  const license = answers.view?.[args[1]];
+  if (license === undefined) print('', 1);
+  else print(JSON.stringify(license));
+}
 else if (args[0] === 'sbom') {
   const out = args[args.indexOf('--out') + 1];
   if (answers.sbom !== undefined) {

@@ -162,6 +162,21 @@ describe('a query that nobody awaited', () => {
     expect(status).toBe(1);
   });
 
+  it('ends the process on an unrelated error after a COMMIT, whatever used the closed handle', () => {
+    const { status, stdout, stderr } = forget('misused');
+    expect(stdout).toBe('resolved\nTenantTxClosedError\n');
+    expect(stderr).toContain('a bug of its own');
+    expect(status).toBe(1);
+  });
+
+  it('says where the forgotten error was made, and never its message', () => {
+    const { stderr } = forget('translated');
+    expect(stderr).toMatch(
+      /UnawaitedQueryWarning: Nobody awaited .*: Error at \S*start-up\/unawaited\.ts:\d+:\d+\n/,
+    );
+    expect(stderr).not.toContain('translated');
+  });
+
   // Two services are started, each with an error of its own for a failed statement. The second one
   // always fails, because the first has ended the transaction, and nobody listens to it any more.
   it.each([
@@ -222,7 +237,8 @@ describe('a query that nobody awaited', () => {
        import * as second from './second.ts';
        const what = process.argv[2];
        for (const copy of [first, second]) copy.watchUnawaited(() => false);
-       const error = new Error('unrelated');
+       const error = new Error(what === 'disguised' ? 'x\\n    at private (/data/of/a/tenant:1:1)' : 'unrelated');
+       if (what === 'disguised') first.observed(error);
        if (what === 'first') first.observed(error);
        if (what === 'second') second.observed(error);
        void Promise.reject(error);
@@ -235,6 +251,13 @@ describe('a query that nobody awaited', () => {
       expect(stderr).toContain('unrelated');
       expect(stdout).not.toContain('alive');
       expect(status).toBe(1);
+    });
+
+    it('is not misled by a message that looks like a line of the stack', () => {
+      const { stdout, stderr } = both('disguised');
+      expect(stdout).toBe('alive\n');
+      expect(stderr).toMatch(/: Error at \S*main\.ts:\d+:\d+\n/);
+      expect(stderr).not.toContain('tenant:1');
     });
 
     it.each(['first', 'second'])('knows the errors of the %s', (which) => {

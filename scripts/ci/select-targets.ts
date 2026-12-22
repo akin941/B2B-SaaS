@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import {
   ALWAYS_RUN,
+  DOCUMENTATION,
   FULL_LABEL,
   packageDirectory,
   PATH_RULES,
@@ -70,7 +71,7 @@ function dependencyNames(content: Json, file: string): string[] {
   });
 }
 
-function workspaceAt(ref: string): Workspace {
+export function workspaceAt(ref: string): Workspace {
   const files = gitList(['ls-tree', '-r', '-z', '--name-only', ref]).filter((file) =>
     MANIFEST.test(file),
   );
@@ -112,6 +113,24 @@ function criticalPaths(paths: string[]): Set<string> {
   return new Set(matches.map((match) => match.path));
 }
 
+interface Changed {
+  path: string;
+  /** Git file modes of both sides: 120000 is a symlink, 160000 a submodule. */
+  modes: string[];
+}
+
+/** Without rename detection both sides of a rename are listed; no setting may hide a submodule. */
+function changedFiles(base: string, head: string): Changed[] {
+  const diff = ['diff', '--raw', '-z', '--no-renames', '--no-abbrev', '--ignore-submodules=none'];
+  const fields = gitList([...diff, base, head]);
+  const found: Changed[] = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const [from = '', to = ''] = (fields[i] ?? '').slice(1).split(' ');
+    found.push({ path: fields[i + 1] ?? '', modes: [from, to] });
+  }
+  return found;
+}
+
 /** Added or removed package, or changed dependency blocks. */
 function changesGraph(path: string, base: string, head: string): boolean {
   if (path !== 'package.json' && !MANIFEST.test(path)) return false;
@@ -123,7 +142,7 @@ function changesGraph(path: string, base: string, head: string): boolean {
 }
 
 /** The names that depend on one of `start`, directly or indirectly, and `start` itself. */
-function withDependents(start: Set<string>, graphs: Workspace[]): Set<string> {
+export function withDependents(start: Set<string>, graphs: Workspace[]): Set<string> {
   const found = new Set(start);
   const packages = graphs.flatMap((graph) => [...graph.values()]);
   for (let size = -1; size !== found.size;) {
@@ -144,8 +163,8 @@ export function select(baseRef: string, headRef: string, labels: string[]): Sele
   const head = range.head;
   // What the change does since it left the base, not what the base did meanwhile.
   const base = git(['merge-base', range.base, head]).toString().trim();
-  // Without rename detection both sides of a rename are listed.
-  const paths = gitList(['diff', '--name-only', '--no-renames', '-z', base, head]);
+  const files = changedFiles(base, head);
+  const paths = files.map((file) => file.path);
   if (paths.length === 0) throw new Error('no changed file: nothing to select from');
   const unreadable = paths.find((path) => /\p{Cc}/u.test(path));
   if (unreadable !== undefined) throw new Error(`malformed path: ${JSON.stringify(unreadable)}`);
@@ -154,7 +173,7 @@ export function select(baseRef: string, headRef: string, labels: string[]): Sele
   const critical = criticalPaths(paths);
   const reasons: Reason[] = [];
   const changed = new Set<string>();
-  for (const path of paths) {
+  for (const { path, modes } of files) {
     const directory = packageDirectory(path) ?? '';
     const owners = [before.get(directory), after.get(directory)].flatMap((p) =>
       p ? [p.name] : [],
@@ -165,8 +184,10 @@ export function select(baseRef: string, headRef: string, labels: string[]): Sele
     const ids = rules.map((rule) => rule.id);
     if (critical.has(path)) ids.push('critical-path');
     if (changesGraph(path, base, head)) ids.push('package-graph');
-    // Case matters here: this exemption narrows, so it is read strictly.
-    const documentation = path.startsWith('docs/') || path.endsWith('.md');
+    // Either can point anywhere, into another package too.
+    if (modes.includes('120000')) ids.push('symlink');
+    if (modes.includes('160000')) ids.push('submodule');
+    const documentation = DOCUMENTATION.some((pattern) => pattern.test(path));
     if (ids.length === 0 && owners.length === 0 && !documentation) ids.push('unknown');
     reasons.push(...ids.map((rule) => ({ path, rule })));
   }

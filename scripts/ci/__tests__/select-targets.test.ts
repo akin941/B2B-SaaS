@@ -2,17 +2,18 @@
  * The selection rules, both ways, on throwaway repositories with a small workspace. The dangerous
  * mistake is a change that is narrowed although it needed the full suite.
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import {
-  ALWAYS_RUN,
-  packageDirectory,
-  PATH_RULES,
-  RULE_IDS,
-  WORKSPACE_GLOBS,
-} from '../full-suite-rules.ts';
-import type { Selection } from '../select-targets.ts';
+import { ALWAYS_RUN, PATH_RULES, RULE_IDS, WORKSPACE_GLOBS } from '../full-suite-rules.ts';
+import { type Selection, withDependents, workspaceAt } from '../select-targets.ts';
 import { NEUTRAL, repository } from './fixture.ts';
 import { ci, root, run } from './helpers.ts';
 
@@ -91,8 +92,34 @@ describe('full-suite rules', () => {
     ['shared-core', 'packages/testing/src/x.ts', 'modules/crm/src/testing.ts'],
     ['shared-core', 'packages/events/src/x.ts', 'modules/crm/src/events.ts'],
     ['registry', 'packages/registry/src/x.ts', 'modules/crm/src/registry.ts'],
-    ['registry', 'modules/crm/src/manifest.ts', 'modules/crm/src/manifest-view.ts'],
-    ['registry', 'modules/crm/src/crm.manifest.ts', 'modules/crm/src/manifesto.ts'],
+    ['registry', 'modules/crm/src/manifest.ts', 'apps/web/src/manifest.ts'],
+    ['registry', 'modules/crm/src/index.ts', 'modules/crm/src/sub/index.ts'],
+    ['registry', 'modules/crm/src/module-manifest.ts', 'modules/crm/src/view.ts'],
+    ['registry', 'modules/crm/src/crm-manifest.ts', 'modules/crm/src/crm-view.ts'],
+    ['registry', 'modules/crm/src/crm.manifest.ts', 'modules/crm/src/crm.ts'],
+    ['registry', 'modules/crm/src/moduleManifest.ts', 'modules/crm/src/moduleView.ts'],
+    ['registry', 'modules/crm/src/sample-manifest.ts', 'modules/crm/src/sample.ts'],
+    ['registry', 'modules/crm/manifests/a.ts', 'modules/crm/views/a.ts'],
+    ['toolchain', 'modules/crm/turbo.json', 'modules/crm/src/turbo.ts'],
+    ['toolchain', 'modules/crm/turbo.jsonc', 'modules/crm/src/turbo.jsonc.ts'],
+    ['toolchain', 'modules/crm/jsconfig.json', 'modules/crm/src/jsconfig.ts'],
+    ['toolchain', 'apps/web/jsconfig.build.json', 'apps/web/src/config.json'],
+    ['toolchain', 'apps/web/.npmrc', 'apps/web/src/npmrc.ts'],
+    ['toolchain', 'apps/web/.pnpmfile.cjs', 'apps/web/src/pnpmfile.ts'],
+    ['toolchain', 'patches/a.patch', 'apps/web/src/patches/a.ts'],
+    ['toolchain', 'package.json', 'apps/web/src/package.ts'],
+    ['toolchain', 'pnpm-workspace.yaml', 'apps/web/src/workspace.yaml'],
+    ['toolchain', 'apps/web/.eslintrc.json', 'apps/web/src/eslintrc.ts'],
+    ['toolchain', 'apps/web/.eslintignore', 'apps/web/src/ignore.ts'],
+    ['toolchain', 'apps/web/prettier.config.js', 'apps/web/src/format.ts'],
+    ['toolchain', 'apps/web/.prettierignore', 'apps/web/src/prettierignore.ts'],
+    ['toolchain', 'apps/web/vitest.workspace.ts', 'apps/web/src/workspace.ts'],
+    ['toolchain', 'apps/web/vite.config.ts', 'apps/web/src/vite.ts'],
+    ['ci', 'scripts/dev/x', 'apps/web/src/scripts/dev.ts'],
+    ['ci', 'apps/web/.dockerignore', 'apps/web/src/dockerignore.ts'],
+    ['ci', 'apps/web/web.Dockerfile', 'apps/web/src/web.ts'],
+    ['ci', 'apps/web/Containerfile', 'apps/web/src/container.ts'],
+    ['ci', 'apps/web/docker-compose.yml', 'apps/web/src/docker-compose.ts'],
     ['critical-path', 'apps/server/src/x.ts', 'apps/web/src/a.tsx'],
     ['critical-path', 'docs/decisions/adr/9.md', 'docs/product/PRD.md'],
     ['package-graph', 'modules/fresh/package.json', 'modules/crm/src/package.ts'],
@@ -103,12 +130,16 @@ describe('full-suite rules', () => {
   ];
 
   it('covers every rule id', () => {
-    const covered = new Set([...table.map(([rule]) => rule), 'label']);
+    const covered = new Set([...table.map(([rule]) => rule), 'label', 'symlink', 'submodule']);
     expect([...covered].sort()).toEqual([...RULE_IDS].sort());
   });
 
   it.each(table)('%s: %s forces full, %s does not', (rule, violating, nearMiss) => {
-    const content = violating.endsWith('package.json') ? manifest('fresh') : x;
+    const content = violating.endsWith('package.json')
+      ? manifest(violating === 'package.json' ? 'root2' : 'fresh')
+      : violating === 'pnpm-workspace.yaml'
+        ? `# a comment\n${WORKSPACE[violating] ?? ''}`
+        : x;
     const full = selection(change({ [violating]: content }));
     expect(full.mode).toBe('full');
     expect(full.reasons).toContainEqual({ path: violating, rule });
@@ -161,6 +192,36 @@ describe('full-suite rules', () => {
     expect(result.reasons).toEqual([{ path: 'fresh/x.ts', rule: 'unknown' }]);
   });
 
+  it('symlink: any symlink in the change forces full, a file of the same name does not', () => {
+    const file = 'modules/crm/src/shared.ts';
+    repo.git('checkout', '--quiet', '--force', '-B', 'link', BASE);
+    mkdirSync(join(repo.dir, 'modules/crm/src'), { recursive: true });
+    symlinkSync('../../work/package.json', join(repo.dir, file));
+    const linked = repo.commit({});
+    expect(selection(linked).reasons).toEqual([{ path: file, rule: 'symlink' }]);
+    // Removing the link is such a change too.
+    const removed = change({ [file]: null }, linked);
+    expect(selection(removed, [], linked).reasons).toEqual([{ path: file, rule: 'symlink' }]);
+    expect(selection(change({ [file]: x })).mode).toBe('targeted');
+  });
+
+  it('submodule: a bump is seen although .gitmodules says to ignore it', () => {
+    const path = 'modules/crm/vendor';
+    const gitlink = (commit: string, from: string, branch: string) => {
+      repo.git('checkout', '--quiet', '--force', '-B', branch, from);
+      mkdirSync(join(repo.dir, path), { recursive: true });
+      repo.git('update-index', '--add', '--cacheinfo', `160000,${commit},${path}`);
+      repo.git('commit', '--quiet', '-m', branch);
+      return repo.git('rev-parse', 'HEAD');
+    };
+    const ignore = `[submodule "v"]\n\tpath = ${path}\n\turl = ./v\n\tignore = all\n`;
+    const modules = change({ '.gitmodules': ignore });
+    const first = gitlink(BASE, modules, 'sub1');
+    const bumped = gitlink(modules, first, 'sub2');
+    expect(repo.git('diff', '--name-only', first, bumped)).toBe('');
+    expect(selection(bumped, [], first).reasons).toEqual([{ path, rule: 'submodule' }]);
+  });
+
   it('a directory replaced by a file that is no package is unknown', () => {
     const result = selection(change({ modules2: x }));
     expect(result.reasons).toEqual([{ path: 'modules2', rule: 'unknown' }]);
@@ -175,7 +236,7 @@ describe('selected packages', () => {
       reasons: [],
       changedPackages: ['sample'],
       selectedPackages: ['crm', 'sample', 'web'],
-      alwaysRun: ['leak-gate', 'authorization-tests', 'migration-check'],
+      alwaysRun: ['leak-gate', 'authorization-tests', 'migration-check', 'root-tests'],
     });
   });
 
@@ -328,33 +389,92 @@ describe('this repository', () => {
     expect(ruled(`${directory}/src/x.ts`)).toBe(false);
   });
 
-  it('gives the graph the same packages and dependencies as pnpm', () => {
-    interface Listed {
-      name: string;
-      path: string;
-      dependencies?: Record<string, { version: string }>;
-      devDependencies?: Record<string, { version: string }>;
-    }
-    const listed = JSON.parse(
-      run('pnpm', ['list', '-r', '--json', '--depth', '0']).stdout,
-    ) as Listed[];
-    const packages = listed.filter((entry) => entry.path !== root);
-    expect(packages.map((entry) => entry.path.slice(root.length + 1)).sort()).toEqual(
-      directories.sort(),
+  interface Listed {
+    name: string;
+    path: string;
+    dependencies?: Record<string, { version: string }>;
+    devDependencies?: Record<string, { version: string }>;
+    optionalDependencies?: Record<string, { version: string }>;
+  }
+
+  /** From what pnpm links under `dir`: package name -> it and everything that depends on it. */
+  function pnpmDependents(dir: string): Map<string, string[]> {
+    const output = run('pnpm', ['list', '-r', '--json', '--depth', '0'], { cwd: dir });
+    expect(output.status).toBe(0);
+    const packages = (JSON.parse(output.stdout) as Listed[]).filter(
+      (entry) => entry.path !== realpathSync(dir),
     );
-    for (const entry of packages) {
-      const local = Object.entries({ ...entry.dependencies, ...entry.devDependencies })
-        .filter(([, { version }]) => version.startsWith('link:'))
-        .map(([name]) => name);
-      const file = JSON.parse(readFileSync(join(entry.path, 'package.json'), 'utf8')) as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      const declared = Object.entries({ ...file.dependencies, ...file.devDependencies })
-        .filter(([, specifier]) => specifier.startsWith('workspace:'))
-        .map(([name]) => name);
-      expect(local.sort()).toEqual(declared.sort());
-      expect(packageDirectory(`${entry.path.slice(root.length + 1)}/x`)).toBeDefined();
+    const links = new Map(
+      packages.map((entry) => [
+        entry.name,
+        Object.entries({
+          ...entry.dependencies,
+          ...entry.devDependencies,
+          ...entry.optionalDependencies,
+        })
+          .filter(([, { version }]) => version.startsWith('link:'))
+          .map(([name]) => name),
+      ]),
+    );
+    const reaches = (from: string, to: string): boolean =>
+      from === to || (links.get(from) ?? []).some((next) => reaches(next, to));
+    const names = packages.map((entry) => entry.name);
+    return new Map(
+      names.map((name) => [name, names.filter((other) => reaches(other, name)).sort()]),
+    );
+  }
+
+  it('has, in the graph of the selector, the dependents pnpm reports', () => {
+    const listed = pnpmDependents(root);
+    const graph = workspaceAt('HEAD');
+    expect([...graph.values()].map((p) => p.name).sort()).toEqual([...listed.keys()].sort());
+    expect([...graph.keys()].sort()).toEqual([...directories].sort());
+    for (const [name, dependents] of listed) {
+      expect([...withDependents(new Set([name]), [graph])].sort()).toEqual(dependents);
+    }
+  });
+
+  // This repository has no edge between its packages yet, so the comparison is also made on a
+  // real pnpm workspace with edges through several dependency fields.
+  it('selects the dependents pnpm reports for a workspace with edges', () => {
+    const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      packageManager: string;
+    };
+    const local = (name: string, extra: Record<string, unknown> = {}) =>
+      manifest(name, { version: '0.0.0', ...extra });
+    const files: Record<string, string> = {
+      'package.json': local('root', { packageManager }),
+      'pnpm-workspace.yaml': WORKSPACE['pnpm-workspace.yaml'] ?? '',
+      'modules/sample/package.json': local('sample'),
+      'modules/crm/package.json': local('crm', { dependencies: uses('sample') }),
+      'modules/work/package.json': local('work', { optionalDependencies: uses('crm') }),
+      'apps/web/package.json': local('web', { devDependencies: uses('work') }),
+      'packages/contracts/package.json': local('contracts'),
+    };
+    // pnpm installs in one copy; the selector reads another, without what the install wrote.
+    const installedCopy = repository();
+    const own = repository();
+    try {
+      for (const [file, content] of Object.entries(files)) installedCopy.write(file, content);
+      const installed = run('pnpm', ['install', '--offline', '--ignore-scripts'], {
+        cwd: installedCopy.dir,
+      });
+      expect(installed.status).toBe(0);
+      const listed = pnpmDependents(installedCopy.dir);
+      const base = own.commit(files);
+      const head = own.commit({ 'modules/sample/src/x.ts': 'export {};\n' });
+      const result = run(
+        process.execPath,
+        [join(ci, 'select-targets.ts'), '--base', base, '--head', head],
+        { cwd: own.dir, env: { ...NEUTRAL, GITHUB_STEP_SUMMARY: '' } },
+      );
+      expect(listed.get('sample')).toEqual(['crm', 'sample', 'web', 'work']);
+      expect((JSON.parse(result.stdout) as Selection).selectedPackages).toEqual(
+        listed.get('sample'),
+      );
+    } finally {
+      installedCopy.remove();
+      own.remove();
     }
   });
 });

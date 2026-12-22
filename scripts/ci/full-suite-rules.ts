@@ -3,8 +3,9 @@
  * always run. See docs/process/CI_GATES.md. A rule may only ever be widened: a path that should
  * have forced the full suite and did not is a test that would be skipped.
  *
- * The `critical-path` rule has no pattern here: it is critical-paths.txt. `package-graph`,
- * `unknown` and `label` are decided by select-targets.ts.
+ * Everything that can narrow a run is in this file. The `critical-path` rule has no pattern here:
+ * it is critical-paths.txt. `package-graph`, `symlink`, `submodule`, `unknown` and `label` are
+ * decided by select-targets.ts.
  */
 export interface Rule {
   id: string;
@@ -17,7 +18,7 @@ export const PATH_RULES: readonly Rule[] = [
     patterns: [
       /^(pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json|\.node-version)$/i,
       /^patches(\/|$)/i,
-      /(^|\/)(\.npmrc|\.pnpmfile\.[^/]+|turbo\.json|tsconfig[^/]*\.json)$/i,
+      /(^|\/)(\.npmrc|\.pnpmfile\.[^/]+|turbo\.jsonc?|(ts|js)config[^/]*\.json)$/i,
       /(^|\/)(eslint\.config\.[^/]+|\.eslintrc[^/]*|\.eslintignore)$/i,
       /(^|\/)(\.prettierrc[^/]*|prettier\.config\.[^/]+|\.prettierignore)$/i,
       /(^|\/)(vitest\.([^/]+\.)?config\.[^/]+|vitest\.(workspace|setup)\.[^/]+|vite\.config\.[^/]+)$/i,
@@ -48,7 +49,14 @@ export const PATH_RULES: readonly Rule[] = [
   { id: 'shared-core', patterns: [/^packages\/(contracts|testing|events)(\/|$)/i] },
   {
     id: 'registry',
-    patterns: [/^packages\/registry(\/|$)/i, /^modules\/(.*[/.])?manifest([./]|$)/i],
+    patterns: [
+      /^packages\/registry(\/|$)/i,
+      // A module's manifest is src/manifest.ts, and its entry re-exports it. Any other file or
+      // folder that calls itself a manifest counts too.
+      /^modules\/.*manifest/i,
+      /^modules\/[^/]+\/src\/manifest\.ts$/i,
+      /^modules\/[^/]+\/src\/index\.[cm]?[jt]sx?$/i,
+    ],
   },
 ];
 
@@ -57,9 +65,17 @@ export const RULE_IDS: readonly string[] = [
   ...PATH_RULES.map((rule) => rule.id),
   'critical-path',
   'package-graph',
+  'symlink',
+  'submodule',
   'unknown',
   'label',
 ];
+
+/**
+ * A path in no package that may be narrowed to no package at all. Matched case by case: this
+ * exemption narrows, so it is read strictly.
+ */
+export const DOCUMENTATION: readonly RegExp[] = [/^docs\//, /\.md$/];
 
 /**
  * The suites a targeted run would never narrow, with the test files each one holds. The
@@ -69,6 +85,8 @@ export const ALWAYS_RUN: Readonly<Record<string, readonly RegExp[]>> = {
   'leak-gate': [/^packages\/(testing|db)\//, /\.db\.test\.[cm]?[jt]sx?$/],
   'authorization-tests': [/^packages\/authz\//],
   'migration-check': [],
+  // The root tests (task //#test:root) belong to no package, so no selection could name them.
+  'root-tests': [/^scripts\//],
 };
 
 export const FULL_LABEL = 'ci:full';

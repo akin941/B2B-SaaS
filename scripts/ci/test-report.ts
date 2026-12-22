@@ -1,6 +1,25 @@
 /** A Vitest JSON report, read strictly: a report that cannot be understood is an error. */
 import { readFileSync } from 'node:fs';
 
+/** run-tests.ts writes it next to the reports. */
+export const OUTCOME = 'outcome.json';
+
+export interface SuiteOutcome {
+  run: number;
+  suite: string;
+  exit: number | null;
+  /** What failed without leaving a failed test file behind. */
+  unaccounted: string[];
+}
+
+export function readOutcome(file: string): SuiteOutcome[] {
+  const { suites } = (JSON.parse(readFileSync(file, 'utf8')) ?? {}) as { suites?: SuiteOutcome[] };
+  if (!Array.isArray(suites) || suites.some((suite) => !Array.isArray(suite.unaccounted))) {
+    throw new Error(`${file} is not an outcome of run-tests`);
+  }
+  return suites;
+}
+
 export interface TestFile {
   name: string;
   status: string;

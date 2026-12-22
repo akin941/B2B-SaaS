@@ -3,13 +3,24 @@
  * feed measure-escape, and with several runs a test with mixed results is listed as unstable.
  * Usage: run-tests.ts [--runs <n>] [--db] [--out <directory>]
  * Nothing is retried: every run happens, and one failure in any of them is red.
+ * <out>/outcome.json says how each suite ended and which failures left no failed test behind.
  * Exit: 0 all passed, 1 failed or unstable, 2 the suites could not be run or read.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, globSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  globSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { readReport } from './test-report.ts';
+import { failedTasks, SUMMARIES } from './failed-tasks.ts';
+import { OUTCOME, readReport, type SuiteOutcome } from './test-report.ts';
 
 /** Under dist/, which git ignores; every package writes its own. */
 const REPORT = 'dist/vitest-report.json';
@@ -21,21 +32,27 @@ interface Command {
   args: string[];
 }
 
+/** Failed tasks of the turbo run, or the suite itself, that no failed test file stands for. */
+function unaccountedFor(suite: string, exit: number | null, failures: number): string[] {
+  if (exit === 0) return [];
+  const failed = suite === 'unit' ? (failedTasks() ?? []) : [];
+  const silent = failed.filter(({ directory }) => {
+    const file = join(directory, REPORT);
+    return !existsSync(file) || !readReport(file).some((result) => result.status === 'failed');
+  });
+  if (silent.length > 0) return silent.map((task) => task.id);
+  return failures === 0 ? [suite] : [];
+}
+
 /** The same tasks as `pnpm test`, and with --db the parts of the root `test:db` script. */
 function commands(database: boolean): Command[] {
   const unit: Command = {
     suite: 'unit',
-    // --continue: a failing package must not hide the results of the others.
-    args: [
-      'exec',
-      'turbo',
-      'run',
-      'test',
-      '//#test:root',
-      '--force',
-      '--continue=always',
-      '--',
-    ].concat(REPORTER),
+    // --continue: a failing package must not hide the results of the others. --summarize names
+    // the packages that failed, also those that wrote no result.
+    args: ['exec', 'turbo', 'run', 'test', '//#test:root', '--force', '--continue=always']
+      .concat('--summarize', '--')
+      .concat(REPORTER),
   };
   if (!database) return [unit];
   const { scripts } = JSON.parse(readFileSync('package.json', 'utf8')) as {
@@ -65,6 +82,11 @@ function main(): void {
   /** Test (or file) -> its result in each run it appeared in. */
   const results = new Map<string, Map<number, string>>();
   const problems: string[] = [];
+  const outcomes: SuiteOutcome[] = [];
+  const conclude = (outcome: SuiteOutcome): void => {
+    outcomes.push(outcome);
+    writeFileSync(join(out, OUTCOME), `${JSON.stringify({ suites: outcomes })}\n`);
+  };
   const record = (id: string, run: number, status: string): void => {
     const seen = results.get(id) ?? new Map<number, string>();
     // The same title twice in a file: the worse result stands.
@@ -76,11 +98,13 @@ function main(): void {
     for (const { suite, args } of commands(values.db === true)) {
       console.log(`run-tests: run ${String(run)} of ${String(runs)}, ${suite}`);
       // A report left from an earlier run must not speak for this one.
-      for (const stale of globSync(REPORTS)) rmSync(stale);
+      for (const stale of globSync([...REPORTS, SUMMARIES])) rmSync(stale);
       const { status } = spawnSync('pnpm', args, { stdio: 'inherit' });
       const written = globSync(REPORTS).sort();
-      if (written.length === 0)
+      if (written.length === 0) {
+        conclude({ run, suite, exit: status, unaccounted: [suite] });
         throw new Error(`${suite} wrote no report (exit ${String(status)})`);
+      }
       let failures = 0;
       for (const [index, file] of written.entries()) {
         copyFileSync(file, join(out, `run${String(run)}-${suite}-${String(index + 1)}.json`));
@@ -93,6 +117,7 @@ function main(): void {
           }
         }
       }
+      conclude({ run, suite, exit: status, unaccounted: unaccountedFor(suite, status, failures) });
       if (status !== 0) {
         problems.push(
           `run ${String(run)}: ${suite} exited ${String(status)} with ${String(failures)} failed files`,
@@ -101,15 +126,26 @@ function main(): void {
     }
   }
 
-  // A title can be generated (a random name in it): such a test is in one run only. That alone is
-  // no mixed result; a failure that was not there in every run is.
+  // A file that failed in every run is failed, whatever its tests are called: its titles are
+  // listed under it, never as unstable. A title can be generated (a random name in it): such a
+  // test is in one run only. That alone is no mixed result; a failure not there in every run is.
+  const failedInEveryRun = new Set(
+    [...results]
+      .filter(([id, seen]) => !id.includes(' > ') && seen.size === runs)
+      .filter(([, seen]) => [...seen.values()].every((status) => status === 'failed'))
+      .map(([id]) => id),
+  );
   const unstable: string[] = [];
   const failed: string[] = [];
   let once = 0;
   for (const [id, seen] of results) {
     const statuses = new Set(seen.values());
     const everyRun = seen.size === runs;
-    if (statuses.size > 1 || (statuses.has('failed') && !everyRun)) unstable.push(id);
+    const [file = ''] = id.split(' > ');
+    if (failedInEveryRun.has(file)) {
+      const times = [...seen.values()].filter((status) => status === 'failed').length;
+      if (times > 0) failed.push(id === file ? id : `${id} (${String(times)} of ${String(runs)})`);
+    } else if (statuses.size > 1 || (statuses.has('failed') && !everyRun)) unstable.push(id);
     else if (statuses.has('failed')) failed.push(id);
     else if (!everyRun) once += 1;
   }
@@ -124,8 +160,8 @@ function main(): void {
     list.length === 0 ? [] : [title, ...list.sort().map((line) => `  ${JSON.stringify(line)}`)];
   const text = [
     'run-tests: FAILED',
-    ...show('unstable (mixed results between runs):', unstable),
     ...show('failed in every run:', failed),
+    ...show('unstable (mixed results between runs):', unstable),
     ...show('suites:', problems),
   ].join('\n');
   console.error(text);

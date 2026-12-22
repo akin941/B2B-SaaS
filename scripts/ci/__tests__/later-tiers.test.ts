@@ -34,16 +34,25 @@ describe('measure-escape', () => {
     reasons: [],
     changedPackages: ['crm'],
     selectedPackages: ['crm'],
-    alwaysRun: ['leak-gate', 'authorization-tests', 'migration-check'],
+    alwaysRun: ['leak-gate', 'authorization-tests', 'migration-check', 'root-tests'],
   };
 
-  function measure(failed: string[], selected: unknown = selection, raw?: string) {
+  const clean = [{ run: 1, suite: 'unit', exit: 1, unaccounted: [] as string[] }];
+
+  function measure(
+    failed: string[],
+    selected: unknown = selection,
+    raw?: string,
+    outcome: unknown = { suites: clean },
+  ) {
     write('selection.json', JSON.stringify(selected));
     const files = Object.fromEntries(failed.map((file) => [file, 'failed' as const]));
     write(
       'reports/a.json',
       raw ?? report(scratch, { 'modules/work/test/ok.test.ts': 'passed', ...files }),
     );
+    if (outcome === null) rmSync(join(scratch, 'reports/outcome.json'), { force: true });
+    else write('reports/outcome.json', JSON.stringify(outcome));
     return run(
       process.execPath,
       [join(ci, 'measure-escape.ts'), '--selection', 'selection.json', '--reports', 'reports'],
@@ -56,22 +65,42 @@ describe('measure-escape', () => {
     'packages/authz/test/a.test.ts',
     'packages/testing/test/leak.test.ts',
     'modules/work/test/a.db.test.ts',
+    'scripts/ci/__tests__/a.test.ts',
   ])('a failure in %s is no escape', (file) => {
     const result = measure([file]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain('1 failed test files, 0 escapes');
   });
 
-  it.each([
-    'modules/work/test/a.test.ts',
-    'scripts/ci/__tests__/a.test.ts',
-    'modules/gone/test/a.test.ts',
-  ])('a failure in %s is reported as an escape', (file) => {
-    const result = measure([file, 'modules/crm/test/a.test.ts']);
+  it.each(['modules/work/test/a.test.ts', 'modules/gone/test/a.test.ts'])(
+    'a failure in %s is reported as an escape',
+    (file) => {
+      const result = measure([file, 'modules/crm/test/a.test.ts']);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('2 failed test files, 1 escapes');
+      expect(result.stdout).toContain(`escape: "${file}"`);
+      expect(result.stdout).toContain('defect of a selection rule or of the dependency graph');
+    },
+  );
+
+  it('a package that crashed without a failed test is not measurable, not "no escape"', () => {
+    const crashed = [{ run: 1, suite: 'unit', exit: 1, unaccounted: ['work#test'] }];
+    const result = measure([], selection, undefined, { suites: crashed });
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain('2 failed test files, 1 escapes');
-    expect(result.stdout).toContain(`escape: "${file}"`);
-    expect(result.stdout).toContain('defect of a selection rule or of the dependency graph');
+    expect(result.stdout).toContain('0 failed test files, 0 escapes, 1 not measurable');
+    expect(result.stdout).toContain('run 1 unit: work#test');
+    expect(result.stdout).toContain('cannot count as free of escapes');
+    expect(result.stdout).not.toContain('No failed test file was found');
+    expect(result.stdout).toContain('Not measured here: typecheck, lint');
+  });
+
+  it('reports without an outcome are not measurable', () => {
+    const result = measure([], selection, undefined, null);
+    expect(result.stdout).toContain('1 not measurable');
+  });
+
+  it('an outcome that is none is an error', () => {
+    expect(measure([], selection, undefined, {}).status).toBe(2);
   });
 
   it('nothing is an escape from a full run', () => {
@@ -113,7 +142,7 @@ describe('measure-escape', () => {
 describe('run-tests', () => {
   /**
    * A `pnpm` whose n-th call writes the report that PLAN names for it: "p" passes, "f" fails,
-   * "x" fails to run without a report. "g" and "G" pass and fail under a title of their own.
+   * "x" fails to run without a report, "c" exits 1 with a report that has no failure. "g" and "G" pass and fail under a title of their own.
    */
   const bin = join(scratch, 'bin');
   write(
@@ -124,6 +153,10 @@ const count = Number(fs.existsSync('count') ? fs.readFileSync('count', 'utf8') :
 fs.writeFileSync('count', String(count + 1));
 fs.appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
 const step = process.env.PLAN[count];
+// What turbo --summarize writes; "c" crashes a package without any failed result.
+fs.mkdirSync('.turbo/runs', { recursive: true });
+fs.writeFileSync('.turbo/runs/r.json', JSON.stringify({ tasks: [{ taskId: 'crm#test',
+  directory: 'modules/crm', execution: { exitCode: 'fFGc'.includes(step) ? 1 : 0 } }] }));
 if (step === 'x') process.exit(1);
 const status = step.toLowerCase() === 'f' || step === 'G' ? 'failed' : 'passed';
 const title = step.toLowerCase() === 'g' ? 'generated ' + count : 'flips';
@@ -131,7 +164,7 @@ fs.mkdirSync('modules/crm/dist', { recursive: true });
 fs.writeFileSync('modules/crm/dist/vitest-report.json', JSON.stringify({ testResults: [{
   name: process.cwd() + '/modules/crm/a.test.ts', status,
   assertionResults: [{ fullName: title, status }] }] }));
-process.exit(status === 'failed' ? 1 : 0);
+process.exit(status === 'failed' || step === 'c' ? 1 : 0);
 `,
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
@@ -151,7 +184,11 @@ process.exit(status === 'failed' ? 1 : 0);
       },
     });
     const calls = readFileSync(join(dir, 'calls'), 'utf8').split('\n').filter(Boolean);
-    return { ...result, calls };
+    const written = readFileSync(join(dir, 'dist/test-reports/outcome.json'), 'utf8');
+    const unaccounted = (
+      JSON.parse(written) as { suites: { unaccounted: string[] }[] }
+    ).suites.flatMap((suite) => suite.unaccounted);
+    return { ...result, calls, unaccounted };
   }
 
   it('passes when every run passes, and keeps a report of each', () => {
@@ -159,7 +196,9 @@ process.exit(status === 'failed' ? 1 : 0);
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     expect(result.calls).toHaveLength(3);
-    expect(result.calls[0]).toContain('turbo run test //#test:root --force --continue=always --');
+    expect(result.calls[0]).toContain(
+      'turbo run test //#test:root --force --continue=always --summarize --',
+    );
   });
 
   it('lists a test with mixed results and is red, without retrying', () => {
@@ -190,6 +229,21 @@ process.exit(status === 'failed' ? 1 : 0);
     expect(result.stderr).not.toContain('unstable');
   });
 
+  it('records a package that crashed, and none for an ordinary failure', () => {
+    const crashed = suites('c', []);
+    expect(crashed.status).toBe(1);
+    expect(crashed.unaccounted).toEqual(['crm#test']);
+    expect(suites('f', []).unaccounted).toEqual([]);
+  });
+
+  it('lists a file that failed in every run as failed, never as unstable', () => {
+    const result = suites('GGG', ['--runs', '3']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('failed in every run');
+    expect(result.stderr).toContain('> generated 0 (1 of 3)');
+    expect(result.stderr).not.toContain('unstable');
+  });
+
   it('runs each part of test:db with the reporter', () => {
     const result = suites('ppp', ['--db']);
     expect(result.status).toBe(0);
@@ -202,6 +256,7 @@ process.exit(status === 'failed' ? 1 : 0);
     const result = suites('px', ['--runs', '2']);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('wrote no report');
+    expect(result.unaccounted).toEqual(['unit']);
   });
 
   it('refuses a number of runs that is none', () => {

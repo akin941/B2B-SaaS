@@ -63,6 +63,9 @@ jobs:
     name: test
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # For the selection record only.
+    outputs:
+      failed: ${{ steps.tests.outputs.failed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,7 +73,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: bash scripts/ci/gate.sh test
+      - id: tests
+        run: bash scripts/ci/gate.sh test
 
   ci-selftest:
     name: ci-selftest
@@ -179,6 +183,36 @@ jobs:
           name: selection
           path: dist/selection.json
           if-no-files-found: error
+
+  # How the shadow selection did in this run, as a small record to add up later. It is not in
+  # gate.needs and no job needs it: no result depends on it.
+  selection-record:
+    name: selection-record
+    needs: [typecheck, lint, boundaries, test, ci-selftest, db-integration]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/selection-record.ts --out dist/selection-record.json
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selection-record
+          path: dist/selection-record.json
+          if-no-files-found: ignore
 
   gate:
     # A push run must not publish a check named `gate`: it tests the branch, not the merge

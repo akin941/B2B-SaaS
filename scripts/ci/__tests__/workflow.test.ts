@@ -87,6 +87,94 @@ const COMPARED: Record<string, Record<string, string>> = {
 };
 /** The job whose result only `gate` may read: nothing is skipped on its advice. */
 const SHADOW = 'select-targets';
+/**
+ * The one job outside `gate.needs`: it only records, so no result may depend on it. Its shape is
+ * exact, so that the exception cannot carry anything else.
+ */
+const RECORD = 'selection-record';
+const RECORD_SHAPE = {
+  name: RECORD,
+  needs: ['typecheck', 'lint', 'boundaries', 'test', 'ci-selftest', 'db-integration'],
+  if: '${{ !cancelled() }}',
+  env: { ...ENDS, PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}' },
+  runs: [
+    [
+      'node scripts/ci/selection-record.ts --out dist/selection-record.json',
+      { NEEDS_JSON: '${{ toJSON(needs) }}' },
+    ],
+  ],
+  uses: ['actions/checkout', 'actions/setup-node', 'actions/upload-artifact'],
+};
+
+function recordProblems(ci: Workflow): string[] {
+  const found: string[] = [];
+  const job = ci.jobs[RECORD];
+  const steps = job?.steps ?? [];
+  const shape = {
+    name: job?.name,
+    needs: job?.needs,
+    if: job?.if,
+    env: job?.env,
+    runs: steps.flatMap((step) => (step.run === undefined ? [] : [[step.run, step.env]])),
+    uses: steps.flatMap((step) => (step.uses === undefined ? [] : [step.uses.split('@')[0]])),
+  };
+  if (JSON.stringify(shape) !== JSON.stringify(RECORD_SHAPE)) found.push(`${RECORD}: shape`);
+  if (steps.some((step) => step.if !== undefined)) found.push(`${RECORD}: conditional step`);
+  if (Object.values(ci.jobs).some((other) => [other.needs ?? []].flat().includes(RECORD))) {
+    found.push(`${RECORD}: a job depends on it`);
+  }
+  const test = ci.jobs['test'] as (Job & { outputs?: unknown }) | undefined;
+  if (JSON.stringify(test?.outputs) !== '{"failed":"${{ steps.tests.outputs.failed }}"}') {
+    found.push('test: failed tasks output');
+  }
+  return found;
+}
+
+/** Rules of every workflow about triggers, artifacts and names. */
+function channelProblems(file: string, doc: Workflow): string[] {
+  const found: string[] = [];
+  const on = (typeof doc.on === 'string' ? { [doc.on]: null } : { ...doc.on }) as Record<
+    string,
+    { inputs?: unknown } | null
+  >;
+  if (JSON.stringify(on).includes('workflow_run')) found.push(`${file}: workflow_run`);
+  if (on['workflow_dispatch']?.inputs !== undefined) found.push(`${file}: dispatch inputs`);
+  for (const [id, job] of Object.entries(doc.jobs)) {
+    if (JSON.stringify(job).includes('download-artifact')) {
+      found.push(`${file} ${id}: downloads an artifact`);
+    }
+    const required = file === CI && NAMES[id] !== undefined;
+    if (!required && job.name?.includes('${{')) found.push(`${file} ${id}: computed name`);
+    for (const step of job.steps ?? []) {
+      const run = step.run ?? '';
+      if (/select/i.test(run) && /GITHUB_(ENV|OUTPUT)/.test(run)) {
+        found.push(`${file} ${id}: hands the selection on`);
+      }
+      if (file === CI && id !== SHADOW && run.includes('select-targets')) {
+        found.push(`${file} ${id}: runs the selection`);
+      }
+    }
+  }
+  return found;
+}
+
+/** The only scripts that may name the selection: none of them is a gate. */
+const SELECTION_SCRIPTS = [
+  'select-targets.ts',
+  'measure-escape.ts',
+  'selection-record.ts',
+  'full-suite-rules.ts',
+];
+
+/** A gate that read the selection would decide something on it. */
+function readerProblems(sources: Files): string[] {
+  return Object.entries(sources)
+    .filter(([file]) => !SELECTION_SCRIPTS.includes(file.replace('scripts/ci/', '')))
+    .filter(([, text]) =>
+      /select-targets|selection\.json|selection-record\.(ts|json)|--selection\b/.test(text),
+    )
+    .map(([file]) => `${file}: reads the selection`);
+}
 
 /** What a job of a later tier runs, exactly: its commands, their conditions and its settings. */
 interface Expected {
@@ -210,7 +298,6 @@ function shadowProblems(ci: Workflow): string[] {
   }
   for (const [id, job] of Object.entries(ci.jobs)) {
     const text = JSON.stringify(job);
-    if (text.includes('download-artifact')) found.push(`${id}: downloads an artifact`);
     if (id === SHADOW) continue;
     const refers =
       String(job.if ?? '').includes(SHADOW) ||
@@ -249,6 +336,7 @@ function problems(files: Files): string[] {
       stepsOf.push([file, doc.runs.steps]);
       continue;
     }
+    found.push(...channelProblems(file, doc));
     const top = doc.permissions;
     const readOnly =
       typeof top === 'object' && Object.values(top).every((level) => level === 'read');
@@ -296,7 +384,9 @@ function problems(files: Files): string[] {
   if (JSON.stringify(ci.concurrency) !== JSON.stringify(CONCURRENCY)) found.push('concurrency');
 
   const needs = ci.jobs['gate']?.needs ?? [];
+  found.push(...recordProblems(ci));
   for (const [id, job] of Object.entries(ci.jobs)) {
+    if (id === RECORD) continue;
     if (NAMES[id] !== undefined) {
       if (job.name !== NAMES[id]) found.push(`${id}: check name`);
       continue;
@@ -345,6 +435,11 @@ function problems(files: Files): string[] {
   const decide = gate?.steps?.find((step) => step.run === 'node scripts/ci/aggregate-gate.ts');
   if (decide?.env?.['NEEDS_JSON'] !== '${{ toJSON(needs) }}' || decide.if !== undefined) {
     found.push('gate: decision step');
+  }
+
+  const times = gate?.steps?.find((step) => step.run === JOB_TIMES);
+  if (times?.if !== 'always()' || times.env?.['GITHUB_TOKEN'] !== '${{ github.token }}') {
+    found.push('gate: job times step');
   }
 
   const guard = ci.jobs['promotion-guard'];
@@ -431,7 +526,7 @@ describe('workflow structure', () => {
     [
       'a job dropped from gate.needs',
       CI,
-      'boundaries, test, ',
+      /( {2}gate:\n[\s\S]*?)boundaries, test, /,
       'boundaries, ',
       'test: missing from gate.needs',
     ],
@@ -722,6 +817,83 @@ describe('workflow structure', () => {
       "BEFORE_SHA: ''",
       'secret-scan: compared commits',
     ],
+    [
+      'no job times in the gate',
+      CI,
+      'run: node scripts/ci/job-times.ts',
+      "run: 'true'",
+      'job times',
+    ],
+    [
+      'a selection handed on through the outputs',
+      CI,
+      'run: pnpm run test:root',
+      'run: node scripts/ci/select-targets.ts --ci >> "$GITHUB_OUTPUT"',
+      'ci-selftest: hands the selection on',
+    ],
+    [
+      'a selection handed on through the environment',
+      CI,
+      'run: pnpm run test:root',
+      'run: cat dist/selection.json >> "$GITHUB_ENV"',
+      'ci-selftest: hands the selection on',
+    ],
+    [
+      'another job that runs the selection',
+      CI,
+      'run: pnpm run test:root',
+      'run: node scripts/ci/select-targets.ts --ci',
+      'ci-selftest: runs the selection',
+    ],
+    [
+      'a workflow started by another',
+      POST_MERGE,
+      '  push:\n',
+      '  workflow_run:\n    workflows: [ci]\n  push:\n',
+      'post-merge.yml: workflow_run',
+    ],
+    [
+      'a nightly run with an input',
+      NIGHTLY,
+      'workflow_dispatch:',
+      'workflow_dispatch:\n    inputs:\n      only:\n        type: string',
+      'nightly.yml: dispatch inputs',
+    ],
+    [
+      'a computed job name',
+      NIGHTLY,
+      'name: static',
+      "name: ${{ 'gate' }}",
+      'static: computed name',
+    ],
+    [
+      'a job that needs the record',
+      CI,
+      'db-integration, test-tamper, select-targets]',
+      'db-integration, test-tamper, select-targets, selection-record]',
+      'selection-record: a job depends on it',
+    ],
+    [
+      'a record job that does more',
+      CI,
+      'run: node scripts/ci/selection-record.ts --out dist/selection-record.json',
+      'run: node scripts/ci/selection-record.ts --out dist/selection-record.json && true',
+      'selection-record: shape',
+    ],
+    [
+      'a record of cancelled runs only',
+      CI,
+      'if: ${{ !cancelled() }}',
+      'if: cancelled()',
+      'selection-record: shape',
+    ],
+    [
+      'no failed tasks for the record',
+      CI,
+      'failed: ${{ steps.tests.outputs.failed }}',
+      'failed: none',
+      'test: failed tasks output',
+    ],
     ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
     [
       'a job conditional on the selection',
@@ -763,7 +935,7 @@ describe('workflow structure', () => {
       CI,
       '      - run: pnpm run test:root\n',
       `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
-      'ci-selftest: downloads an artifact',
+      'ci.yml ci-selftest: downloads an artifact',
     ],
     [
       'a selection outside gate',
@@ -882,6 +1054,26 @@ describe('workflow structure', () => {
     ],
   ])('rejects %s', (_, file, from, to, message) => {
     expect(problems(broken(file, from, to)).join('\n')).toContain(message);
+  });
+
+  const sources: Files = Object.fromEntries(
+    globSync(['scripts/ci/*.{ts,sh}', 'scripts/dev/*', 'package.json'], { cwd: root }).map(
+      (file) => [file, readFileSync(join(root, file), 'utf8')],
+    ),
+  );
+
+  it('has no gate script that reads the selection', () => {
+    expect(Object.keys(sources)).toContain('scripts/ci/gate.sh');
+    expect(readerProblems(sources)).toEqual([]);
+  });
+
+  it.each([
+    ['scripts/ci/gate.sh', 'cat dist/selection.json'],
+    ['scripts/ci/aggregate-gate.ts', "import './select-targets.ts';"],
+    ['package.json', '"test": "node x.ts --selection s"'],
+  ])('rejects %s reading the selection', (file, line) => {
+    const changed = { ...sources, [file]: `${sources[file] ?? ''}\n${line}\n` };
+    expect(readerProblems(changed)).toEqual([`${file}: reads the selection`]);
   });
 
   const later = (body: string) => ({ ...real, '.github/workflows/later.yml': body });

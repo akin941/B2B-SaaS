@@ -132,6 +132,15 @@ Saldırı **iki yönde** denenir (A→B ve B→A; kimliklerden biri küçük, bi
 
 Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan tenant olarak denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler. Koşulsuz deyim **tam olarak** tenant'ın kendi satır sayısına ulaşmalıdır.
 
+### İki yürütücü
+
+| Yürütücü | Ne kanıtlar | Ne çalıştırır |
+|---|---|---|
+| `withTenantTx` (`test/leak-gate/application.ts`) | **ürünün kullandığı yol** | geçerli tenant bağlamıyla çalışan her deyim; bir kez pooler üzerinden, bir kez doğrudan |
+| ham (`test/leak-gate/behaviour-database.ts`) | **ikinci savunma hattı**: o yol atlansa da veritabanı ayırır | bağlam yok, boş, bozuk; bütün mutation durumları; aynı paketin tamamı bir kez de yalnız bununla |
+
+`withTenantTx`, `COPY` ve `TRUNCATE` çalıştırmaz; bu deyimler geçerli tenant'la da ham yürütücüde denenir ve reddedildikleri ayrı testtir. Ham yürütücüyü `packages/testing` dışında hiçbir dosya, test dosyaları dahil, içe aktaramaz (`leak-gate-restricted`).
+
 ### Dolaylı yollar (`indirect.ts`)
 
 `app_runtime` ve `app_auth` için ayrı ayrı: çalıştırabildikleri her `SECURITY DEFINER` fonksiyon ve **herhangi bir** yetkileri olan her view, materialized view ve foreign table katalogdan bulunur ve denenir. Satırı olmayan tenant'a veya context'siz oturuma **herhangi bir şey** göstermek, başka tenant'ın kimliğini ya da anahtarını içermek, başka tenant satır ekleyince değişmek ve view üzerinden başkasının satırını yazabilmek bulgudur. Boş sonuç, `0` ve `false` bir şey göstermez.

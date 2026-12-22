@@ -7,6 +7,8 @@ packages:
 saveExact: true
 engineStrict: true
 strictPeerDependencies: true
+# `pnpm run` must never install on its own: it would rewrite an out-of-sync lockfile before the gate.
+verifyDepsBeforeRun: error
 
 # Supply chain: only versions published at least 3 days ago (minutes).
 minimumReleaseAge: 4320

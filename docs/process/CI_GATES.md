@@ -46,7 +46,7 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 `scripts/ci/dependency-policy.ts`:
 
 - **Ortam:** ayarları ezen `pnpm_config_*` / `npm_config_*` değişkeni varsa kırmızı (`gate.sh` bunu her adımdan önce de denetler).
-- **pnpm ayarları** (dosyada ve etkin yapılandırmada): `minimumReleaseAge` ≥ 4320 ve strict, `saveExact`, `strictDepBuilds`, `blockExoticSubdeps: true`, `trustPolicy: no-downgrade`; atlatma anahtarları (`minimumReleaseAgeExclude`, `trustPolicyExclude`, `auditConfig`, başka registry, `.pnpmfile.*` vb.) yasak; `allowBuilds` girdisi gerekçe yorumu ister.
+- **pnpm ayarları** (dosyada ve etkin yapılandırmada): `minimumReleaseAge` ≥ 4320 ve strict, `saveExact`, `strictDepBuilds`, `blockExoticSubdeps: true`, `trustPolicy: no-downgrade`, `verifyDepsBeforeRun: error` (`pnpm run` kendiliğinden kurup lockfile'ı düzeltemez); atlatma anahtarları (`minimumReleaseAgeExclude`, `trustPolicyExclude`, `auditConfig`, başka registry, `.pnpmfile.*` vb.) yasak; `allowBuilds` girdisi gerekçe yorumu ister.
 - **Belirteçler:** dış bağımlılık tam sürüm, workspace bağımlılığı `workspace:*`.
 - **Lockfile:** manifestlerle uyumlu; her paket npm registry'den ve sha512 özetli.
 - **Lisans:** `license-allowlist.json`. Listede olmayan veya bilinmeyen lisans kırmızı. İstisna paket adı, tam sürüm, lisans ve gerekçe ister; MPL yalnız `devOnly` (gönderilmeyen geliştirme aracı) olabilir ve üretim bağımlılığı çıkarsa kırmızıdır. Yalnız o platformda kurulu paketler denetlenir.
@@ -68,6 +68,7 @@ Bir koruyucu betiğin adı değiştirilirse veya bozuk bir koruyucu `main`'e ula
 ## Yerelde çalıştırma
 
 ```sh
+pnpm install --frozen-lockfile     # önce: pnpm run kendiliğinden kurmaz
 pnpm gate                          # tüm adımlar
 bash scripts/ci/gate.sh lint format   # seçili adımlar
 ```

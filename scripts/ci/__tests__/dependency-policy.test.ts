@@ -27,6 +27,7 @@ const SETTINGS = [
   'strictDepBuilds: true',
   'blockExoticSubdeps: true',
   'trustPolicy: no-downgrade',
+  'verifyDepsBeforeRun: error',
   'allowBuilds: {}',
   '',
 ].join('\n');
@@ -37,6 +38,8 @@ const CONFIG = {
   strictDepBuilds: true,
   blockExoticSubdeps: true,
   trustPolicy: 'no-downgrade',
+  // What pnpm reports inside a script, whatever the file says.
+  verifyDepsBeforeRun: false,
   allowBuilds: {},
   registry: 'https://registry.npmjs.org/',
   registries: {},
@@ -188,6 +191,7 @@ describe('dependency policy', () => {
     ['ranges on save', 'saveExact: true', 'saveExact: false'],
     ['unchecked builds', 'strictDepBuilds: true', 'strictDepBuilds: false'],
     ['exotic subdependencies', 'blockExoticSubdeps: true', 'blockExoticSubdeps: false'],
+    ['silent installs', 'verifyDepsBeforeRun: error', 'verifyDepsBeforeRun: install'],
     ['no trust policy', 'trustPolicy: no-downgrade', 'trustPolicy: off'],
     ['an age exclusion', 'allowBuilds', 'minimumReleaseAgeExclude: [left]\nallowBuilds'],
     ['a trust exclusion', 'allowBuilds', 'trustPolicyExclude: [left]\nallowBuilds'],

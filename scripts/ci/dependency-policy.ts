@@ -31,6 +31,12 @@ const REQUIRED: Json = {
   trustPolicy: 'no-downgrade',
 };
 
+/**
+ * Checked in the file only: pnpm itself sets it to false for everything a script starts.
+ * Otherwise `pnpm run` installs first and repairs the lockfile it should have been judged by.
+ */
+const FILE_ONLY: Json = { verifyDepsBeforeRun: 'error' };
+
 /** Keys that weaken or bypass a rule of this check, whatever their value. */
 const FORBIDDEN = [
   'auditConfig',
@@ -98,6 +104,11 @@ function checkSettings(): void {
       if (values[key] !== expected) {
         fail('settings', `${where}: ${key} must be ${JSON.stringify(expected)}`);
       }
+    }
+  }
+  for (const [key, expected] of Object.entries(FILE_ONLY)) {
+    if (settings[key] !== expected) {
+      fail('settings', `${WORKSPACE}: ${key} must be ${JSON.stringify(expected)}`);
     }
   }
   for (const key of FORBIDDEN) {

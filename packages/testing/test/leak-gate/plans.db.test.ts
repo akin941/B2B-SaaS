@@ -4,13 +4,8 @@
  */
 import type { ScratchDb } from '@aibos/db/test-support';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  keyColumns,
-  quote,
-  runPolicyBehaviour,
-  tableName,
-  tableSql,
-} from '../../src/leak-gate/behaviour.ts';
+import { runPolicyBehaviour } from '../../src/leak-gate/behaviour.ts';
+import { keyColumns, quote, tableName, tableSql } from '../../src/leak-gate/bench.ts';
 import type { TableRef } from '../../src/leak-gate/catalog.ts';
 import { checkPlans, type PlanResult } from '../../src/leak-gate/plans.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';

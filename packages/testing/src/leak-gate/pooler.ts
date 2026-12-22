@@ -4,7 +4,7 @@
  * one connection served two tenants, so a run that never sees that fails.
  */
 import type { TableRef } from './catalog.ts';
-import { tableName, tableSql, type Finding, type RunWith, type Tenants } from './behaviour.ts';
+import { tableName, tableSql, type Finding, type RunWith, type Tenants } from './bench.ts';
 import type { Tx } from './rows.ts';
 
 export interface PoolerOptions {

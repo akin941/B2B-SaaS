@@ -17,7 +17,10 @@ export interface NewRow {
    * columns must be here, with values never used before.
    */
   values: Readonly<Record<string, unknown>>;
-  /** One column outside the primary key and another valid value for it. */
+  /**
+   * One column outside the primary key and another valid value for it. All of the tenant's rows
+   * get this value at once, so the column must not be part of a unique constraint.
+   */
   change: { readonly column: string; readonly value: unknown };
 }
 

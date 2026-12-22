@@ -4,18 +4,16 @@ import { createScratchDatabase, repositoryRoot, type ScratchDb } from '@aibos/db
 import { statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ALLOWLIST } from '../../src/leak-gate/allowlist.ts';
+import { ALLOWLIST, type GlobalResult } from '../../src/leak-gate/allowlist.ts';
 import {
-  runIndirectAccess,
-  runPolicyBehaviour,
-  runRoleBehaviour,
-  tableName,
+  populate,
   type BehaviourOptions,
   type RunWith,
   type Tenants,
-} from '../../src/leak-gate/behaviour.ts';
+} from '../../src/leak-gate/bench.ts';
+import { runPolicyBehaviour, runRoleBehaviour } from '../../src/leak-gate/behaviour.ts';
+import { runIndirectAccess } from '../../src/leak-gate/indirect.ts';
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
-import { rowFactories } from '../../src/leak-gate/rows.ts';
 import { sampleRoot, type Client } from './database.ts';
 import './row-factories.ts';
 
@@ -46,12 +44,11 @@ export const createTemplate = async (extra: string[] = []): Promise<ScratchDb> =
 export const transactions =
   (client: Client, { sessionLevel = false } = {}): RunWith =>
   async (setting, work) => {
-    await client.query('BEGIN');
+    const value = client.escapeLiteral(setting ?? '');
+    const context = `SELECT set_config('app.tenant_id', ${value}, ${String(!sessionLevel)})`;
+    // In one message, because the suite runs thousands of these.
+    await client.query(setting === null ? 'BEGIN' : `BEGIN; ${context}`);
     try {
-      if (setting !== null) {
-        const local = String(!sessionLevel);
-        await client.query(`SELECT set_config('app.tenant_id', $1, ${local})`, [setting]);
-      }
       const result = await work(client);
       // COMMIT of a failed transaction succeeds as a rollback.
       const { command } = await client.query('COMMIT');
@@ -63,7 +60,24 @@ export const transactions =
     }
   };
 
-/** A copy of the template. */
+/**
+ * Stops the enforcement of foreign keys, which are no isolation: a statement without a condition
+ * would otherwise fail on the tenant's own references before it shows what it reaches. Triggers
+ * of the application stay on, and the catalog gate judges the constraints themselves.
+ */
+const WITHOUT_FOREIGN_KEYS = `
+DO $$
+DECLARE t record;
+BEGIN
+  FOR t IN SELECT g.tgrelid::regclass AS relation, g.tgname
+           FROM pg_trigger g JOIN pg_constraint c ON c.oid = g.tgconstraint
+           WHERE g.tgisinternal AND c.contype = 'f'
+  LOOP
+    EXECUTE format('ALTER TABLE %s DISABLE TRIGGER %I', t.relation, t.tgname);
+  END LOOP;
+END $$`;
+
+/** A copy of the template, with rows of both tenants in every table. */
 export async function openCopy(template: ScratchDb) {
   const scratch = await createScratchDatabase({ template });
   const clients: Client[] = [];
@@ -88,33 +102,39 @@ export async function openCopy(template: ScratchDb) {
     const audit = (minTenantTables = 0) =>
       auditCatalog(owner, ALLOWLIST, { roleClients, minTenantTables });
 
-    const tenants: Tenants = [randomUUID(), randomUUID()];
+    // One id below the other, for policies that compare.
+    const tenants: Tenants = [`0${randomUUID().slice(1)}`, `f${randomUUID().slice(1)}`];
     /** The executors of the runtime part, on `client`, which is logged in as `role`. */
-    const executors = (client: Client, role: 'app_runtime' | 'superuser') => {
+    const executors = (client: Client, role: 'app_runtime' | 'app_auth' | 'superuser') => {
       const run = transactions(client);
+      let untouched: Promise<Client> | undefined;
       const runWith: RunWith = async (setting, work) => {
         if (setting !== null) return run(setting, work);
-        // Only a new session has never used the setting.
-        const fresh = await scratch.connect(role);
-        try {
-          return await transactions(fresh)(null, work);
-        } finally {
-          await fresh.end();
-        }
+        // A session of its own, on which nothing ever uses the setting.
+        untouched ??= connect(role);
+        return transactions(await untouched)(null, work);
       };
-      return { runAs: run, runWith };
+      const runUnset: BehaviourOptions['runUnset'] = (work) => run(null, work);
+      return { runAs: run, runWith, runUnset };
     };
-    /** Every tenant table of the catalog, or the one named, with every other row factory ignored. */
-    const options = async (only?: string): Promise<BehaviourOptions> => {
-      const { tenantTables } = await audit();
-      const wanted = (name: string) => only === undefined || name === only;
-      return {
-        ...executors(runtime, 'app_runtime'),
-        tables: tenantTables.filter((table) => wanted(tableName(table))),
-        factories: new Map([...rowFactories].filter(([name]) => wanted(name))),
-        tenants,
-      };
-    };
+    /** Every tenant table of the catalog; `only` one of them is judged. */
+    const asRuntime = executors(runtime, 'app_runtime');
+    const asAuth = executors(auth, 'app_auth');
+    const options = async (only?: string): Promise<BehaviourOptions> => ({
+      ...asRuntime,
+      tables: (await audit()).tenantTables,
+      tenants,
+      ...(only !== undefined && { only }),
+    });
+    const indirect = async (only?: string, globalResults?: readonly GlobalResult[]) =>
+      runIndirectAccess({
+        ...(await options(only)),
+        roles: [
+          { role: 'app_runtime', runWith: asRuntime.runWith },
+          { role: 'app_auth', runWith: asAuth.runWith },
+        ],
+        ...(globalResults !== undefined && { globalResults }),
+      });
     /** The whole behaviour suite, by part. */
     const behaviour = async (only?: string) => {
       const base = await options(only);
@@ -126,12 +146,15 @@ export async function openCopy(template: ScratchDb) {
         runtime: await runPolicyBehaviour(base),
         owner: await runRoleBehaviour(roles[0]),
         auth: await runRoleBehaviour(roles[1]),
-        indirect: await runIndirectAccess(base),
+        indirect: await indirect(only),
       };
     };
+    await superuser.query(WITHOUT_FOREIGN_KEYS);
+    const problems = await populate(await options());
+    if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
     return {
       ...{ owner, superuser, runtime, auth, connect, tenants, dispose },
-      ...{ audit, executors, options, behaviour },
+      ...{ audit, executors, options, behaviour, indirect },
     };
   } catch (error) {
     await dispose().catch(() => undefined);

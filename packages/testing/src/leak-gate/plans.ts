@@ -4,7 +4,7 @@
  * condition. Only the shape of the plan counts; there is no time limit.
  */
 import type { TableRef } from './catalog.ts';
-import { quote, tableSql } from './behaviour.ts';
+import { quote, tableSql } from './bench.ts';
 import type { Tx } from './rows.ts';
 
 const PAGE = 50;

@@ -145,3 +145,15 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   ...journalTable('kysely_migration'),
   ...journalTable('kysely_migration_lock'),
 ];
+
+/**
+ * A function or view that rightly shows the same to everyone, also without a tenant. The
+ * behaviour gate reports every other one that shows anything to a tenant without rows.
+ */
+export interface GlobalResult {
+  /** As the finding names it: `schema.view` or `schema.function(types)`. */
+  object: string;
+  reason: string;
+}
+
+export const GLOBAL_RESULTS: readonly GlobalResult[] = [];

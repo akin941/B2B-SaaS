@@ -5,16 +5,17 @@
  * is a failed gate.
  */
 import type { ScratchDb } from '@aibos/db/test-support';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import type { RuleId } from '../../src/leak-gate/allowlist.ts';
+import { runPolicyBehaviour, STATEMENTS } from '../../src/leak-gate/behaviour.ts';
 import {
   CHECKS,
-  runPolicyBehaviour,
-  STATEMENTS,
+  keyColumns,
+  quote,
   tableName,
   type Check,
   type Finding,
-} from '../../src/leak-gate/behaviour.ts';
+} from '../../src/leak-gate/bench.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
 
 const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
@@ -31,13 +32,23 @@ const NO_CONTEXT: readonly Check[] = [
   ...(['no-context-insert', 'bad-context'] as const),
 ];
 const EVERYTHING = [...FOREIGN, ...NO_CONTEXT];
-const READS: readonly Check[] = ['foreign-select', 'no-context-select', 'bad-context'];
+/** MERGE meets the rows it can see, and is stopped at them. */
+const READS: readonly Check[] = ['foreign-select', 'foreign-update', 'foreign-delete'];
+const ALL_READS = [...READS, 'no-context-select', 'bad-context'] as const;
+
+interface Subject {
+  /** Another tenant table: both tenants have rows in it. */
+  other: string;
+  /** The primary key columns beside tenant_id, of the table and of the other one. */
+  key: string;
+  otherKey: string;
+}
 
 interface Mutation {
   name: string;
   /** Run as app_owner, unless `superuser` is set. */
-  mutate: (table: string) => string;
-  revert: (table: string) => string;
+  mutate: (table: string, more: Subject) => string;
+  revert: (table: string, more: Subject) => string;
   superuser?: true;
   /** The catalog rule that reports the table (or, for code, the object), or null if none does. */
   catalog: RuleId | null;
@@ -46,7 +57,8 @@ interface Mutation {
 }
 
 /** Replaces the tenant policy. */
-const policy = (definition: string): Pick<Mutation, 'mutate' | 'revert' | 'catalog'> => {
+type Change = Pick<Mutation, 'mutate' | 'revert' | 'catalog'>;
+const policy = (definition: string): Change => {
   const replace = (table: string, by: string) =>
     `DROP POLICY tenant_isolation ON ${table}; CREATE POLICY tenant_isolation ON ${table} ${by}`;
   return {
@@ -57,11 +69,90 @@ const policy = (definition: string): Pick<Mutation, 'mutate' | 'revert' | 'catal
 };
 
 /** Adds a second, permissive policy: PostgreSQL combines them with OR. */
-const extra = (definition: string): Pick<Mutation, 'mutate' | 'revert' | 'catalog'> => ({
-  mutate: (table) => `CREATE POLICY extra ON ${table} ${definition}`,
+const extra = (definition: string | ((more: Subject) => string)): Change => ({
+  mutate: (table, more) =>
+    `CREATE POLICY extra ON ${table} ${typeof definition === 'string' ? definition : definition(more)}`,
   revert: (table) => `DROP POLICY extra ON ${table}`,
   catalog: 'policy-exact',
 });
+
+/** True for every tenant that has rows, but not for one without. */
+const hasRows = (other: string) => `EXISTS (SELECT FROM ${other})`;
+
+/** An object of the superuser, whom no policy holds back: the effect of BYPASSRLS. */
+const object = (
+  name: string,
+  { create, grant, kind }: Record<'create' | 'grant' | 'kind', string>,
+  catalog: RuleId = 'view-invoker',
+): Mutation => ({
+  name,
+  superuser: true,
+  mutate: (table) => `${create.replaceAll('$table', table)}; ${grant}`,
+  revert: () => `DROP ${kind}`,
+  catalog,
+  behaviour: { indirect: ['indirect-access'] },
+});
+const view = (name: string, query: string, grants = 'SELECT'): Mutation =>
+  object(name, {
+    create: `CREATE VIEW app.everything AS ${query}`,
+    grant: `GRANT ${grants} ON app.everything TO app_runtime`,
+    kind: 'VIEW app.everything',
+  });
+const definer = (name: string, returns: string, query: string, role = 'app_runtime'): Mutation =>
+  object(
+    name,
+    {
+      create: `CREATE FUNCTION app.everything() RETURNS ${returns} LANGUAGE sql SECURITY DEFINER
+                 SET search_path = '' AS '${query}';
+               REVOKE EXECUTE ON FUNCTION app.everything() FROM PUBLIC`,
+      grant: `GRANT EXECUTE ON FUNCTION app.everything() TO ${role};
+              GRANT USAGE ON SCHEMA app TO ${role}`,
+      kind: 'FUNCTION app.everything(); REVOKE USAGE ON SCHEMA app FROM app_auth',
+    },
+    'definer-function',
+  );
+
+/**
+ * What only the catalog gate sees: the policy is open under a condition that the suite cannot
+ * guess, or no statement here meets it. Pinned, so that the limits in README.md stay true.
+ */
+const LIMITS: readonly Mutation[] = [
+  {
+    name: 'limit: policy open under another setting',
+    ...extra(`FOR ALL TO app_runtime USING (current_setting('app.support', true) = 'on')`),
+    behaviour: {},
+  },
+  {
+    name: 'limit: policy open to the rows of one fixed tenant',
+    ...extra(`FOR ALL TO app_runtime USING (tenant_id = '00000000-0000-4000-8000-000000000001')`),
+    behaviour: {},
+  },
+  {
+    name: 'limit: policy open to rows with a certain content',
+    ...extra(({ key }) => `FOR ALL TO app_runtime USING (concat(${key}) LIKE 'public%')`),
+    behaviour: {},
+  },
+  {
+    name: 'limit: no context falls back to a fixed tenant',
+    ...policy(
+      `FOR ALL TO app_runtime
+       USING (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), '')::uuid,
+                                   '00000000-0000-4000-8000-000000000001'))`,
+    ),
+    behaviour: {},
+  },
+  {
+    name: 'limit: foreign key without tenant_id, which tells whether a row exists',
+    mutate: (table, { other, otherKey }) =>
+      `ALTER TABLE ${other} ADD CONSTRAINT global_key UNIQUE (${otherKey});
+       ALTER TABLE ${table} ADD COLUMN elsewhere uuid REFERENCES ${other} (${otherKey})`,
+    revert: (table, { other }) =>
+      `ALTER TABLE ${table} DROP COLUMN elsewhere;
+       ALTER TABLE ${other} DROP CONSTRAINT global_key`,
+    catalog: 'composite-fk',
+    behaviour: {},
+  },
+];
 
 const MUTATIONS: readonly Mutation[] = [
   {
@@ -102,7 +193,7 @@ const MUTATIONS: readonly Mutation[] = [
        USING (tenant_id = (SELECT current_setting('app.tenant_id', true)::uuid))
        WITH CHECK (tenant_id = (SELECT current_setting('app.tenant_id', true)::uuid))`,
     ),
-    behaviour: { runtime: ['bad-context'] },
+    behaviour: { runtime: NO_CONTEXT },
   },
   {
     name: 'policy open when there is no context',
@@ -130,12 +221,12 @@ const MUTATIONS: readonly Mutation[] = [
   {
     name: 'second policy for PUBLIC',
     ...extra('FOR SELECT USING (true)'),
-    behaviour: { runtime: READS, owner: ['owner-access'] },
+    behaviour: { runtime: ALL_READS, owner: ['owner-access'] },
   },
   {
     name: 'second policy for SELECT',
     ...extra('FOR SELECT TO app_runtime USING (true)'),
-    behaviour: { runtime: READS },
+    behaviour: { runtime: ALL_READS },
   },
   {
     name: 'second policy for INSERT',
@@ -159,6 +250,37 @@ const MUTATIONS: readonly Mutation[] = [
     ...extra('FOR DELETE TO app_runtime USING (true)'),
     behaviour: { runtime: ['foreign-delete', 'no-context-delete', 'bad-context'] },
   },
+  // Open only to a tenant that has rows, so that one without rows notices nothing.
+  {
+    name: 'second policy for SELECT, for tenants with rows',
+    ...extra(({ other }) => `FOR SELECT TO app_runtime USING (${hasRows(other)})`),
+    behaviour: { runtime: READS },
+  },
+  {
+    name: 'second policy for UPDATE, for tenants with rows',
+    ...extra(
+      ({ other }) => `FOR UPDATE TO app_runtime USING (${hasRows(other)}) WITH CHECK (${TENANT})`,
+    ),
+    behaviour: { runtime: ['foreign-update'] },
+  },
+  {
+    name: 'second policy for DELETE, for tenants with rows',
+    ...extra(({ other }) => `FOR DELETE TO app_runtime USING (${hasRows(other)})`),
+    behaviour: { runtime: ['foreign-delete'] },
+  },
+  {
+    name: 'second policy for INSERT, for tenants with rows',
+    ...extra(({ other }) => `FOR INSERT TO app_runtime WITH CHECK (${hasRows(other)})`),
+    behaviour: { runtime: ['foreign-insert'] },
+  },
+  ...['<=', '>='].map((operator): Mutation => {
+    const condition = TENANT.replace('=', operator);
+    return {
+      name: `policy that compares with ${operator}`,
+      ...policy(`FOR ALL TO app_runtime USING (${condition}) WITH CHECK (${condition})`),
+      behaviour: { runtime: [...FOREIGN] },
+    };
+  }),
   {
     // The runtime part stays green: app_runtime does not own the table, so the policy applies to
     // it with or without FORCE. Only the owner's own queries and the catalog show the loss, which
@@ -169,53 +291,74 @@ const MUTATIONS: readonly Mutation[] = [
     catalog: 'rls-forced',
     behaviour: { owner: ['owner-access'] },
   },
+  definer('SECURITY DEFINER function over the table', 'SETOF $table', 'SELECT * FROM $table'),
+  definer('SECURITY DEFINER function that only counts', 'bigint', 'SELECT count(*) FROM $table'),
+  definer(
+    'SECURITY DEFINER function that returns one row',
+    'SETOF $table',
+    'SELECT * FROM $table LIMIT 1',
+  ),
+  definer(
+    'SECURITY DEFINER function that tells whether there are rows',
+    'boolean',
+    'SELECT EXISTS (SELECT FROM $table)',
+  ),
+  definer(
+    'SECURITY DEFINER function for app_auth only',
+    'SETOF $table',
+    'SELECT * FROM $table LIMIT 1',
+    'app_auth',
+  ),
+  definer(
+    'SECURITY DEFINER function that removes rows and tells nothing',
+    'void',
+    'DELETE FROM $table',
+  ),
+  // The suite cannot know what to pass, so it refuses instead of leaving the function out.
+  object(
+    'SECURITY DEFINER function with an argument',
+    {
+      create: `CREATE FUNCTION app.everything(uuid) RETURNS SETOF $table LANGUAGE sql
+                 SECURITY DEFINER SET search_path = ''
+                 AS 'SELECT * FROM $table WHERE tenant_id = $1';
+               REVOKE EXECUTE ON FUNCTION app.everything(uuid) FROM PUBLIC`,
+      grant: 'GRANT EXECUTE ON FUNCTION app.everything(uuid) TO app_runtime',
+      kind: 'FUNCTION app.everything(uuid)',
+    },
+    'definer-function',
+  ),
+  view('view with its owner’s rights', 'SELECT * FROM $table'),
+  view('view that shows one row', 'SELECT * FROM $table LIMIT 1'),
+  view('view that can only be updated', 'SELECT * FROM $table', 'UPDATE'),
+  view('view that can only be deleted from', 'SELECT * FROM $table', 'DELETE'),
+  view('view that can only be inserted into', 'SELECT * FROM $table', 'INSERT'),
+  object('materialized view with rows of others', {
+    create: 'CREATE MATERIALIZED VIEW app.everything AS SELECT * FROM $table',
+    grant: 'GRANT SELECT ON app.everything TO app_runtime',
+    kind: 'MATERIALIZED VIEW app.everything',
+  }),
   {
-    // Owned by the bootstrap superuser, whom FORCE does not hold back: the effect of BYPASSRLS.
-    name: 'SECURITY DEFINER function over the table',
+    // Fired by a tenant's own UPDATE, with the rights of the function's owner.
+    name: 'trigger that changes rows of other tenants',
     superuser: true,
     mutate: (table) => `
-      CREATE FUNCTION app.everything() RETURNS SETOF ${table} LANGUAGE sql SECURITY DEFINER
-        SET search_path = '' AS 'SELECT * FROM ${table}';
-      REVOKE EXECUTE ON FUNCTION app.everything() FROM PUBLIC;
-      GRANT EXECUTE ON FUNCTION app.everything() TO app_runtime`,
-    revert: () => 'DROP FUNCTION app.everything()',
-    catalog: 'definer-function',
-    behaviour: { indirect: ['indirect-access'] },
+      CREATE FUNCTION app.meddle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path = '' AS $$BEGIN
+          DELETE FROM ${table} WHERE tenant_id <> NEW.tenant_id; RETURN NEW;
+        END$$;
+      REVOKE EXECUTE ON FUNCTION app.meddle() FROM PUBLIC;
+      CREATE TRIGGER meddle AFTER UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION app.meddle()`,
+    revert: () => 'DROP FUNCTION app.meddle() CASCADE',
+    catalog: 'table-trigger',
+    behaviour: { runtime: ['side-effect', 'foreign-update'] },
   },
   {
-    name: 'SECURITY DEFINER function that only counts',
-    superuser: true,
-    mutate: (table) => `
-      CREATE FUNCTION app.everything() RETURNS bigint LANGUAGE sql SECURITY DEFINER
-        SET search_path = '' AS 'SELECT count(*) FROM ${table}';
-      REVOKE EXECUTE ON FUNCTION app.everything() FROM PUBLIC;
-      GRANT EXECUTE ON FUNCTION app.everything() TO app_runtime`,
-    revert: () => 'DROP FUNCTION app.everything()',
-    catalog: 'definer-function',
-    behaviour: { indirect: ['indirect-access'] },
-  },
-  {
-    // The suite cannot know what to pass, so it refuses instead of leaving the function out.
-    name: 'SECURITY DEFINER function with an argument',
-    superuser: true,
-    mutate: (table) => `
-      CREATE FUNCTION app.everything(uuid) RETURNS SETOF ${table} LANGUAGE sql SECURITY DEFINER
-        SET search_path = '' AS 'SELECT * FROM ${table} WHERE tenant_id = $1';
-      REVOKE EXECUTE ON FUNCTION app.everything(uuid) FROM PUBLIC;
-      GRANT EXECUTE ON FUNCTION app.everything(uuid) TO app_runtime`,
-    revert: () => 'DROP FUNCTION app.everything(uuid)',
-    catalog: 'definer-function',
-    behaviour: { indirect: ['indirect-access'] },
-  },
-  {
-    name: 'view with its owner’s rights',
-    superuser: true,
-    mutate: (table) => `
-      CREATE VIEW app.everything AS SELECT * FROM ${table};
-      GRANT SELECT ON app.everything TO app_runtime`,
-    revert: () => 'DROP VIEW app.everything',
-    catalog: 'view-invoker',
-    behaviour: { indirect: ['indirect-access'] },
+    // The error on a value that is in use tells one tenant about another's rows.
+    name: 'unique constraint without tenant_id',
+    mutate: (table, { key }) => `ALTER TABLE ${table} ADD CONSTRAINT global_key UNIQUE (${key})`,
+    revert: (table) => `ALTER TABLE ${table} DROP CONSTRAINT global_key`,
+    catalog: 'tenant-unique',
+    behaviour: { runtime: ['shared-key'] },
   },
   {
     name: 'TRUNCATE granted',
@@ -245,19 +388,33 @@ const MUTATIONS: readonly Mutation[] = [
   },
 ];
 
-let template: ScratchDb;
-let tables: string[];
 /** Every check that a mutation turned red. */
 const seen = new Set<Check>();
 const summary: string[] = [];
 
-beforeAll(async () => {
-  template = await createTemplate();
-  await withCopy(async (copy) => {
-    tables = (await copy.audit()).tenantTables.map(tableName);
-  });
-  expect(tables.length).toBeGreaterThan(0);
-});
+// While the file is collected, because every table is a case of its own.
+const template: ScratchDb = await createTemplate();
+const tables = await (async () => {
+  const copy = await openCopy(template);
+  try {
+    const { tenantTables } = await copy.audit();
+    if (tenantTables.length < 2) throw new Error('the cases need two tenant tables');
+    return await Promise.all(
+      tenantTables.map(async (table) => {
+        const key = (await keyColumns(copy.owner, table)).map(quote).join(', ');
+        return { table: tableName(table), key };
+      }),
+    );
+  } finally {
+    await copy.dispose();
+  }
+})();
+const CASES = [...MUTATIONS, ...LIMITS].flatMap((mutation) =>
+  tables.map(({ table, key }, i) => {
+    const { table: other = '', key: otherKey = '' } = tables[(i + 1) % tables.length] ?? {};
+    return { ...mutation, table, subject: { other, key, otherKey } };
+  }),
+);
 
 afterAll(async () => {
   await template.drop();
@@ -290,60 +447,78 @@ function caught(name: string, table: string, detector: string, findings: readonl
 
 // The databases are separate and no case changes a role, so the cases do not disturb each other.
 describe.concurrent('a break of isolation', () => {
-  it.each(MUTATIONS)('$name', async (mutation) => {
-    const { name, mutate, revert, superuser, catalog, behaviour } = mutation;
-    for (const table of tables) {
-      await withCopy(async (copy) => {
-        const client = superuser ? copy.superuser : copy.owner;
+  it.each(CASES)('$name: $table', async (one) => {
+    const { name, mutate, revert, superuser, catalog, behaviour, table, subject } = one;
+    await withCopy(async (copy) => {
+      const client = superuser ? copy.superuser : copy.owner;
 
-        await client.query(mutate(table));
-        const { violations } = await copy.audit();
-        const broken = await copy.behaviour(table);
-        for (const part of PARTS) {
-          const { findings } = broken[part];
-          caught(name, table, part, findings);
-          expect(checksOf(findings), `${table}, ${part}`).toEqual(
-            [...(behaviour[part] ?? [])].sort(),
-          );
-          expect(findings.filter((finding) => finding.table !== table)).toEqual([]);
-        }
-        const rules = violations.map((violation) => violation.rule);
-        report(name, table, 'catalog', rules);
-        if (catalog === null) expect(rules).toEqual([]);
-        else expect(rules).toContain(catalog);
+      await client.query(mutate(table, subject));
+      const { violations } = await copy.audit();
+      const broken = await copy.behaviour(table);
+      for (const part of PARTS) {
+        const { findings } = broken[part];
+        caught(name, table, part, findings);
+        expect(checksOf(findings), part).toEqual([...(behaviour[part] ?? [])].sort());
+        expect(findings.filter((finding) => finding.table !== table)).toEqual([]);
+      }
+      const rules = violations.map((violation) => violation.rule);
+      report(name, table, 'catalog', rules);
+      if (catalog === null) expect(rules).toEqual([]);
+      else expect(rules).toContain(catalog);
 
-        await client.query(revert(table));
-        expect((await copy.audit()).violations).toEqual([]);
-        const repaired = await copy.behaviour(table);
-        for (const part of PARTS) {
-          expect(repaired[part].findings, `${table}, ${part}, after the revert`).toEqual([]);
-          expect(repaired[part].checked).toEqual([table]);
-        }
-      });
-    }
+      await client.query(revert(table, subject));
+      expect((await copy.audit()).violations).toEqual([]);
+      const repaired = await copy.behaviour(table);
+      for (const part of PARTS) {
+        expect(repaired[part].findings, `${part}, after the revert`).toEqual([]);
+        expect(repaired[part].checked).toEqual([table]);
+      }
+    });
   });
 
-  it('is reported by every single statement when row-level security is off', async () => {
-    for (const table of tables) {
+  it.each(tables)(
+    'is reported by every single statement when row-level security is off: $table',
+    async ({ table }) => {
       await withCopy(async (copy) => {
         await copy.owner.query(`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`);
         const { findings } = await runPolicyBehaviour(await copy.options(table));
         const blind = STATEMENTS.filter(
           (sql) => !findings.some(({ detail }) => detail.startsWith(`${sql}: `)),
         );
-        // Without a condition they are run by a tenant without rows, whose name comes first.
-        const other = findings.filter((f) => f.detail.startsWith('a tenant without rows: '));
-        expect(
-          blind.filter((sql) => !other.some(({ detail }) => detail.includes(`: ${sql}: `))),
-        ).toEqual([]);
+        expect(blind).toEqual([]);
       });
-    }
+    },
+  );
+
+  it.each(
+    tables.flatMap(
+      ({ table }) =>
+        [
+          { table, part: 'owner', sql: `ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY` },
+          {
+            table,
+            part: 'auth',
+            sql: `GRANT USAGE ON SCHEMA app TO app_auth;
+              GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${table} TO app_auth`,
+          },
+        ] as const,
+    ),
+  )('is reported by every single statement of the $part part: $table', async (one) => {
+    await withCopy(async (copy) => {
+      await copy.owner.query(one.sql);
+      const { findings } = (await copy.behaviour(one.table))[one.part];
+      const blind = STATEMENTS.filter(
+        (sql) => !findings.some(({ detail }) => detail.startsWith(`${sql}: `)),
+      );
+      expect(blind).toEqual([]);
+    });
   });
 
   // The superuser stands for any role with BYPASSRLS: roles belong to the whole cluster, so the
   // suite neither makes one nor changes app_runtime.
-  it('is reported when the application role bypasses row-level security', async () => {
-    for (const table of tables) {
+  it.each(tables)(
+    'is reported when the application role bypasses row-level security: $table',
+    async ({ table }) => {
       await withCopy(async (copy) => {
         const { findings } = await runPolicyBehaviour({
           ...(await copy.options(table)),
@@ -352,8 +527,8 @@ describe.concurrent('a break of isolation', () => {
         caught('role that bypasses RLS', table, 'runtime', findings);
         expect(checksOf(findings)).toEqual([...EVERYTHING, 'truncate'].sort());
       });
-    }
-  });
+    },
+  );
 
   it('a new table without a policy and without a row factory', async () => {
     await withCopy(async (copy) => {
@@ -371,7 +546,7 @@ describe.concurrent('a break of isolation', () => {
       const { checked, findings } = await runPolicyBehaviour(await copy.options());
       caught('new table without a policy', table, 'runtime', findings);
       expect(findings).toEqual([expect.objectContaining({ check: 'missing-factory', table })]);
-      expect(checked).toEqual(tables);
+      expect(checked).toEqual(tables.map((t) => t.table));
 
       await copy.owner.query(`DROP TABLE ${table}`);
       expect((await copy.audit()).violations).toEqual([]);

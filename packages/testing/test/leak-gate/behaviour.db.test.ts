@@ -1,9 +1,9 @@
 /** The behaviour gate: every tenant table of the migrated schema, through the real pooler. */
-import { localConnection, type ScratchDb } from '@aibos/db/test-support';
+import type { ScratchDb } from '@aibos/db/test-support';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MIN_TENANT_TABLES } from '../../src/leak-gate/allowlist.ts';
-import { tableName } from '../../src/leak-gate/behaviour.ts';
+import { tableName } from '../../src/leak-gate/bench.ts';
 import { createTemplate, extraRoots, openCopy, type Copy } from './behaviour-database.ts';
 
 const SAMPLES = ['app.leak_sample', 'app.leak_sample_child'];
@@ -28,13 +28,19 @@ describe('the migrated schema with the sample tables', () => {
     expect(tenantTables.map(tableName)).toEqual(expect.arrayContaining(SAMPLES));
   });
 
+  // What the server sees, not what the client was told to use.
   it('is used through the pooler as the application roles', async () => {
+    const sql = `SELECT current_user::text AS role, session_user::text AS login,
+                        host(inet_client_addr()) AS address`;
+    type Seen = Record<'role' | 'login' | 'address', string>;
     for (const role of ['app_runtime', 'app_auth'] as const) {
-      const client = copy[role === 'app_runtime' ? 'runtime' : 'auth'];
-      const { rows } = await client.query('SELECT current_user::text AS role');
-      expect(rows).toEqual([{ role }]);
-      expect(client.port).toBe(localConnection({ role, via: 'pooler' }).port);
-      expect(client.port).not.toBe(copy.owner.port);
+      const [pooled] = (await copy[role === 'app_runtime' ? 'runtime' : 'auth'].query<Seen>(sql))
+        .rows;
+      const [direct] = (await (await copy.connect(role)).query<Seen>(sql)).rows;
+      expect(pooled).toMatchObject({ role, login: role });
+      expect(direct).toMatchObject({ role, login: role });
+      expect(pooled?.address).toMatch(/^[\d.:a-f]+$/);
+      expect(pooled?.address).not.toBe(direct?.address);
     }
   });
 
@@ -87,5 +93,71 @@ describe('known limit: pg_stat_activity', () => {
   it('shows app_auth no statement of app_runtime', async () => {
     const text = `SELECT '${randomUUID()}'`;
     expect(await visible('app_auth', text)).toEqual(['<insufficient privilege>']);
+  });
+});
+
+/**
+ * What row-level security does not hide from a session that may run any SQL. The application lets
+ * nobody do that; these tests record PostgreSQL's behaviour, so that a change is noticed and
+ * README.md stays true.
+ */
+describe('known limit: how much there is, and other sessions', () => {
+  const stranger = randomUUID();
+  const asStranger = <T extends object>(sql: string) =>
+    copy.executors(copy.runtime, 'app_runtime').runAs(stranger, async (tx) => {
+      await tx.query('SET LOCAL enable_indexscan = off');
+      await tx.query('SET LOCAL enable_bitmapscan = off');
+      return (await tx.query(sql)).rows as T[];
+    });
+
+  /** Rows of all tenants, from the superuser. */
+  async function total(): Promise<number> {
+    await copy.superuser.query('ANALYZE app.leak_sample');
+    const { rows } = await copy.superuser.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM app.leak_sample',
+    );
+    expect(rows[0]?.n).toBeGreaterThan(0);
+    return rows[0]?.n ?? 0;
+  }
+
+  it('EXPLAIN ANALYZE counts the rows the policy removed', async () => {
+    const plan = await asStranger<Record<string, string>>(
+      'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) SELECT * FROM app.leak_sample',
+    );
+    const text = plan.map((row) => row['QUERY PLAN']).join('\n');
+    expect(text).toContain(`Rows Removed by Filter: ${String(await total())}`);
+  });
+
+  it('pg_class and pg_stat_user_tables tell the number of rows of all tenants', async () => {
+    const all = await total();
+    const [counts] = await asStranger<{ estimate: number; live: number }>(
+      `SELECT c.reltuples::int AS estimate, s.n_live_tup::int AS live
+       FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+       WHERE c.oid = 'app.leak_sample'::regclass`,
+    );
+    expect(counts).toEqual({ estimate: all, live: all });
+  });
+
+  it('pg_stats, with values from the rows, shows nothing', async () => {
+    await total();
+    const sql = `SELECT attname FROM pg_stats WHERE tablename = 'leak_sample'`;
+    expect((await copy.superuser.query(sql)).rows.length).toBeGreaterThan(0);
+    expect(await asStranger(sql)).toEqual([]);
+  });
+
+  it('a MERGE without a condition fails when the table has rows of others', async () => {
+    const merge = `MERGE INTO app.leak_sample USING (SELECT 1) AS one ON true
+                   WHEN MATCHED THEN DELETE`;
+    await expect(asStranger(merge)).rejects.toThrow('target row violates row-level security');
+  });
+
+  it("a tenant's session can end the session of another", async () => {
+    const victim = await copy.connect('app_runtime');
+    const { rows } = await victim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    const pid = String(rows[0]?.pid);
+    expect(await asStranger(`SELECT pg_terminate_backend(${pid}, 5000) AS ended`)).toEqual([
+      { ended: true },
+    ]);
+    await expect(victim.query('SELECT 1')).rejects.toThrow();
   });
 });

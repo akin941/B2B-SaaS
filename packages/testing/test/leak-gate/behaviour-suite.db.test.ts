@@ -36,10 +36,8 @@ afterAll(async () => {
 /** The findings for the sample table with this factory, as `check: detail`. */
 async function withFactory(factory: RowFactory): Promise<string[]> {
   const options = await copy.options(SAMPLE);
-  const { findings } = await runPolicyBehaviour({
-    ...options,
-    factories: new Map([[SAMPLE, factory]]),
-  });
+  const factories = new Map([...rowFactories, [SAMPLE, factory]]);
+  const { findings } = await runPolicyBehaviour({ ...options, factories });
   return findings.map((finding) => `${finding.kind} ${finding.check}: ${finding.detail}`);
 }
 
@@ -111,7 +109,9 @@ describe('the behaviour suite', () => {
     const findings = await withFactory(factory);
     expect(findings.length).toBeGreaterThan(0);
     for (const finding of findings) {
-      expect(finding).toMatch(/^unexpected-error own-row: .* 23502 null value in column "code"/);
+      expect(finding).toMatch(
+        /^unexpected-error (own-row|foreign-update): .* 23502 null value in column "code"/,
+      );
     }
   });
 
@@ -132,7 +132,7 @@ describe('an append-only table', () => {
     try {
       const options = await other.options(SAMPLE);
       const run = async (factory: RowFactory) => {
-        const factories = new Map([[SAMPLE, factory]]);
+        const factories = new Map([...rowFactories, [SAMPLE, factory]]);
         const { findings } = await runPolicyBehaviour({ ...options, factories });
         return [...new Set(findings.map((finding) => finding.check))];
       };
@@ -147,6 +147,50 @@ describe('an append-only table', () => {
       expect(await run(denied)).toEqual(
         expect.arrayContaining(['foreign-select', 'foreign-insert', 'no-context-select']),
       );
+    } finally {
+      await other.dispose();
+    }
+  });
+});
+
+describe('a result that is the same for everyone', () => {
+  it('is a finding until it is declared with a reason, and the declaration must match', async () => {
+    const other = await openCopy(template);
+    try {
+      const run = async (globalResults?: { object: string; reason: string }[]) => {
+        const { findings } = await other.indirect(SAMPLE, globalResults);
+        return findings.map((finding) => finding.detail.replace(/^.*: /, ''));
+      };
+      const declared = { object: 'app.version', reason: 'the same for everyone' };
+      await other.owner.query(`CREATE VIEW app.version WITH (security_invoker = true)
+                                 AS SELECT 42 AS number`);
+      expect([...new Set(await run())]).toEqual(['shows something to a tenant without rows']);
+      expect(await run([declared])).toEqual([]);
+      expect(await run([{ ...declared, reason: ' ' }])).toEqual([
+        'declared global without a reason',
+      ]);
+      expect(await run([declared, { ...declared, object: 'app.gone' }])).toEqual([
+        'declared, but not there',
+      ]);
+
+      // Declared or not, another tenant's rows are never global.
+      await other.superuser.query(`CREATE VIEW app.all_rows AS SELECT * FROM ${SAMPLE};
+                                   GRANT SELECT ON app.all_rows TO app_runtime`);
+      const leaking = { object: 'app.all_rows', reason: 'wrong' };
+      expect(await run([declared, leaking])).toContain('shows a row of another tenant');
+    } finally {
+      await other.dispose();
+    }
+  });
+
+  it('is a finding when a view takes rows of no known table', async () => {
+    const other = await openCopy(template);
+    try {
+      await other.owner.query(`CREATE VIEW app.renamed WITH (security_invoker = true)
+                                 AS SELECT tenant_id AS owner, id FROM ${SAMPLE}`);
+      expect((await other.indirect()).findings.map((f) => `${f.table}: ${f.detail}`)).toEqual([
+        'app.renamed: takes rows of no known table: extend the suite to insert through it',
+      ]);
     } finally {
       await other.dispose();
     }

@@ -27,7 +27,7 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 
-**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `test:leak` katalog sızıntı kapısının betiğidir (H-09); o betik yoksa `database` işleri kırmızıdır. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
+**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `test:leak` katalog sızıntı kapısının betiğidir (H-09); o betik yoksa `database` işleri kırmızıdır. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
 
 **Önbellek.** CI bugün önbellek saklamaz. Eklenirse yalnız `post-merge.yml` yazabilir; PR işleri yalnız okur (yapı testi `actions/cache` ve `actions/cache/save` kullanımını başka iş akışında reddeder).
 

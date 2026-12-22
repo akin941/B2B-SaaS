@@ -113,7 +113,7 @@ describe('measure-escape', () => {
 describe('run-tests', () => {
   /**
    * A `pnpm` whose n-th call writes the report that PLAN names for it: "p" passes, "f" fails,
-   * "x" fails to run without a report.
+   * "x" fails to run without a report. "g" and "G" pass and fail under a title of their own.
    */
   const bin = join(scratch, 'bin');
   write(
@@ -125,12 +125,13 @@ fs.writeFileSync('count', String(count + 1));
 fs.appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
 const step = process.env.PLAN[count];
 if (step === 'x') process.exit(1);
-const status = step === 'f' ? 'failed' : 'passed';
+const status = step.toLowerCase() === 'f' || step === 'G' ? 'failed' : 'passed';
+const title = step.toLowerCase() === 'g' ? 'generated ' + count : 'flips';
 fs.mkdirSync('modules/crm/dist', { recursive: true });
 fs.writeFileSync('modules/crm/dist/vitest-report.json', JSON.stringify({ testResults: [{
   name: process.cwd() + '/modules/crm/a.test.ts', status,
-  assertionResults: [{ fullName: 'flips', status }] }] }));
-process.exit(step === 'f' ? 1 : 0);
+  assertionResults: [{ fullName: title, status }] }] }));
+process.exit(status === 'failed' ? 1 : 0);
 `,
   );
   chmodSync(join(bin, 'pnpm'), 0o755);
@@ -167,6 +168,19 @@ process.exit(step === 'f' ? 1 : 0);
     expect(result.stderr).toContain('unstable');
     expect(result.stderr).toContain('"modules/crm/a.test.ts > flips"');
     expect(result.calls).toHaveLength(3);
+  });
+
+  it('does not call a generated title unstable when it passes', () => {
+    const result = suites('ggg', ['--runs', '3']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('3 titles that passed are not in every run');
+  });
+
+  it('calls a generated title that failed once unstable', () => {
+    const result = suites('gGg', ['--runs', '3']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('unstable');
+    expect(result.stderr).toContain('> generated 1');
   });
 
   it('is red for a test that fails every time, and does not call it unstable', () => {

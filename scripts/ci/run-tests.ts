@@ -101,12 +101,20 @@ function main(): void {
     }
   }
 
+  // A title can be generated (a random name in it): such a test is in one run only. That alone is
+  // no mixed result; a failure that was not there in every run is.
   const unstable: string[] = [];
   const failed: string[] = [];
+  let once = 0;
   for (const [id, seen] of results) {
     const statuses = new Set(seen.values());
-    if (statuses.size > 1 || seen.size < runs) unstable.push(id);
+    const everyRun = seen.size === runs;
+    if (statuses.size > 1 || (statuses.has('failed') && !everyRun)) unstable.push(id);
     else if (statuses.has('failed')) failed.push(id);
+    else if (!everyRun) once += 1;
+  }
+  if (once > 0) {
+    console.log(`run-tests: ${String(once)} titles that passed are not in every run`);
   }
   if (unstable.length === 0 && failed.length === 0 && problems.length === 0) {
     console.log(`run-tests: PASSED (${String(runs)} runs, ${String(results.size)} results)`);

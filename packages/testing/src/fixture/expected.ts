@@ -85,3 +85,70 @@ export const EXPECTED: Readonly<Record<TenantKey, ExpectedFacts>> = deepFreeze({
     },
   },
 });
+
+export interface RequestCompletion {
+  readonly received: number;
+  /** Requests that apply: `requested` or `received`. */
+  readonly applicable: number;
+  readonly ratio: number;
+}
+
+/**
+ * Definitions: a request is missing when it is still `requested` and `dueDate < today`; one due
+ * today is not. `not_applicable` requests count neither as received nor as applicable. A review is
+ * open while it has no decision.
+ */
+export interface ExpectedDocumentFacts {
+  readonly missingRequests: number;
+  /**
+   * Keyed by project number, for the projects that have a request list: 0 means complete. A
+   * project that is absent here has no list, and nothing is known about it.
+   */
+  readonly missingRequestsPerProject: Readonly<Record<string, number>>;
+  /** Lists whose subject is an account, keyed by account name. */
+  readonly missingRequestsPerAccountList: Readonly<Record<string, number>>;
+  readonly projectsWithoutRequestList: readonly string[];
+  readonly openReviews: number;
+  readonly requestCompletion: RequestCompletion;
+  /** Keyed by project number. */
+  readonly requestCompletionPerProject: Readonly<Record<string, RequestCompletion>>;
+}
+
+const WITHOUT_LIST = [
+  'PRJ-0003',
+  'PRJ-0005',
+  'PRJ-0006',
+  'PRJ-0007',
+  'PRJ-0008',
+  'PRJ-0009',
+  'PRJ-0010',
+];
+
+export const EXPECTED_DOCUMENTS: Readonly<Record<TenantKey, ExpectedDocumentFacts>> = deepFreeze({
+  acme_demo: {
+    missingRequests: 4,
+    missingRequestsPerProject: { 'PRJ-0001': 2, 'PRJ-0002': 0, 'PRJ-0004': 1 },
+    missingRequestsPerAccountList: { 'Lumora Atölye A.Ş.': 1 },
+    projectsWithoutRequestList: WITHOUT_LIST,
+    openReviews: 3,
+    requestCompletion: { received: 5, applicable: 11, ratio: 5 / 11 },
+    requestCompletionPerProject: {
+      'PRJ-0001': { received: 1, applicable: 4, ratio: 0.25 },
+      'PRJ-0002': { received: 2, applicable: 2, ratio: 1 },
+      'PRJ-0004': { received: 1, applicable: 3, ratio: 1 / 3 },
+    },
+  },
+  borea_demo: {
+    missingRequests: 5,
+    missingRequestsPerProject: { 'PRJ-0001': 1, 'PRJ-0002': 2, 'PRJ-0004': 1 },
+    missingRequestsPerAccountList: { 'Lumora Atolye A.Ş.': 1 },
+    projectsWithoutRequestList: WITHOUT_LIST,
+    openReviews: 2,
+    requestCompletion: { received: 4, applicable: 10, ratio: 0.4 },
+    requestCompletionPerProject: {
+      'PRJ-0001': { received: 2, applicable: 4, ratio: 0.5 },
+      'PRJ-0002': { received: 0, applicable: 2, ratio: 0 },
+      'PRJ-0004': { received: 1, applicable: 2, ratio: 0.5 },
+    },
+  },
+});

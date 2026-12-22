@@ -52,6 +52,16 @@ const RED: [string, string][] = [
     'a web worker',
     "export const w = () => new Worker(new URL('../../identity/w.ts', import.meta.url));\n",
   ],
+  [
+    'a shared web worker',
+    "export const w = () => new SharedWorker(new URL('./w.ts', import.meta.url));\n",
+  ],
+  ['the global Worker under another name', 'export const W = Worker;\n'],
+  ['a member of globalThis', "export const w = () => new globalThis.Worker('./w.ts');\n"],
+  ['a member of self', 'export const W = self.Worker;\n'],
+  ['Worker from node:worker_threads', "export { Worker } from 'node:worker_threads';\n"],
+  ['require() of a variable', 'export const load = (name: string): unknown => require(name);\n'],
+  ['module.constructor', "export const m: unknown = module.constructor._load('node:path');\n"],
   ['import() of a variable', 'export const load = (name: string) => import(name);\n'],
   ['import() of a template', 'export const load = (name: string) => import(`./${name}.ts`);\n'],
   ['import() of a concatenation', "export const load = () => import('@aibos/' + 'ai-core');\n"],
@@ -59,6 +69,20 @@ const RED: [string, string][] = [
 const GREEN: [string, string][] = [
   ['import() of a literal', "export const load = () => import('./other.ts');\n"],
   ['a static import', "import { join } from 'node:path';\nexport const j = join;\n"],
+  [
+    'a parameter named module',
+    'export const ids = (xs: { id: string }[]) => xs.map((module) => module.id);\n',
+  ],
+  ['a field named require', 'export interface Rule {\n  require: boolean;\n}\n'],
+  ['a variable named require', 'export const check = (require: boolean) => (require ? 1 : 0);\n'],
+  [
+    'a Worker class of a job library',
+    "import { Worker } from 'job-library';\nexport const w = () => new Worker('queue');\n",
+  ],
+  [
+    'a class named Worker of its own',
+    'class Worker {\n  id = 1;\n}\nexport const w = new Worker();\n',
+  ],
 ];
 const PLACES = ['apps/server/src', 'packages/db/src', 'modules/crm/src'];
 
@@ -87,6 +111,14 @@ const CJS: [string, string][] = [
 const cjs = CJS.map(
   ([title, code], i) => [title, add(`packages/db/src/red-${String(i)}.cjs`, code)] as const,
 );
+// CommonJS written in TypeScript gets the same two restrictions.
+const CTS: [string, string][] = [
+  ['require under another name', 'const r = require;\nexport = r;\n'],
+  ['a member of module', 'const p: unknown = module.paths;\nexport = p;\n'],
+];
+const cts = CTS.map(
+  ([title, code], i) => [title, add(`packages/db/src/red-${String(i)}.cts`, code)] as const,
+);
 const goodCjs = add('packages/db/src/green.cjs', "module.exports = require('node:path');\n");
 const script = add('scripts/tool.ts', RED[0]?.[1] ?? '');
 
@@ -108,7 +140,7 @@ beforeAll(() => {
       JSON.stringify({
         extends: `${up}tsconfig.base.json`,
         compilerOptions: { allowImportingTsExtensions: true },
-        include: [dir === '.' ? 'scripts/**/*.ts' : 'src/**/*.ts'],
+        include: dir === '.' ? ['scripts/**/*.ts'] : ['src/**/*.ts', 'src/**/*.cts'],
       }),
     );
   }
@@ -130,7 +162,7 @@ beforeAll(() => {
   }
 }, 120_000);
 
-const RESTRICTIONS = /^no-(restricted-imports|restricted-syntax|eval|new-func)$/;
+const RESTRICTIONS = /^no-(restricted-imports|restricted-syntax|restricted-globals|eval|new-func)$/;
 
 describe('loads the boundary check cannot see', () => {
   it.each(red)('rejects %s in %s', (_, file) => {
@@ -149,6 +181,10 @@ describe('loads the boundary check cannot see', () => {
     expect(messages.get(file)).toEqual(
       expect.arrayContaining([expect.stringMatching(RESTRICTIONS)]),
     );
+  });
+
+  it.each(cts)('rejects %s in a .cts file', (_, file) => {
+    expect(messages.get(file)).toEqual(expect.arrayContaining(['no-restricted-syntax']));
   });
 
   it('accepts require() of a literal in CommonJS', () => {

@@ -7,6 +7,33 @@ import tseslint from 'typescript-eslint';
 const UNSEEN = 'The boundary check cannot see this load; import the module by a string literal.';
 const LOADERS = ['module', 'vm', 'worker_threads', 'child_process'];
 const LOADER = `/^(node:)?(${LOADERS.join('|')})$/`;
+const SELECTORS = [
+  "ImportExpression:not([source.type='Literal'])",
+  `ImportExpression[source.value=${LOADER}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${LOADER}]`,
+  'Identifier[name=/^(createRequire|getBuiltinModule)$/]',
+  'MemberExpression > Literal[value=/^(createRequire|getBuiltinModule)$/]',
+  "MemberExpression[object.name='process'][computed=true]:not([property.type='Literal'])",
+  "CallExpression[callee.object.name='Reflect'][arguments.0.name='process']",
+  // The global Worker through the names no-restricted-globals does not follow.
+  'MemberExpression[object.name=/^(self|window)$/][property.name=/^(Shared)?Worker$/]',
+];
+// In CommonJS `require` and `module` are the loader itself: every use but the plain one is refused.
+const COMMONJS_SELECTORS = [
+  // require: only called directly, with a string literal.
+  "Identifier[name='require']:not(CallExpression[arguments.0.type='Literal'] > .callee):not(MemberExpression > .property):not(Property > .key)",
+  "MemberExpression[object.name='module']:not([property.name='exports'])",
+];
+// Elsewhere both words are ordinary names (a field, a parameter), so only the loading forms are.
+const MODULE_SELECTORS = [
+  "CallExpression[callee.name='require']:not([arguments.0.type='Literal'])",
+  "MemberExpression[object.name='module'][property.name=/^(require|constructor|_load)$/]",
+  "MemberExpression[object.name='module'][computed=true]:not([property.type='Literal'])",
+];
+const restricted = (selectors) => [
+  'error',
+  ...selectors.map((selector) => ({ selector, message: UNSEEN })),
+];
 const runtimeLoads = {
   files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   // No eslint comment can switch a rule off here: the restrictions would be worth nothing.
@@ -23,23 +50,22 @@ const runtimeLoads = {
         })),
       },
     ],
-    'no-restricted-syntax': [
+    'no-restricted-syntax': restricted([...SELECTORS, ...MODULE_SELECTORS]),
+    // Only the global: a class named Worker from a job library is an ordinary class.
+    // node:worker_threads is refused by no-restricted-imports.
+    'no-restricted-globals': [
       'error',
-      ...[
-        "ImportExpression:not([source.type='Literal'])",
-        `ImportExpression[source.value=${LOADER}]`,
-        // require: only called directly, with a string literal.
-        "Identifier[name='require']:not(CallExpression[arguments.0.type='Literal'] > .callee):not(MemberExpression > .property):not(Property > .key)",
-        `CallExpression[callee.name='require'][arguments.0.value=${LOADER}]`,
-        'Identifier[name=/^(createRequire|getBuiltinModule)$/]',
-        'MemberExpression > Literal[value=/^(createRequire|getBuiltinModule)$/]',
-        "MemberExpression[object.name='module']:not([property.name='exports'])",
-        "MemberExpression[object.name='process'][computed=true]:not([property.type='Literal'])",
-        "CallExpression[callee.object.name='Reflect'][arguments.0.name='process']",
-        'NewExpression[callee.name=/^(Shared)?Worker$/]',
-      ].map((selector) => ({ selector, message: UNSEEN })),
+      {
+        globals: ['Worker', 'SharedWorker'].map((name) => ({ name, message: UNSEEN })),
+        checkGlobalObject: true,
+      },
     ],
   },
+};
+// Later than the block above, so it replaces its selectors for these files.
+const commonJsLoads = {
+  files: ['{apps,packages,modules}/**/*.{cjs,cts}'],
+  rules: { 'no-restricted-syntax': restricted([...SELECTORS, ...COMMONJS_SELECTORS]) },
 };
 
 export default defineConfig(
@@ -73,4 +99,5 @@ export default defineConfig(
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   runtimeLoads,
+  commonJsLoads,
 );

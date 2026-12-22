@@ -54,7 +54,7 @@ const GATE_FILES = [
   /(^|\/)\.prettier(rc[^/]*|ignore)$/,
   /(^|\/)\.(gitignore|gitattributes|npmrc|gitleaks\.toml|gitleaksignore)$/,
   /(^|\/)\.dependency-cruiser\./,
-  /(^|\/)turbo\.json$/,
+  /(^|\/)turbo\.jsonc?$/,
   /^\.node-version$/,
   /^pnpm-workspace\.yaml$/,
 ];

@@ -604,6 +604,7 @@ describe('test-tamper: what needs the owner', () => {
     'tsconfig.base.json',
     '.gitignore',
     'turbo.json',
+    'modules/crm/turbo.jsonc',
     'pnpm-workspace.yaml',
   ])('any change to the gate file %s', SLOW, (file) => {
     expect(ownerOf({ [file]: '\n' })).toEqual([`gate-file ${file}`]);

@@ -8,9 +8,27 @@ import { assertRuntimeRole, RuntimeRoleError } from '@aibos/db';
 import {
   EXEMPTIBLE_RULES,
   type AllowlistEntry,
+  type AllowlistItem,
+  type LibrarySchemaEntry,
   type ReplacementPolicy,
+  type RolePrivileges,
   type RuleId,
 } from './allowlist.ts';
+import {
+  APPLICATION_ROLES,
+  BUILT_IN_EXTENSION,
+  KNOWN_ROLES,
+  OWNER,
+  snapshot,
+  type ApplicationRole,
+  type Catalog,
+  type CatalogClient,
+  type Held,
+  type Policy,
+  type Relation,
+} from './queries.ts';
+
+export { APPLICATION_ROLES, type ApplicationRole, type CatalogClient } from './queries.ts';
 
 export interface TableRef {
   schema: string;
@@ -23,15 +41,6 @@ export interface Violation {
   detail: string;
 }
 
-/** The part of a `pg` client the gate needs. */
-export interface CatalogClient {
-  query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
-}
-
-/** The roles the application connects as. Every grant rule covers all of them. */
-export const APPLICATION_ROLES = ['app_runtime', 'app_auth'] as const;
-export type ApplicationRole = (typeof APPLICATION_ROLES)[number];
-
 export interface AuditOptions {
   /** One connection logged in as each application role, to the database being audited. */
   roleClients: Record<ApplicationRole, CatalogClient>;
@@ -40,12 +49,11 @@ export interface AuditOptions {
 }
 
 const RUNTIME: ApplicationRole = 'app_runtime';
-const OWNER = 'app_owner';
 const APP_SCHEMA = 'app';
 /** PostgreSQL's own schema: must stay empty; its default `USAGE` for PUBLIC is accepted. */
 const BUILT_IN_SCHEMA = 'public';
-/** Installed in every database by initdb. */
-const BUILT_IN_EXTENSION = 'plpgsql';
+/** Never the subject of a library entry: their rules may not be swapped for privilege lists. */
+const NOT_LIBRARY_SCHEMAS = [APP_SCHEMA, BUILT_IN_SCHEMA, 'information_schema', 'migrations'];
 const LANGUAGES = ['internal', 'c', 'sql', 'plpgsql'];
 /** Trusted or not, never on any allowlist. */
 const FORBIDDEN_EXTENSION = /^(.*_)?(plperl|pltcl|plpython)/;
@@ -58,338 +66,20 @@ const DEFAULT_PRIVILEGES = [
   'app_owner app S app_runtime USAGE',
 ];
 
-const USER_SCHEMA = `n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'`;
-const RELATION = `format('%I.%I', n.nspname, c.relname)`;
-const FUNCTION = `format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes))`;
-const APP_ROLE_OIDS = `SELECT oid, rolname::text AS role FROM pg_roles WHERE rolname = ANY ($1)`;
-const TENANT_ATTRIBUTE = (relation: string) =>
-  `(SELECT a.attnum FROM pg_attribute a
-     WHERE a.attrelid = ${relation} AND a.attname = 'tenant_id' AND NOT a.attisdropped)`;
-
-interface Schema {
-  schema: string;
-  key: string;
-  owner: string;
-}
-
-interface Relation {
-  oid: string;
-  schema: string;
-  name: string;
-  key: string;
-  kind: string;
-  owner: string;
-  rls: boolean;
-  forced: boolean;
-  invoker: boolean;
-  tenantType: string | null;
-  tenantNotNull: boolean;
-}
-
-interface Policy {
-  relation: string;
-  name: string;
-  permissive: boolean;
-  command: string;
-  roles: string[];
-  using: string | null;
-  check: string | null;
-  /** Functions, operators, types and non-table relations of the application it depends on. */
-  code: string[];
-}
-
-interface Index {
-  relation: string;
-  key: string;
-  name: string;
-  unique: boolean;
-  usable: boolean;
-  tenantFirst: boolean;
-  tenantInKey: boolean;
-}
-
-interface ForeignKey {
-  relation: string;
-  target: string;
-  key: string;
-  paired: boolean;
-  enforced: boolean;
-}
-
-interface Routine {
-  schema: string;
-  key: string;
-  owner: string;
-  definer: boolean;
-  config: string[];
-}
+/** An entry exempting one of these says nothing about access unless it lists the privileges. */
+const NEEDS_PRIVILEGES = [
+  'tenant-column',
+  'policy-exact',
+  'rls-enabled',
+  'view-invoker',
+  'auth-grants',
+];
+const PRIVILEGE = /^(?:(SELECT|INSERT|UPDATE)\s*(?:\(([^()]+)\))?|(DELETE|USAGE|CREATE|EXECUTE))$/;
+const TABLE_PRIVILEGE = /^(SELECT|INSERT|UPDATE|DELETE)$/;
 
 /** A finding before the allowlist. `final` ones cannot be exempted. */
 interface Finding extends Violation {
   final?: boolean;
-}
-
-const QUERIES = {
-  schemas: `
-    SELECT n.nspname::text AS schema, quote_ident(n.nspname) AS key, r.rolname::text AS owner
-    FROM pg_namespace n JOIN pg_roles r ON r.oid = n.nspowner WHERE ${USER_SCHEMA}`,
-  relations: `
-    SELECT c.oid::text AS oid, n.nspname::text AS schema, c.relname::text AS name,
-           ${RELATION} AS key, c.relkind::text AS kind, r.rolname::text AS owner,
-           c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
-           coalesce((SELECT o.option_value::boolean FROM pg_options_to_table(c.reloptions) o
-                     WHERE o.option_name = 'security_invoker'), false) AS invoker,
-           format_type(a.atttypid, NULL) AS "tenantType",
-           coalesce(a.attnotnull AND NOT EXISTS (
-             -- A NOT VALID constraint leaves the old NULLs where they are.
-             SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n'
-               AND k.conkey = ARRAY[a.attnum] AND NOT k.convalidated), false) AS "tenantNotNull"
-    FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_roles r ON r.oid = c.relowner
-    LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
-    WHERE ${USER_SCHEMA}`,
-  policies: `
-    SELECT ${RELATION} AS relation, p.polname::text AS name, p.polpermissive AS permissive,
-           CASE p.polcmd WHEN '*' THEN 'ALL' WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT'
-                         WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' END AS command,
-           ARRAY(SELECT coalesce(r.rolname::text, 'public') FROM unnest(p.polroles) u(oid)
-                 LEFT JOIN pg_roles r ON r.oid = u.oid ORDER BY 1) AS roles,
-           pg_get_expr(p.polqual, p.polrelid) AS using,
-           pg_get_expr(p.polwithcheck, p.polrelid) AS check,
-           ARRAY(SELECT DISTINCT pg_describe_object(d.refclassid, d.refobjid, 0)
-                 FROM pg_depend d
-                 WHERE d.classid = 'pg_policy'::regclass AND d.objid = p.oid
-                   -- A domain runs its constraints' functions on a cast.
-                   AND (d.refclassid IN ('pg_proc'::regclass, 'pg_operator'::regclass,
-                                         'pg_type'::regclass)
-                        OR d.refclassid = 'pg_class'::regclass AND EXISTS (
-                          SELECT FROM pg_class t WHERE t.oid = d.refobjid AND t.relkind NOT IN ('r', 'p')))
-                 ORDER BY 1) AS code
-    FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA}`,
-  indexes: `
-    SELECT ${RELATION} AS relation, format('%I.%I.%I', n.nspname, c.relname, x.relname) AS key,
-           x.relname::text AS name, i.indisunique OR i.indisexclusion AS unique,
-           i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL AS usable,
-           coalesce(i.indkey[0] = ${TENANT_ATTRIBUTE('c.oid')}, false) AS "tenantFirst",
-           EXISTS (SELECT FROM unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, place)
-                   WHERE u.place <= i.indnkeyatts AND u.attnum = ${TENANT_ATTRIBUTE('c.oid')})
-             AS "tenantInKey"
-    FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
-    JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE ${USER_SCHEMA}`,
-  foreignKeys: `
-    SELECT ${RELATION} AS relation, format('%I.%I', tn.nspname, t.relname) AS target,
-           format('%I.%I.%I', n.nspname, c.relname, k.conname) AS key, k.conenforced AS enforced,
-           EXISTS (SELECT FROM unnest(k.conkey, k.confkey) u(source, target)
-                   WHERE u.source = ${TENANT_ATTRIBUTE('c.oid')}
-                     AND u.target = ${TENANT_ATTRIBUTE('t.oid')}) AS paired
-    FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_class t ON t.oid = k.confrelid JOIN pg_namespace tn ON tn.oid = t.relnamespace
-    WHERE ${USER_SCHEMA} AND k.contype = 'f' AND k.conparentid = 0`,
-  functions: `
-    SELECT n.nspname::text AS schema, ${FUNCTION} AS key, r.rolname::text AS owner,
-           p.prosecdef AS definer, coalesce(p.proconfig, '{}') AS config
-    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-    JOIN pg_roles r ON r.oid = p.proowner WHERE ${USER_SCHEMA}`,
-  types: `
-    SELECT n.nspname::text AS schema, format('%I.%I', n.nspname, t.typname) AS key
-    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE ${USER_SCHEMA} AND t.typtype IN ('e', 'd', 'r', 'm')`,
-  triggers: `
-    SELECT format('%I.%I.%I', n.nspname, c.relname, g.tgname) AS key
-    FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
-    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA} AND NOT g.tgisinternal`,
-  rules: `
-    SELECT format('%I.%I.%I', n.nspname, c.relname, w.rulename) AS key
-    FROM pg_rewrite w JOIN pg_class c ON c.oid = w.ev_class
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE ${USER_SCHEMA} AND NOT (w.rulename = '_RETURN' AND c.relkind IN ('v', 'm'))`,
-  // Grants to PUBLIC, and grants an application role could pass on.
-  grants: `
-    WITH roles AS (${APP_ROLE_OIDS}),
-    acls(object, schema, acl) AS (
-      SELECT quote_ident(n.nspname), n.nspname::text, n.nspacl FROM pg_namespace n
-        WHERE ${USER_SCHEMA}
-      UNION ALL SELECT ${RELATION}, NULL, c.relacl FROM pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA}
-      UNION ALL SELECT ${RELATION} || '.' || quote_ident(a.attname), NULL, a.attacl
-        FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA} AND NOT a.attisdropped
-      -- No ACL on a function means the built-in default, which includes PUBLIC.
-      UNION ALL SELECT ${FUNCTION}, NULL, coalesce(p.proacl, acldefault('f', p.proowner))
-        FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE ${USER_SCHEMA}
-    )
-    SELECT o.object, o.schema, g.privilege_type AS privilege, coalesce(r.role, 'PUBLIC') AS grantee
-    FROM acls o CROSS JOIN LATERAL aclexplode(o.acl) g
-    LEFT JOIN roles r ON r.oid = g.grantee
-    WHERE g.grantee = 0 OR (r.oid IS NOT NULL AND g.is_grantable)`,
-  // Effective privileges no application role may have, however they come.
-  forbidden: `
-    WITH roles AS (${APP_ROLE_OIDS}),
-    relations AS (
-      SELECT c.oid, c.relkind, n.nspname, ${RELATION} AS key
-      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA}
-    )
-    SELECT r.role, p.name AS privilege, c.key AS object
-      FROM roles r CROSS JOIN relations c
-      CROSS JOIN (VALUES ('TRUNCATE'), ('REFERENCES'), ('TRIGGER'), ('MAINTAIN')) p(name)
-      WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-        AND CASE WHEN p.name = 'REFERENCES' THEN has_any_column_privilege(r.oid, c.oid, p.name)
-                 ELSE has_table_privilege(r.oid, c.oid, p.name) END
-    UNION ALL
-    -- SELECT and UPDATE on a sequence read and move a counter shared by every tenant.
-    SELECT r.role, p.name, c.key FROM roles r CROSS JOIN relations c
-      CROSS JOIN (VALUES ('SELECT'), ('UPDATE')) p(name)
-      WHERE CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, p.name) ELSE false END
-    UNION ALL
-    SELECT r.role, p.name, c.key FROM roles r CROSS JOIN relations c
-      CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) p(name)
-      WHERE c.nspname = 'migrations' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-        AND CASE WHEN p.name = 'DELETE' THEN has_table_privilege(r.oid, c.oid, p.name)
-                 ELSE has_any_column_privilege(r.oid, c.oid, p.name) END
-    UNION ALL
-    SELECT r.role, 'USAGE', c.key FROM roles r CROSS JOIN relations c
-      WHERE c.nspname = 'migrations'
-        AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE') ELSE false END
-    UNION ALL
-    SELECT r.role, 'USAGE', 'migrations' FROM roles r JOIN pg_namespace n ON n.nspname = 'migrations'
-      WHERE has_schema_privilege(r.oid, n.oid, 'USAGE')
-    UNION ALL
-    SELECT r.role, 'CREATE', quote_ident(n.nspname) FROM roles r CROSS JOIN pg_namespace n
-      WHERE n.nspname !~ '^pg_(toast_)?temp_' AND has_schema_privilege(r.oid, n.oid, 'CREATE')
-    UNION ALL
-    SELECT r.role, p.name, 'database' FROM roles r CROSS JOIN (VALUES ('CREATE'), ('TEMPORARY')) p(name)
-      WHERE has_database_privilege(r.oid, current_database(), p.name)`,
-  // app_auth works before a tenant is chosen: it holds nothing unless the allowlist says so.
-  authPrivileges: `
-    WITH role AS (SELECT oid FROM pg_roles WHERE rolname = 'app_auth'),
-    held(object, privilege) AS (
-      SELECT quote_ident(n.nspname), 'USAGE' FROM role r CROSS JOIN pg_namespace n
-        WHERE ${USER_SCHEMA} AND n.nspname <> 'public' AND has_schema_privilege(r.oid, n.oid, 'USAGE')
-      UNION ALL
-      SELECT ${RELATION}, p.name FROM role r CROSS JOIN pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE')) p(name)
-        WHERE ${USER_SCHEMA} AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-          AND CASE WHEN p.name = 'DELETE' THEN has_table_privilege(r.oid, c.oid, p.name)
-                   ELSE has_any_column_privilege(r.oid, c.oid, p.name) END
-      UNION ALL
-      SELECT ${RELATION}, 'USAGE' FROM role r CROSS JOIN pg_class c
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE ${USER_SCHEMA}
-          AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE') ELSE false END
-      UNION ALL
-      SELECT ${FUNCTION}, 'EXECUTE' FROM role r CROSS JOIN pg_proc p
-        JOIN pg_namespace n ON n.oid = p.pronamespace
-        WHERE ${USER_SCHEMA} AND has_function_privilege(r.oid, p.oid, 'EXECUTE')
-    )
-    SELECT object, string_agg(privilege, ', ' ORDER BY privilege) AS privileges
-    FROM held GROUP BY object`,
-  defaults: `
-    SELECT format('%s %s %s %s %s', r.rolname, coalesce(n.nspname, '*'), d.defaclobjtype,
-                  coalesce(g.rolname, 'PUBLIC'), a.privilege_type)
-           || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS entry
-    FROM pg_default_acl d JOIN pg_roles r ON r.oid = d.defaclrole
-    LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
-    CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-    LEFT JOIN pg_roles g ON g.oid = a.grantee`,
-  extensions: `SELECT extname::text AS name FROM pg_extension`,
-  extensionFunctions: `
-    WITH roles AS (${APP_ROLE_OIDS})
-    SELECT ${FUNCTION} AS key, x.extname::text AS extension, r.role
-    FROM pg_depend d JOIN pg_extension x ON x.oid = d.refobjid
-    JOIN pg_proc p ON p.oid = d.objid JOIN pg_namespace n ON n.oid = p.pronamespace
-    CROSS JOIN roles r
-    WHERE d.classid = 'pg_proc'::regclass AND d.refclassid = 'pg_extension'::regclass
-      AND d.deptype = 'e' AND x.extname <> '${BUILT_IN_EXTENSION}'
-      AND has_function_privilege(r.oid, p.oid, 'EXECUTE')`,
-  languages: `SELECT lanname::text AS name FROM pg_language`,
-  // Partitions are judged like any table; the older inheritance also shows a child's rows through
-  // the parent, under the parent's policies only.
-  inherited: `
-    SELECT ${RELATION} AS key FROM pg_inherits i
-    JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-    JOIN pg_class parent ON parent.oid = i.inhparent
-    WHERE ${USER_SCHEMA} AND c.relkind IN ('r', 'f') AND parent.relkind = 'r'`,
-};
-
-/**
- * The tenant policy expression as this server prints it: a throwaway table in the same database,
- * with the same `search_path`, so nothing about PostgreSQL's formatting is assumed.
- */
-async function canonicalExpression(client: CatalogClient): Promise<string> {
-  const expression = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
-  await client.query('CREATE TEMPORARY TABLE leak_gate_reference (tenant_id uuid)');
-  await client.query(
-    `CREATE POLICY reference ON leak_gate_reference USING (${expression}) WITH CHECK (${expression})`,
-  );
-  const { rows } = await client.query(
-    `SELECT pg_get_expr(polqual, polrelid) AS using FROM pg_policy
-     WHERE polrelid = 'pg_temp.leak_gate_reference'::regclass`,
-  );
-  const [row] = rows as { using: string | null }[];
-  if (!row?.using) throw new Error('Leak gate: the reference policy could not be read back');
-  return row.using;
-}
-
-async function readCatalog(client: CatalogClient) {
-  const read = async <T>(query: string, values?: unknown[]): Promise<T[]> =>
-    (await client.query(query, values)).rows as T[];
-  const roles = [[...APPLICATION_ROLES]];
-  return {
-    canonical: await canonicalExpression(client),
-    roles: await read<{ role: string; bypass: boolean }>(
-      `SELECT rolname::text AS role, rolsuper OR rolbypassrls AS bypass FROM pg_roles
-       WHERE rolname = ANY ($1)`,
-      [[...APPLICATION_ROLES, OWNER]],
-    ),
-    schemas: await read<Schema>(QUERIES.schemas),
-    relations: await read<Relation>(QUERIES.relations),
-    policies: await read<Policy>(QUERIES.policies),
-    indexes: await read<Index>(QUERIES.indexes),
-    foreignKeys: await read<ForeignKey>(QUERIES.foreignKeys),
-    functions: await read<Routine>(QUERIES.functions),
-    types: await read<{ schema: string; key: string }>(QUERIES.types),
-    triggers: await read<{ key: string }>(QUERIES.triggers),
-    rules: await read<{ key: string }>(QUERIES.rules),
-    grants: await read<{
-      object: string;
-      schema: string | null;
-      privilege: string;
-      grantee: string;
-    }>(QUERIES.grants, roles),
-    forbidden: await read<{ role: string; privilege: string; object: string }>(
-      QUERIES.forbidden,
-      roles,
-    ),
-    authPrivileges: await read<{ object: string; privileges: string }>(QUERIES.authPrivileges),
-    defaults: await read<{ entry: string }>(QUERIES.defaults),
-    extensions: await read<{ name: string }>(QUERIES.extensions),
-    extensionFunctions: await read<{ key: string; extension: string; role: string }>(
-      QUERIES.extensionFunctions,
-      roles,
-    ),
-    languages: await read<{ name: string }>(QUERIES.languages),
-    inherited: await read<{ key: string }>(QUERIES.inherited),
-  };
-}
-
-type Catalog = Awaited<ReturnType<typeof readCatalog>>;
-
-/** One consistent view of the catalog; the reference table is rolled back with it. */
-async function snapshot(client: CatalogClient): Promise<{ database: string; catalog: Catalog }> {
-  await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
-  try {
-    // Nothing a migration created can shadow a name, and every other name comes out qualified.
-    await client.query('SET LOCAL search_path = pg_catalog, pg_temp');
-    const { rows } = await client.query('SELECT current_database()::text AS database');
-    const [row] = rows as { database: string }[];
-    return { database: row?.database ?? '', catalog: await readCatalog(client) };
-  } finally {
-    await client.query('ROLLBACK');
-  }
 }
 
 /** `assertRuntimeRole` on a connection that really is that role, in that database. */
@@ -416,6 +106,31 @@ async function checkRole(
   return [];
 }
 
+/** `SELECT(b, a)` and `SELECT(a,b)` are one privilege. */
+function normalized(privilege: string): string {
+  const [, name, columns, whole] = PRIVILEGE.exec(privilege) ?? [];
+  if (columns === undefined) return name ?? whole ?? privilege;
+  const list = columns.split(',').map((column) => column.trim());
+  return `${String(name)}(${list.sort().join(',')})`;
+}
+
+const listed = (privileges: readonly string[]): string =>
+  `[${privileges.map(normalized).sort().join(', ')}]`;
+
+/** Why the privileges of an entry are not usable, or nothing. */
+function invalidPrivileges(privileges: RolePrivileges, pattern: RegExp): string | undefined {
+  for (const role of APPLICATION_ROLES) {
+    // Entries are data: a missing role must not read as "nothing held".
+    const list: unknown = privileges[role];
+    if (!Array.isArray(list)) return `privileges of ${role} are not listed`;
+    const bad = (list as string[]).find((p) => !pattern.test(p));
+    if (bad !== undefined) return `"${bad}" is not a privilege this entry can list`;
+  }
+  return undefined;
+}
+
+const isLibrary = (item: AllowlistItem): item is LibrarySchemaEntry => 'kind' in item;
+
 /** Why the entry is not acceptable, or nothing. */
 function invalidEntry(entry: AllowlistEntry): string | undefined {
   if (entry.reason.trim() === '') return 'entry without a reason';
@@ -423,20 +138,75 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
   if (entry.exempts.length === 0) return 'entry exempts no rule';
   const rule = entry.exempts.find((r) => !(EXEMPTIBLE_RULES as readonly string[]).includes(r));
   if (rule !== undefined) return `rule ${rule} cannot be exempted`;
-  if (entry.replacement && !entry.exempts.includes('policy-exact')) {
-    return 'a replacement policy needs policy-exact in exempts';
+  const exempts = (name: (typeof EXEMPTIBLE_RULES)[number]) => entry.exempts.includes(name);
+  if (entry.replacement) {
+    if (!exempts('policy-exact')) return 'a replacement policy needs policy-exact in exempts';
+    if (entry.replacement.length === 0) return 'an empty replacement list';
+  } else if (exempts('policy-exact') && !exempts('rls-enabled')) {
+    return 'policy-exact without a replacement is only for a table that exempts rls-enabled';
   }
-  if (entry.exempts.includes('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
+  const open = entry.exempts.find((r) => NEEDS_PRIVILEGES.includes(r));
+  if (open !== undefined && !entry.privileges) return `${open} needs the exact privileges`;
+  if (exempts('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
     return 'this extension may never be allowed';
   }
-  return undefined;
+  return entry.privileges && invalidPrivileges(entry.privileges, PRIVILEGE);
+}
+
+function invalidLibrary({ schema, reason, tables, sequences }: LibrarySchemaEntry) {
+  if (reason.trim() === '') return 'entry without a reason';
+  if (schema.trim() === '' || /[*%]/.test(schema)) return 'not one named schema';
+  if (schema.startsWith('pg_') || NOT_LIBRARY_SCHEMAS.includes(schema)) {
+    return 'this schema cannot belong to a library';
+  }
+  return invalidPrivileges(tables, TABLE_PRIVILEGE) ?? invalidPrivileges(sequences, /^USAGE$/);
+}
+
+interface Allowlisted {
+  findings: Finding[];
+  /** `rule object` to the valid entry that exempts it. */
+  exemptions: Map<string, AllowlistEntry>;
+  entries: Map<string, AllowlistEntry>;
+  libraries: Map<string, LibrarySchemaEntry>;
+}
+
+/** Sorts out the entries; one that is not acceptable is a finding and frees nothing. */
+function read(allowlist: readonly AllowlistItem[]): Allowlisted {
+  const result: Allowlisted = {
+    findings: [],
+    exemptions: new Map(),
+    entries: new Map(),
+    libraries: new Map(),
+  };
+  for (const item of allowlist) {
+    const object = isLibrary(item) ? item.schema : item.object;
+    const problem =
+      (isLibrary(item) ? invalidLibrary(item) : invalidEntry(item)) ??
+      (result.entries.has(object) || result.libraries.has(object) ? 'listed twice' : undefined);
+    if (problem !== undefined) {
+      result.findings.push({ rule: 'stale-allowlist', object, detail: problem });
+    } else if (isLibrary(item)) {
+      result.libraries.set(object, item);
+    } else {
+      result.entries.set(object, item);
+      for (const rule of item.exempts) result.exemptions.set(`${rule} ${object}`, item);
+    }
+  }
+  return result;
 }
 
 const describePolicy = (p: Policy | ReplacementPolicy): string =>
-  JSON.stringify([p.name, [...p.roles].sort(), p.command, p.using, p.check]);
+  JSON.stringify([
+    p.name,
+    [...p.roles].sort(),
+    p.command,
+    p.permissive ? 'permissive' : 'restrictive',
+    p.using,
+    p.check,
+  ]);
 
 /** Why the table's policies are not exactly the tenant policy. */
-function tenantPolicyProblems(policies: Policy[], canonical: string): string[] {
+function tenantPolicyProblems(policies: Policy[], catalog: Catalog): string[] {
   const [policy] = policies;
   if (!policy) return ['no policy'];
   // Another permissive policy is OR-ed in, whatever role it names; a restrictive one runs its
@@ -452,9 +222,39 @@ function tenantPolicyProblems(policies: Policy[], canonical: string): string[] {
   if (policy.roles.join() !== RUNTIME) {
     problems.push(`to ${policy.roles.join(', ')}, not to ${RUNTIME} alone`);
   }
+  const { canonical } = catalog;
   if (policy.using !== canonical) problems.push(`USING is ${policy.using ?? 'missing'}`);
   if (policy.check !== canonical) problems.push(`WITH CHECK is ${policy.check ?? 'missing'}`);
+  // The same text can run another operator: the tenant policy uses nothing of the application.
+  for (const code of catalog.policyCode.filter((c) => c.policy === policy.id)) {
+    problems.push(`depends on ${code.object}`);
+  }
   return problems;
+}
+
+/** Why the table's policies are not the set the entry names. */
+function replacementProblems(
+  policies: Policy[],
+  replacement: readonly ReplacementPolicy[],
+  catalog: Catalog,
+): string[] {
+  const actual = policies.map(describePolicy).sort();
+  if (actual.join('\n') !== replacement.map(describePolicy).sort().join('\n')) {
+    return [`not the listed policies: ${actual.join(' ') || 'no policy'}`];
+  }
+  return policies.flatMap((policy) => {
+    const code = catalog.policyCode.filter((c) => c.policy === policy.id);
+    const pins = replacement.find((r) => r.name === policy.name)?.code ?? [];
+    const actualCode = code.map((c) => `${c.object} sha256=${c.sha256 ?? 'cannot be pinned'}`);
+    const pinned = pins.map((p) => `${p.object} sha256=${p.sha256}`);
+    if (
+      code.every((c) => c.sha256 !== null) &&
+      actualCode.sort().join('\n') === pinned.sort().join('\n')
+    ) {
+      return [];
+    }
+    return [`policy ${policy.name} depends on [${actualCode.join('; ')}], not as pinned`];
+  });
 }
 
 /** A search_path that no caller and no other schema's owner can steer. */
@@ -471,123 +271,245 @@ function fixedSearchPath(config: string[]): boolean {
   );
 }
 
+/** What each application role holds, by object, in the form an entry lists it. */
+function heldBy(rows: Held[]): (object: string, role: ApplicationRole) => string[] {
+  const held = new Map<string, string[]>();
+  for (const { object, role, privilege, columns } of rows) {
+    const key = `${role} ${object}`;
+    const name = columns === null ? privilege : `${privilege}(${[...columns].sort().join(',')})`;
+    held.set(key, [...(held.get(key) ?? []), name]);
+  }
+  return (object, role) => held.get(`${role} ${object}`) ?? [];
+}
+
+type Add = (rule: RuleId, object: string, detail: string, final?: boolean) => void;
+
+/** The roles themselves: cluster-wide, so no schema and no allowlist is involved. */
+function judgeRoles(catalog: Catalog, add: Add): void {
+  for (const role of KNOWN_ROLES) {
+    const found = catalog.roles.find((r) => r.role === role);
+    if (!found) add('runtime-role', role, 'role not found', true);
+    else if (found.attributes.length > 0) {
+      add('runtime-role', role, `has ${found.attributes.join(', ')}`, true);
+    }
+  }
+  for (const { member, role } of catalog.memberships) {
+    // An application role can SET ROLE to it, whatever it does not inherit.
+    if (member === OWNER) add('runtime-role', member, `member of ${role}`, true);
+    else add('role-membership', member, `member of ${role}`, true);
+  }
+  for (const { role, why } of catalog.unknownRoles) {
+    add('unknown-role', role, `a role outside the three with ${why.join(', ')}`, true);
+  }
+}
+
+/** Grants: what is given, to whom, and what the application roles can actually do. */
+function judgeGrants(catalog: Catalog, libraries: Allowlisted['libraries'], add: Add): void {
+  for (const grant of catalog.grants) {
+    const { object, schema, type, privilege, grantee, own, grantable } = grant;
+    if (grantee === 'PUBLIC') {
+      // USAGE on a type reaches no data, and PUBLIC has it by default.
+      if (type || (schema === BUILT_IN_SCHEMA && privilege === 'USAGE')) continue;
+      add('runtime-grants', object, `${privilege} granted to PUBLIC`, true);
+    } else if (!KNOWN_ROLES.includes(grantee)) {
+      if (!own) add('unknown-grantee', object, `${privilege} granted to ${grantee}`, true);
+    } else if (grantable && grantee !== OWNER) {
+      add('runtime-grants', object, `${grantee} may pass on ${privilege}`, true);
+    }
+  }
+  for (const { role, privilege, object } of catalog.forbidden) {
+    add('runtime-grants', object, `${role} has ${privilege}`, true);
+  }
+  // app_auth works before a tenant is chosen: it holds nothing unless an entry says so.
+  const auth = new Map<string, string[]>();
+  for (const { object, schema, role, privilege } of catalog.held) {
+    // CREATE is a runtime-grants finding; a library entry lists the rest itself.
+    if (role !== 'app_auth' || privilege === 'CREATE') continue;
+    if (object === BUILT_IN_SCHEMA) continue;
+    if (libraries.has(schema) && privilege !== 'EXECUTE') continue;
+    auth.set(object, [...(auth.get(object) ?? []), privilege]);
+  }
+  for (const [object, privileges] of auth) {
+    add('auth-grants', object, `app_auth has ${privileges.sort().join(', ')}`);
+  }
+}
+
+/** The relations of a library's schema: no tenant rules, but exact privileges. */
+function judgeLibrary(
+  catalog: Catalog,
+  entry: LibrarySchemaEntry,
+  held: ReturnType<typeof heldBy>,
+  add: Add,
+): void {
+  const { schema } = entry;
+  const found = catalog.schemas.find((s) => s.schema === schema);
+  if (!found) {
+    add('stale-allowlist', schema, 'no such library schema', true);
+    return;
+  }
+  const compare = (object: string, role: ApplicationRole, expected: readonly string[]) => {
+    const actual = listed(held(object, role));
+    if (actual !== listed(expected)) {
+      add(
+        'exact-privileges',
+        object,
+        `${role} holds ${actual}, the entry lists ${listed(expected)}`,
+        true,
+      );
+    }
+  };
+  for (const role of APPLICATION_ROLES) {
+    const used = entry.tables[role].length > 0 || entry.sequences[role].length > 0;
+    compare(found.key, role, used ? ['USAGE'] : []);
+  }
+  for (const relation of catalog.relations.filter((r) => r.schema === schema)) {
+    const { key, kind, partition } = relation;
+    if (!['r', 'p', 'v', 'm', 'f', 'S'].includes(kind)) continue;
+    for (const role of APPLICATION_ROLES) {
+      // Rows of a partition are reached through its parent, so it needs no grant of its own.
+      if (partition && held(key, role).length === 0) continue;
+      compare(key, role, kind === 'S' ? entry.sequences[role] : entry.tables[role]);
+    }
+  }
+  for (const { key, schema: own, source } of catalog.viewSources) {
+    if (own === schema) add('library-schema', key, `view over schema ${source}`, true);
+  }
+  for (const { key, schema: own, owner } of catalog.types) {
+    if (own === schema && owner !== OWNER) add('owner', key, `owned by ${owner}`, true);
+  }
+}
+
+/** Ordinary, partitioned and partition tables outside a library's schema. */
+function judgeTable(
+  catalog: Catalog,
+  relation: Relation,
+  entry: AllowlistEntry | undefined,
+  add: Add,
+): void {
+  const { key } = relation;
+  if (relation.tenantType === null) add('tenant-column', key, 'no tenant_id column');
+  else if (relation.tenantType !== 'uuid') {
+    add('tenant-column', key, `tenant_id is ${relation.tenantType}, not uuid`);
+  } else if (!relation.tenantNotNull) add('tenant-column', key, 'tenant_id is not NOT NULL');
+  if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
+  if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
+
+  const policies = catalog.policies.filter((p) => p.relation === key);
+  if (entry?.replacement) {
+    // The finding the entry answers; what it lists is judged here and cannot be exempted.
+    add('policy-exact', key, 'replaced by the allowlist');
+    for (const problem of replacementProblems(policies, entry.replacement, catalog)) {
+      add('policy-exact', key, problem, true);
+    }
+  } else {
+    const problems = tenantPolicyProblems(policies, catalog);
+    if (problems.length > 0) add('policy-exact', key, problems.join('; '));
+  }
+
+  const indexes = catalog.indexes.filter((i) => i.relation === key);
+  if (!indexes.some((i) => i.tenantFirst && i.usable)) {
+    add('tenant-index', key, 'no valid, non-partial index starts with tenant_id');
+  }
+  if (!indexes.some((i) => i.primary && i.tenantFirst)) {
+    add('tenant-primary-key', key, 'no primary key that starts with tenant_id');
+  }
+}
+
 interface Judged {
   findings: Finding[];
   tenantTables: TableRef[];
 }
 
-/** Every rule over the catalog. `entryFor` finds the valid entry that frees an object. */
-function judge(
-  catalog: Catalog,
-  entryFor: (rule: RuleId, object: string) => AllowlistEntry | undefined,
-): Judged {
+/** Every rule over the catalog. */
+function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted): Judged {
   const findings: Finding[] = [];
-  const add = (rule: RuleId, object: string, detail: string, final = false) => {
+  const add: Add = (rule, object, detail, final = false) => {
     findings.push({ rule, object, detail, final });
   };
-  const exempt = (rule: RuleId, object: string) => entryFor(rule, object) !== undefined;
+  const exempt = (rule: RuleId, object: string) => exemptions.has(`${rule} ${object}`);
+  const held = heldBy(catalog.held);
+  const inLibrary = (schema: string) => libraries.has(schema);
 
   if (!catalog.schemas.some((s) => s.schema === APP_SCHEMA)) {
     add('empty-catalog', APP_SCHEMA, 'the application schema was not found', true);
   }
-  for (const role of [...APPLICATION_ROLES, OWNER]) {
-    const found = catalog.roles.find((r) => r.role === role);
-    if (!found) add('runtime-role', role, 'role not found', true);
-    else if (found.bypass) add('runtime-role', role, 'superuser or BYPASSRLS', true);
-  }
+  judgeRoles(catalog, add);
 
   for (const { schema, key, owner } of catalog.schemas) {
     if (schema === BUILT_IN_SCHEMA) continue;
-    if (schema !== APP_SCHEMA) add('unknown-schema', key, 'neither app nor allowlisted');
-    if (owner !== OWNER) add('owner', key, `schema owned by ${owner}`);
+    if (schema !== APP_SCHEMA && !inLibrary(schema)) {
+      add('unknown-schema', key, 'neither app nor allowlisted');
+    }
+    if (owner !== OWNER) add('owner', key, `schema owned by ${owner}`, inLibrary(schema));
   }
   for (const { schema, key } of [...catalog.relations, ...catalog.functions, ...catalog.types]) {
     if (schema === BUILT_IN_SCHEMA) add('unknown-schema', key, 'public must stay empty');
   }
 
   const tenantTables: TableRef[] = [];
-  const isTable = (r: Relation) => r.kind === 'r' || r.kind === 'p';
   for (const relation of catalog.relations) {
-    const { key, kind, owner } = relation;
+    const { key, schema, kind, owner } = relation;
     // Indexes are judged with their table; composite and TOAST types hold no rows of their own.
     if (['i', 'I', 'c', 't'].includes(kind)) continue;
     if (!['r', 'p', 'v', 'm', 'f', 'S'].includes(kind)) {
       add('unknown-relation', key, `relation kind "${kind}" is not understood`, true);
       continue;
     }
-    if (owner !== OWNER) add('owner', key, `owned by ${owner}`);
+    if (owner !== OWNER) add('owner', key, `owned by ${owner}`, inLibrary(schema));
+    if (kind === 'f') add('view-invoker', key, 'foreign table: row-level security cannot apply');
+    if (inLibrary(schema)) continue;
     if (kind === 'v' && !relation.invoker) {
       add('view-invoker', key, 'view without security_invoker = true');
     }
     if (kind === 'm')
       add('view-invoker', key, 'materialized view: row-level security cannot apply');
-    if (kind === 'f') add('view-invoker', key, 'foreign table: row-level security cannot apply');
-    if (!isTable(relation)) continue;
+    if (kind !== 'r' && kind !== 'p') continue;
+    if (!exempt('tenant-column', key)) tenantTables.push({ schema, name: relation.name });
+    judgeTable(catalog, relation, entries.get(key), add);
+  }
+  for (const library of libraries.values()) judgeLibrary(catalog, library, held, add);
 
-    if (!exempt('tenant-column', key)) {
-      tenantTables.push({ schema: relation.schema, name: relation.name });
-    }
-    if (relation.tenantType === null) add('tenant-column', key, 'no tenant_id column');
-    else if (relation.tenantType !== 'uuid') {
-      add('tenant-column', key, `tenant_id is ${relation.tenantType}, not uuid`);
-    } else if (!relation.tenantNotNull) add('tenant-column', key, 'tenant_id is not NOT NULL');
-    if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
-    if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
-
-    const policies = catalog.policies.filter((p) => p.relation === key);
-    const replacement = entryFor('policy-exact', key)?.replacement;
-    if (replacement) {
-      // The finding the entry answers; its replacement is judged here and cannot be exempted.
-      add('policy-exact', key, 'replaced by the allowlist');
-      const [policy] = policies;
-      if (
-        !policy ||
-        policies.length !== 1 ||
-        !policy.permissive ||
-        describePolicy(policy) !== describePolicy(replacement)
-      ) {
+  for (const { object, privileges } of entries.values()) {
+    if (!privileges) continue;
+    for (const role of APPLICATION_ROLES) {
+      const actual = listed(held(object, role));
+      if (actual !== listed(privileges[role])) {
+        const expected = listed(privileges[role]);
         add(
-          'policy-exact',
-          key,
-          `not the replacement policy: ${policies.map(describePolicy).join(' ') || 'no policy'}`,
+          'exact-privileges',
+          object,
+          `${role} holds ${actual}, the entry lists ${expected}`,
           true,
         );
-      } else if (policy.code.length > 0) {
-        // Its text stays the same while what it calls changes.
-        add('policy-exact', key, `replacement policy depends on ${policy.code.join(', ')}`, true);
       }
-    } else {
-      const problems = tenantPolicyProblems(policies, catalog.canonical);
-      if (problems.length > 0) add('policy-exact', key, problems.join('; '));
-    }
-
-    if (!catalog.indexes.some((i) => i.relation === key && i.tenantFirst && i.usable)) {
-      add('tenant-index', key, 'no valid, non-partial index starts with tenant_id');
     }
   }
 
   for (const { key } of catalog.inherited) {
     add('unknown-relation', key, 'table inheritance is not understood', true);
   }
-
+  const librarySchemaOf = new Map(catalog.relations.map((r) => [r.key, inLibrary(r.schema)]));
   for (const index of catalog.indexes) {
-    if (index.unique && !index.tenantInKey) {
+    if (index.unique && !index.tenantInKey && !librarySchemaOf.get(index.relation)) {
       add('tenant-unique', index.key, `unique index ${index.name} without tenant_id`);
     }
   }
 
   // A table is global only when an entry says so.
-  const global = (table: string) => exempt('tenant-column', table);
-  for (const { target, key, paired, enforced } of catalog.foreignKeys) {
-    if (global(target)) continue;
-    if (!paired) add('composite-fk', key, `does not pair tenant_id with tenant_id of ${target}`);
-    else if (!enforced) add('composite-fk', key, 'NOT ENFORCED');
+  for (const key of catalog.foreignKeys) {
+    if (key.schema === key.targetSchema && inLibrary(key.schema)) continue;
+    if (exempt('tenant-column', key.target)) continue;
+    if (!key.paired) {
+      add('composite-fk', key.key, `does not pair tenant_id with tenant_id of ${key.target}`);
+    } else if (!key.enforced) add('composite-fk', key.key, 'NOT ENFORCED');
+    // Rows that were there before may still point into another tenant.
+    else if (!key.validated) add('composite-fk', key.key, 'NOT VALID');
   }
 
-  for (const { key, owner, definer, config } of catalog.functions) {
-    if (owner !== OWNER) add('owner', key, `owned by ${owner}`);
+  for (const { key, schema, owner, definer, config } of catalog.functions) {
+    if (owner !== OWNER) add('owner', key, `owned by ${owner}`, inLibrary(schema));
     if (!definer) continue;
-    add('definer-function', key, 'SECURITY DEFINER');
+    add('definer-function', key, 'SECURITY DEFINER', inLibrary(schema));
     if (exempt('definer-function', key) && !fixedSearchPath(config)) {
       add('definer-function', key, 'SECURITY DEFINER without a fixed, safe search_path', true);
     }
@@ -596,20 +518,7 @@ function judge(
   for (const { key } of catalog.triggers) add('table-trigger', key, 'trigger: code run by writes');
   for (const { key } of catalog.rules) add('table-rule', key, 'rule: rewrites statements');
 
-  for (const { object, schema, privilege, grantee } of catalog.grants) {
-    if (grantee === 'PUBLIC' && schema === BUILT_IN_SCHEMA && privilege === 'USAGE') continue;
-    const detail =
-      grantee === 'PUBLIC'
-        ? `${privilege} granted to PUBLIC`
-        : `${grantee} may pass on ${privilege}`;
-    add('runtime-grants', object, detail, true);
-  }
-  for (const { role, privilege, object } of catalog.forbidden) {
-    add('runtime-grants', object, `${role} has ${privilege}`, true);
-  }
-  for (const { object, privileges } of catalog.authPrivileges) {
-    add('auth-grants', object, `app_auth has ${privileges}`);
-  }
+  judgeGrants(catalog, libraries, add);
 
   const defaults = new Set(catalog.defaults.map((d) => d.entry));
   for (const entry of defaults) {
@@ -626,18 +535,30 @@ function judge(
 
   for (const { name } of catalog.extensions) {
     if (name === BUILT_IN_EXTENSION) continue;
-    add(
-      'extension',
-      name,
-      FORBIDDEN_EXTENSION.test(name) ? 'forbidden extension' : 'not allowlisted',
-      FORBIDDEN_EXTENSION.test(name),
-    );
+    const forbidden = FORBIDDEN_EXTENSION.test(name);
+    add('extension', name, forbidden ? 'forbidden extension' : 'not allowlisted', forbidden);
   }
   for (const { key, extension, role } of catalog.extensionFunctions) {
-    add('extension-function', key, `${role} may execute this function of ${extension}`);
+    add(
+      'extension-function',
+      key,
+      `${role} may execute this function of ${extension}; no extension with functions is ` +
+        'supported yet (leak-gate/README.md, "Extension")',
+    );
   }
   for (const { name } of catalog.languages) {
     if (!LANGUAGES.includes(name)) add('language', name, 'language is not allowed', true);
+  }
+
+  const elsewhere: [RuleId, { name: string }[], string][] = [
+    ['event-trigger', catalog.eventTriggers, 'event trigger: code run by schema changes'],
+    ['foreign-data-wrapper', catalog.foreignDataWrappers, 'foreign data wrapper'],
+    ['foreign-server', catalog.foreignServers, 'foreign server: data outside this database'],
+    ['publication', catalog.publications, 'publication: rows leave without row-level security'],
+    ['subscription', catalog.subscriptions, 'subscription: rows arrive without row-level security'],
+  ];
+  for (const [rule, found, detail] of elsewhere) {
+    for (const { name } of found) add(rule, name, detail);
   }
 
   return { findings, tenantTables };
@@ -645,34 +566,21 @@ function judge(
 
 export async function auditCatalog(
   client: CatalogClient,
-  allowlist: readonly AllowlistEntry[],
+  allowlist: readonly AllowlistItem[],
   { roleClients, minTenantTables }: AuditOptions,
 ): Promise<{ tenantTables: TableRef[]; violations: Violation[] }> {
   const { database, catalog } = await snapshot(client);
 
-  const findings: Finding[] = [];
-  /** `rule object` to the valid entry that exempts it. */
-  const exemptions = new Map<string, AllowlistEntry>();
-  for (const entry of allowlist) {
-    const problem = invalidEntry(entry);
-    const keys = entry.exempts.map((rule) => `${rule} ${entry.object}`);
-    const repeated = keys.some((key) => exemptions.has(key)) ? 'listed twice' : undefined;
-    const why = problem ?? repeated;
-    if (why !== undefined) {
-      findings.push({ rule: 'stale-allowlist', object: entry.object, detail: why });
-      continue;
-    }
-    for (const key of keys) exemptions.set(key, entry);
-  }
-
+  const allowlisted = read(allowlist);
+  const findings = [...allowlisted.findings];
   const used = new Set<string>();
-  const judged = judge(catalog, (rule, object) => exemptions.get(`${rule} ${object}`));
+  const judged = judge(catalog, allowlisted);
   for (const finding of judged.findings) {
     const key = `${finding.rule} ${finding.object}`;
-    if (!finding.final && exemptions.has(key)) used.add(key);
+    if (!finding.final && allowlisted.exemptions.has(key)) used.add(key);
     else findings.push(finding);
   }
-  for (const [key, entry] of exemptions) {
+  for (const [key, entry] of allowlisted.exemptions) {
     if (!used.has(key)) {
       const rule = key.slice(0, key.indexOf(' '));
       findings.push({

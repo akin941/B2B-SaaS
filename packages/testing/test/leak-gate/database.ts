@@ -2,7 +2,7 @@
 import { createScratchDatabase, localConnection, type ScratchDb } from '@aibos/db/test-support';
 import { migrateToLatest } from '@aibos/db/migrate';
 import { resolve } from 'node:path';
-import { ALLOWLIST, type AllowlistEntry } from '../../src/leak-gate/allowlist.ts';
+import { ALLOWLIST, type AllowlistItem } from '../../src/leak-gate/allowlist.ts';
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
 
 export const sampleRoot = resolve(import.meta.dirname, '../../fixtures/migrations');
@@ -31,7 +31,7 @@ export async function migratedDatabase(roots: string[]) {
       app_runtime: await connect('app_runtime'),
       app_auth: await connect('app_auth'),
     };
-    const audit = (allowlist: readonly AllowlistEntry[] = ALLOWLIST, minTenantTables = 0) =>
+    const audit = (allowlist: readonly AllowlistItem[] = ALLOWLIST, minTenantTables = 0) =>
       auditCatalog(owner, allowlist, { roleClients, minTenantTables });
     return { name: scratch.name, owner, superuser, roleClients, audit, dispose };
   } catch (error) {

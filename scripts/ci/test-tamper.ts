@@ -41,7 +41,7 @@ const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 const GATE_CODE = /^scripts\/ci\//;
 const WORKFLOW = /^\.github\/.*\.ya?ml$/;
 /** The catalog leak gate lives with the test code; its allowlist and minimum count like a gate's. */
-const LEAK_GATE = /^packages\/testing\/src\/leak-gate\//;
+const LEAK_GATE = /^packages\/testing\/(src|test)\/leak-gate\//;
 const ALLOWLIST =
   /^(scripts\/ci|packages\/testing\/src\/leak-gate)\/.*(allowlist|allowed|exception)[^/]*$/i;
 const THRESHOLD_FILE = /threshold[^/]*\.(json|ya?ml)$/i;

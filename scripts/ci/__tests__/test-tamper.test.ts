@@ -613,6 +613,8 @@ describe('test-tamper: what needs the owner', () => {
     'turbo.json',
     'pnpm-workspace.yaml',
     'packages/testing/src/leak-gate/catalog.ts',
+    'packages/testing/test/leak-gate/schema.db.test.ts',
+    'packages/testing/test/leak-gate/database.ts',
   ])('any change to the gate file %s', SLOW, (file) => {
     expect(ownerOf({ [file]: '\n' })).toEqual([`gate-file ${file}`]);
   });

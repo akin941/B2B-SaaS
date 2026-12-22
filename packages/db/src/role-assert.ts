@@ -204,8 +204,18 @@ export class AllowedRoleSettingsError extends Error {
   override readonly name = 'AllowedRoleSettingsError';
 }
 
-/** Settings that decide which tenant or role a query runs as, or what its names resolve to. */
-const NEVER_ALLOWED = ['row_security', 'role', 'session_authorization', 'search_path'];
+/**
+ * Settings that decide which tenant or role a query runs as, what its names resolve to, or which
+ * code is loaded into the session.
+ */
+const NEVER_ALLOWED = [
+  'row_security',
+  'role',
+  'session_authorization',
+  'search_path',
+  'session_preload_libraries',
+  'local_preload_libraries',
+];
 const SETTING = /^([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*)=/;
 
 /** A copy of the option, or a throw. Messages carry names only, never values. */
@@ -239,7 +249,8 @@ interface Row {
  * Throws `RuntimeRoleError`, naming every failed property, unless the current role is safe.
  * `allowedRoleSettings` lists the stored settings the deployment expects, each as the exact
  * `name=value` entry of `pg_db_role_setting`. `app.*`, `row_security`, `role`,
- * `session_authorization` and `search_path` can never be listed (`AllowedRoleSettingsError`).
+ * `session_authorization`, `search_path`, `session_preload_libraries` and
+ * `local_preload_libraries` can never be listed (`AllowedRoleSettingsError`).
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,

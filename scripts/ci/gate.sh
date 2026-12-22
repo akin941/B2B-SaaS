@@ -2,6 +2,7 @@
 # The PR gate. CI runs these same steps, one job per step or two, so local and CI results agree.
 # Usage: gate.sh [step...]   (no argument: every step, in the order of ALL_STEPS)
 # Every requested step runs even after a failure; any failure makes the exit code non-zero.
+# The `db` step needs Docker: it runs when named, and by default only with GATE_DB=1.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -13,6 +14,8 @@ export TURBO_FORCE=true
 node scripts/ci/pnpm-env.ts
 
 ALL_STEPS=(install typecheck lint format boundaries test secret-scan dependency-policy sbom)
+KNOWN_STEPS=("${ALL_STEPS[@]}" db)
+if [ "${GATE_DB:-}" = 1 ]; then ALL_STEPS+=(db); fi
 
 run_step() {
   case "$1" in
@@ -26,6 +29,11 @@ run_step() {
     secret-scan) pnpm run gitleaks:install && pnpm run secret-scan ;;
     dependency-policy) pnpm run dependency-policy ;;
     sbom) pnpm run sbom:generate ;;
+    db)
+      pnpm run db:up &&
+        pnpm run test:db &&
+        pnpm run db:check --base "${DB_CHECK_BASE:-origin/next}"
+      ;;
     # A name no branch handles must never count as a pass.
     *) return 2 ;;
   esac
@@ -39,11 +47,11 @@ fi
 # Reject a misspelled step before running anything: it must never count as a pass.
 for step in "${steps[@]}"; do
   known=false
-  for name in "${ALL_STEPS[@]}"; do
+  for name in "${KNOWN_STEPS[@]}"; do
     if [ "$step" = "$name" ]; then known=true; fi
   done
   if [ "$known" = false ]; then
-    echo "gate: unknown step '$step' (known: ${ALL_STEPS[*]})" >&2
+    echo "gate: unknown step '$step' (known: ${KNOWN_STEPS[*]})" >&2
     exit 2
   fi
 done

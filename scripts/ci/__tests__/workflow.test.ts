@@ -17,6 +17,7 @@ interface Step {
 }
 interface Job {
   name?: string;
+  env?: Record<string, string>;
   needs?: string[];
   if?: string;
   uses?: string;
@@ -57,6 +58,7 @@ const COMMANDS: Record<string, string> = {
   'ci-selftest': 'pnpm run test:root',
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
+  'db-integration': 'bash scripts/ci/db-integration.sh',
 };
 /** Jobs that compare commits: they need the history and the two ends of the pull request. */
 const COMPARING = ['secret-scan', 'supply-chain'];
@@ -171,6 +173,13 @@ function problems(files: Files): string[] {
     report.env?.['BASE_SHA'] !== ENDS.BASE_SHA
   ) {
     found.push('promotion-guard: report step');
+  }
+
+  const database = ci.jobs['db-integration'];
+  // The migration check needs the history, and the teardown deletes only a -ci project.
+  if (database?.steps?.[0]?.with?.['fetch-depth'] !== 0) found.push('db-integration: history');
+  if (!database?.env?.['COMPOSE_PROJECT_NAME']?.endsWith('-ci')) {
+    found.push('db-integration: project name');
   }
 
   const gate = ci.jobs['gate'];
@@ -325,6 +334,34 @@ describe('workflow structure', () => {
       /( {2}promotion-guard:[\s\S]*?)fetch-depth: 0/,
       'fetch-depth: 1',
       'promotion-guard: history',
+    ],
+    [
+      'a shallow database checkout',
+      CI,
+      /(?<=\n {2}db-integration:[\s\S]*?)fetch-depth: 0/,
+      'fetch-depth: 1',
+      'db-integration: history',
+    ],
+    [
+      'a database job on a developer project',
+      CI,
+      'aibos-ci',
+      'aibos',
+      'db-integration: project name',
+    ],
+    [
+      'a database job that checks nothing',
+      CI,
+      'run: bash scripts/ci/db-integration.sh',
+      "run: 'true'",
+      'db-integration: command',
+    ],
+    [
+      'a database job dropped from gate.needs',
+      CI,
+      ', db-integration]',
+      ']',
+      'db-integration: missing from gate.needs',
     ],
     ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
     [

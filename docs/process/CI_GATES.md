@@ -13,9 +13,13 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `secret-scan` ve `supply-chain` (bağımlılık politikası ve SBOM) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM) ve `db-integration` (veritabanı testleri ve migration denetimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
 
 `push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
+
+## `db-integration`
+
+`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db` ve `pnpm db:check --base <hedef dal>` koşar (`push` koşumlarında `origin/next`), hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
 ## `promotion-guard`
 
@@ -89,6 +93,8 @@ pnpm install --frozen-lockfile     # önce: pnpm run kendiliğinden kurmaz
 pnpm gate                          # tüm adımlar
 bash scripts/ci/gate.sh lint format   # seçili adımlar
 ```
+
+Veritabanı adımı Docker ister; `GATE_DB=1 pnpm gate` ile veya `bash scripts/ci/gate.sh db` ile koşar (karşılaştırma tabanı `DB_CHECK_BASE`, varsayılan `origin/next`).
 
 CI aynı betiği kullanır. Betik Turborepo'yu her zaman zorlar (`TURBO_FORCE=true`) ve CI önbellek saklamaz; başka bir commit'in sonucu kanıt sayılmaz.
 

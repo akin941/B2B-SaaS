@@ -207,6 +207,55 @@ const violations: Violation[] = [
     },
     links: [['packages/authz', 'packages/identity']],
   },
+  ...['migrate', 'test-support'].flatMap((subpath): Violation[] => {
+    const rule = `db-${subpath}-restricted`;
+    const specifier = `@aibos/db/${subpath}`;
+    return [
+      {
+        title: `module -> ${specifier}`,
+        rule,
+        files: { 'modules/crm/src/violation.ts': imports(specifier) },
+        links: [['modules/crm', 'packages/db']],
+      },
+      {
+        title: `package -> ${specifier}`,
+        rule,
+        files: { 'packages/identity/src/violation.ts': imports(specifier) },
+        links: [['packages/identity', 'packages/db']],
+      },
+      {
+        title: `script -> ${subpath} by relative path`,
+        rule,
+        files: {
+          'scripts/violation.ts': imports(`../packages/db/src/${subpath}/index.ts`),
+        },
+      },
+      {
+        title: `the root entry of db re-exporting ${subpath}`,
+        rule,
+        files: { 'packages/db/src/index.ts': reexports(`./${subpath}/index.ts`) },
+      },
+    ];
+  }),
+  {
+    title: 'apps/server -> @aibos/db/test-support',
+    rule: 'db-test-support-restricted',
+    files: { 'apps/server/src/violation.ts': imports('@aibos/db/test-support') },
+    links: [['apps/server', 'packages/db']],
+  },
+  {
+    title: 'undeclared deep import of @aibos/db',
+    rule: 'no-deep-import',
+    files: { 'packages/identity/src/violation.ts': imports('@aibos/db/src/role-assert.ts') },
+    links: [['packages/identity', 'packages/db']],
+  },
+  {
+    title: 'relative deep import beside a declared subpath',
+    rule: 'no-deep-import',
+    files: {
+      'apps/server/src/violation.ts': imports('../../../packages/db/src/migrate/run.ts'),
+    },
+  },
   {
     title: "relative import of another package's public entry",
     rule: 'no-relative-cross-package',
@@ -273,6 +322,15 @@ const violations: Violation[] = [
     },
     links: [['modules/crm', 'packages/ai-core']],
   })),
+];
+
+/** Who may use the subpath entries of packages/db. */
+const SUBPATH_IMPORTS: [file: string, specifier: string, from?: string][] = [
+  ['apps/server/src/migrate-step.ts', '@aibos/db/migrate', 'apps/server'],
+  ['packages/testing/src/scratch.ts', '@aibos/db/migrate', 'packages/testing'],
+  ['packages/testing/src/scratch-db.ts', '@aibos/db/test-support', 'packages/testing'],
+  ['modules/crm/src/scratch.test.ts', '@aibos/db/test-support', 'modules/crm'],
+  ['scripts/ci/check-migrations/extra.ts', '../../../packages/db/src/test-support/index.ts'],
 ];
 
 /** Allowed directions: the rules must not reject these. */
@@ -373,6 +431,17 @@ describe('boundary check', () => {
     }
     declareDependency('modules/crm', 'packages/testing');
     write('modules/crm/src/allowed.test.ts', imports('@aibos/testing'));
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('allows the declared subpaths of db from their permitted users', () => {
+    reset();
+    for (const [file, specifier, from] of SUBPATH_IMPORTS) {
+      if (from !== undefined) declareDependency(from, 'packages/db');
+      write(file, imports(specifier));
+    }
     const { status, output } = boundaries();
     expect(output).toContain('no dependency violations found');
     expect(status).toBe(0);

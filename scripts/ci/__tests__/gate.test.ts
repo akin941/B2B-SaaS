@@ -44,12 +44,15 @@ const COMMANDS = [
   'run sbom:generate',
 ];
 
-function gate(fail = '', steps: string[] = []) {
+function gate(fail = '', steps: string[] = [], gateDb = '') {
   writeFileSync(join(scratch, 'calls'), '');
   const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), ...steps], {
     env: {
       FAIL: fail,
       TURBO_FORCE: 'false',
+      // The suite itself may run under `GATE_DB=1 pnpm gate`.
+      GATE_DB: gateDb,
+      DB_CHECK_BASE: '',
       PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
     },
   });
@@ -173,6 +176,28 @@ describe('gate.sh', () => {
       expect(calls).toEqual([]);
     },
   );
+
+  const DB_COMMANDS = ['run db:up', 'run test:db', 'run db:check --base origin/next'];
+
+  it('runs the database step last when GATE_DB=1', () => {
+    const { status, stdout, calls } = gate('', [], '1');
+    expect(status).toBe(0);
+    expect(calls).toEqual([...COMMANDS, ...DB_COMMANDS].map((command) => `${command} force=true`));
+    expect(stdout).toContain('gate: PASSED (7 steps)');
+  });
+
+  it.each(['db:up', 'test:db', 'db:check'])('fails the database step when %s fails', (command) => {
+    const { status, stdout } = gate(command, [], '1');
+    expect(status).toBe(1);
+    expect(stdout).toContain('gate: db FAIL (exit 3)');
+    expect(stdout).toContain('gate: FAILED (db)');
+  });
+
+  it('runs the database step when it is named, without GATE_DB', () => {
+    const { status, calls } = gate('', ['db']);
+    expect(status).toBe(0);
+    expect(calls).toHaveLength(DB_COMMANDS.length);
+  });
 
   it('refuses an unknown step without running anything', () => {
     const { status, calls } = gate('', ['lint', 'tset']);

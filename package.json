@@ -27,7 +27,9 @@
     "db:up": "scripts/dev/db up",
     "db:down": "scripts/dev/db down",
     "db:reset": "scripts/dev/db reset",
-    "test:db": "pnpm --filter @aibos/db test:db"
+    "test:db": "pnpm --filter @aibos/db test:db",
+    "db:migrate": "node packages/db/src/migrate/cli.ts",
+    "db:check": "node scripts/ci/check-migrations/main.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

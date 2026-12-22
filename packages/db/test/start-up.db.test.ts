@@ -3,7 +3,7 @@ import { Secret } from '@aibos/config';
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
 import { sql } from 'kysely';
-import type pg from 'pg';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, DbCheckError, RuntimeRoleError, type DbConfig } from '../src/bootstrap/index.ts';
 import type { Db } from '../src/index.ts';
@@ -79,6 +79,20 @@ describe('start-up', () => {
     expect((await refused(wrong)).message).toContain('28P01');
     expect((await refused({ ...config, port: 1 })).message).toContain('ECONNREFUSED');
   });
+
+  // checks.test.ts has the poolers; this shows that `createDb` asks, and closes what it opened.
+  it('is refused when the setting of one client shows up at another', async () => {
+    const query = Reflect.get(pg.Client.prototype, 'query') as (...args: unknown[]) => unknown;
+    const leaking: unknown = function (this: pg.Client, ...args: unknown[]) {
+      const looks = String(args[0]).includes("current_setting('app.start_up_probe'");
+      return looks ? Promise.resolve({ rows: [{ pid: 1, value: 'x' }] }) : query.apply(this, args);
+    };
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(leaking as never);
+    const error = await refused(configFor(scratch.name, { via: 'direct' }));
+    vi.restoreAllMocks();
+    expect(error.check).toBe('session-isolation');
+    await (await createDb(configFor(scratch.name, { via: 'direct' }))).close();
+  });
 });
 
 describe('a role of its own', () => {
@@ -130,6 +144,16 @@ describe('a role of its own', () => {
     await expect(createDb({ ...own(), allowedRoleSettings: ['row_security=off'] })).rejects.toThrow(
       'may never be allowed',
     );
+  });
+
+  // No pooler here to reset the connection: only SET LOCAL ends the context.
+  it('passes the repeated check on a used connection, which keeps no tenant', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const db = await start({ poolSize: 1 });
+    for (let i = 0; i < 3; i++) {
+      await db.withTenantTx(contextOf(db), visibleTenants);
+      vi.advanceTimersByTime(60_000);
+    }
   });
 
   // BYPASSRLS works at once, also on a connection that is already open.

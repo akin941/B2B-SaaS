@@ -1,6 +1,6 @@
 # CI Kapıları
 
-İş akışı: `.github/workflows/ci.yml`. Her `pull_request` (hedef `next` veya `main`) ve her `push` için koşar.
+İş akışı: `.github/workflows/ci.yml`. Her `pull_request` (hedef `next` veya `main`) ve her `push` için koşar. `push` koşumları iptal edilmez ve sırada birbirinin yerini almaz (bir commit'i gören tek koşum olabilir); yalnız eskiyen PR koşumları iptal edilir.
 
 ## Branch protection'ın isteyeceği durum kontrolleri
 
@@ -13,7 +13,7 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `secret-scan` ve `supply-chain` (bağımlılık politikası ve SBOM) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
 
 `push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
 
@@ -27,11 +27,65 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 
 **Hangi kurallarla:** hem PR'ın hem hedef dalın listesi ve betikleriyle; ikisi de geçmelidir. Hedef dalda kapı dosyalarından biri yoksa (ilk terfi dahil) onay şarttır.
 
-`main` dışındaki PR'larda iş `promotion-guard (not applicable)` adıyla görünür, engel oluşturmaz ve kritik yolları iş özetine (job summary) yazar. `push` koşumlarında bir şey yapmaz.
+`main` dışındaki PR'larda iş `promotion-guard (not applicable)` adıyla görünür, engel oluşturmaz ve kritik yolları iş özetine (job summary) yazar (`report-critical.sh`; varsa hedef daldaki kopyası koşar). Sınıflandırma hem PR'ın hem hedef commit'in listesiyle yapılır; sınıflandırılamayan değişiklik kritik sayılır. `push` koşumlarında bir şey yapmaz.
+
+## Sır taraması (`secret-scan`)
+
+`scripts/ci/secret-scan.ts`; motor sabit sürümlü `gitleaks` (MIT, `scripts/ci/gitleaks.ts`). Sürüm arşivi her kullanımdan önce SHA-256 ile doğrulanır; arşiv yoksa veya özet tutmuyorsa kırmızıdır. Tarama ağa çıkmaz; indirme yalnız `pnpm gitleaks:install` ile olur (token gerekmez).
+
+- **Ne okunur:** izlenen dosyalar (index ve çalışma ağacı) ve aralıktaki her commit'in eklediği veya değiştirdiği dosyalar, dosya adları, commit mesajı ve commit başlığı (author/committer adı ve e-postası), aralıktaki commit'leri gösteren annotated tag'lerin mesajı. Eklenip sonra silinen sır da bulgudur. İçerik git'ten doğrudan okunur: `.gitattributes`, `.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow` yorumu ve gitleaks'in dosya adı istisnaları taramayı etkilemez. gitleaks büyük dosyayı parça parça okurken sınırdaki değeri kaçırdığı için içerik ona 48 KB'lık, 8 KB örtüşen parçalar halinde verilir.
+- **Aralık** (`git-range.ts`): PR'da `base..head`; `next`/`main` push'unda bütün geçmiş (squash commit mesajı dahil); diğer dallarda ve yerelde `next` ile ortak atadan itibaren; o da yoksa bütün geçmiş. `push` olayında ayrıca `github.event.before` klonda varsa ondan itibaren olan commit'ler de okunur. Sığ (shallow) klon veya bilinmeyen ref hatadır.
+- **Kurallar:** `secret-rules.toml` (depo kuralları; her birinin testte pozitif örneği vardır) ve ayrıca gitleaks'in varsayılan kuralları. Parola adları (`PGPASSWORD`, `*_PASSWORD`, `password:`, `*_PASS`, `pwd`), SQL `PASSWORD '…'` ve `Authorization: Basic/Bearer` 8 karakterden itibaren aranır; `<password>`, `changeme`, `example`, `${…}` gibi yer tutucular bulgu değildir. `.env*` (`.env.example` dışında) ve `.secrets/` altındaki dosyalar da bulgudur.
+- **Çıktı** değeri hiçbir zaman yazmaz: dosya, satır, commit, kural.
+- **Sınırlar:** sıkıştırılmış veya şifrelenmiş içerik açılmaz. Öneksiz belirteçler (ör. Cloudflare, Hetzner) yalnız yanlarındaki addan tanınır. 8 KB'tan uzun tek bir değer parça sınırında bölünebilir. Tag push'u bu iş akışını başlatmaz: eski bir commit'e sonradan eklenen tag'in mesajı ancak bütün geçmiş taramasında okunur.
+
+**İstisna eklemek** (yalnız yanlış alarm için): `node scripts/ci/secret-scan.ts --hashes` çıktısındaki özetle `scripts/ci/secret-allowlist.txt` dosyasına `<yol> <kural> <sha256> <gerekçe>` satırı eklenir (commit mesajı için yol `commit-message`). Yalnız yol veya yalnız kural istisnası yoktur; izlenen dosyalarda ve geçmişte hiçbir bulguya uymayan satır kırmızıdır. `forbidden-file` bulgusunun istisnası yoktur.
+
+## Bağımlılık politikası (`dependency-policy`)
+
+`scripts/ci/dependency-policy.ts`:
+
+- **Ortam:** ayarları ezen `pnpm_config_*` / `npm_config_*` değişkeni varsa kırmızı (`gate.sh` bunu her adımdan önce de denetler).
+- **pnpm ayarları** (dosyada ve etkin yapılandırmada): `minimumReleaseAge` ≥ 4320 ve strict, `saveExact`, `strictDepBuilds`, `blockExoticSubdeps: true`, `trustPolicy: no-downgrade`, `verifyDepsBeforeRun: error` (`pnpm run` kendiliğinden kurup lockfile'ı düzeltemez). `pnpm-workspace.yaml` yalnız izinli anahtarları taşır (`pnpm-env.ts` içindeki `WORKSPACE_KEYS`); başka her anahtar kırmızıdır. `allowBuilds` ve `patchedDependencies` girdisi gerekçe yorumu ister; yama dosyası `patches/` altında olmalıdır. `.pnpmfile.*` yasaktır. Ortamda `verify_deps_before_run` yalnız `false` veya `error` olabilir.
+- **Belirteçler:** dış bağımlılık tam sürüm, workspace bağımlılığı `workspace:*`.
+- **Lockfile:** manifestlerle uyumlu; her paket npm registry'den ve sha512 özetli.
+- **Lisans:** `license-allowlist.json`. Listede olmayan veya bilinmeyen lisans kırmızı. İstisna paket adı, tam sürüm, lisans ve gerekçe ister; MPL yalnız `devOnly` (gönderilmeyen geliştirme aracı) olabilir ve üretim bağımlılığı çıkarsa kırmızıdır. Lockfile'da olup bu platformda kurulmayan her paketin `exceptions` içinde adı, tam sürümü, lisansı ve gerekçesiyle bir girdisi olmalıdır (`lightningcss` platform derlemeleri için tek `family` girdisi); çıktı bunları tek tek listeler. Audit koştuğunda bu lisanslar registry'den (`pnpm view`) doğrulanır; alınamazsa kırmızıdır. `packageManager` veya bir aracın sürümü yükseltildiğinde girdiler de güncellenir.
+- **Bilinen açıklar:** `pnpm audit`, `high` ve `critical` kırmızı. Manifest, lockfile, `.npmrc`, lisans listesi veya istisna dosyası değiştiyse (ve aralık bütün geçmişse) koşar; koşmadığında çıktıda `audit NOT RUN` yazar. Registry'ye ulaşılamazsa kırmızıdır. Gecelik koşum H-05'te eklenecek. İstisna: `audit-exceptions.txt` içinde `<GHSA> <YYYY-AA-GG> <gerekçe>`; süresi geçen, 90 günden uzun veya artık raporda olmayan bir açığa ait satır kırmızıdır.
+- **Çıktı:** URL içindeki kullanıcı bilgisi maskelenir; tam sürüm olmayan belirteç yazılmaz.
+- **Rapor:** bağımlılık değiştiren commit'leri listeler, `chore(deps)` olmayanları işaretler (engellemez).
+
+## SBOM
+
+`pnpm sbom:generate` CycloneDX dosyasını `dist/sbom/ai-business-os.cdx.json` olarak yazar; boş, okunamayan veya `apps/*` üretim bağımlılıklarından biri eksik dosya kırmızıdır. CI `sbom` adlı artifact olarak yükler. İmzalı imaj SBOM'u H-12'dedir.
+
+## Modül sınırını atlatan yüklemeler
+
+`apps/**`, `packages/**`, `modules/**` içinde ESLint şunları reddeder: değişkenli `import()`/`require`, doğrudan çağrı dışında `require`, `node:module`/`vm`/`worker_threads`/`child_process`, `createRequire`, `getBuiltinModule`, `eval`, `new Function`, `new Worker`. Bu dizinlerde `eslint-disable` yorumları **hiçbir kural için** çalışmaz (`noInlineConfig`); gerçek bir ihtiyaç `eslint.config.js` değişikliğiyle (kritik yol) karşılanır. Bu bir statik denetimdir, sandbox değildir: takma adla erişim (ör. `const p = process`) yakalanmayabilir. `boundaries` adımı ayrıca denetlenmeyen üretilmiş klasörlerde izlenen kaynak dosyayı reddeder.
+
+## Kalan riskler (tedarik zinciri kapıları)
+
+- Tarama push'tan sonra koşar: sızan sır artık herkese açıktır; silmek yetmez, **iptal edilip yenilenmelidir**.
+- İzin listesi değerin SHA-256 özetini yayımlar; kısa bir parolanın özeti tahmin edilebilir. Listeye eklemeden önce değeri iptal edin.
+- Kodlanmış, bölünmüş veya sıkıştırılmış sırlar kaçabilir.
+- Bir paket lisansını yanlış beyan edebilir.
+- Sonradan yayımlanan açıklar, gecelik koşum (H-05) gelene kadar görülmez.
+- Depo sahibi GitHub'ın kendi secret scanning ve push protection ayarlarını depo ayarlarından açmalıdır.
+
+## İstisnaları kim onaylar
+
+Kurallar, izin listeleri, istisna dosyaları ve kapı betikleri `scripts/ci/**` altındadır, yani kritik yoldur: değişiklik ayrı güvenlik incelemesi ister ve `main`'e yalnız depo sahibinin `owner-approved` etiketiyle geçer. PR'da kapılar **PR'ın kendi** betik ve kural dosyalarıyla koşar: bir PR kendi kapısını değiştirebilir; kapı dosyalarının kritik yol olmasının nedeni budur.
+
+## Kurtarma
+
+Bir koruyucu betiğin adı değiştirilirse veya bozuk bir koruyucu `main`'e ulaşırsa onay yolu kilitlenir. Bu durumda yalnız depo sahibi, branch protection ayarından zorunlu kontrolü geçici olarak kaldırabilir ve işin hemen ardından geri koymalıdır. Yeniden adlandırma iki terfide yapılır: önce yenisi eklenir, sonra eskisi kaldırılır.
 
 ## Yerelde çalıştırma
 
+Taze bir klonda ilk `pnpm test`, sabit sürümlü gitleaks arşivini github.com'dan indirir (SHA-256 ile doğrulanır, `node_modules/.cache/gitleaks/` altında kalır). Ağ yoksa arşivi başka bir yerden getirip `GITLEAKS_ARCHIVE=<yol>` verin; özet yine doğrulanır.
+
+
 ```sh
+pnpm install --frozen-lockfile     # önce: pnpm run kendiliğinden kurmaz
 pnpm gate                          # tüm adımlar
 bash scripts/ci/gate.sh lint format   # seçili adımlar
 ```

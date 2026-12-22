@@ -9,9 +9,11 @@ on:
   push:
     branches: ['**']
 
+# A push run is never cancelled and never replaced in the queue: it may be the only run that sees a
+# commit. Only superseded pull request runs are cancelled.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -64,6 +66,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The self-tests run the gates on this repository, which refuse a shallow clone.
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/gate.sh test
@@ -75,15 +79,53 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The self-tests run the gates on this repository, which refuse a shallow clone.
+          fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
       - run: pnpm run test:root
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh secret-scan
+
+  supply-chain:
+    name: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh dependency-policy sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/sbom/ai-business-os.cdx.json
+          if-no-files-found: error
 
   gate:
     # A push run must not publish a check named `gate`: it tests the branch, not the merge
     # result, and could stand in for the pull request's own check.
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
-    needs: [typecheck, lint, boundaries, test, ci-selftest]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -122,18 +164,18 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      # Into any other branch: only tell the reviewer what is critical. Never blocks.
+      # Into any other branch: only tell the reviewer what is critical. Never blocks. The base
+      # commit's copy of the report runs when there is one.
       - if: github.event_name == 'pull_request' && github.base_ref != 'main'
         run: |
-          {
-            echo '### Critical paths'
-            echo '```json'
-            if ! git diff --name-only --no-renames --ignore-submodules=none -z HEAD^1 HEAD |
-              tr '\0' '\n' | node scripts/ci/classify-critical.ts; then
-              echo 'could not classify this change'
-            fi
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          script=scripts/ci/report-critical.sh
+          base="$(mktemp -d)"
+          if git show "$BASE_SHA:$script" > "$base/report.sh" 2>/dev/null; then
+            script="$base/report.sh"
+          fi
+          bash "$script" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
       # The runner of the base commit is started from here: a pull request that replaces the
       # runner in the checkout must still face it. This file itself comes from the pull request.
       - if: github.event_name == 'pull_request' && github.base_ref == 'main'

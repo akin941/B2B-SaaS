@@ -9,11 +9,14 @@ scripts/ci/**
 **/vitest.config.*
 **/vitest.workspace.*
 **/vite.config.*
-eslint.config.*
+**/eslint.config.*
 **/tsconfig*.json
-.prettierrc*
-.prettierignore
-.gitignore
+**/.prettierrc*
+**/.prettierignore
+**/.gitignore
+# Read by gitleaks if present; the secret scan runs away from them.
+**/.gitleaks.toml
+**/.gitleaksignore
 .node-version
 **/turbo.json
 **/package.json

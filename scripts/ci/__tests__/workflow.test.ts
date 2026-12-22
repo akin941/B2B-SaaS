@@ -22,8 +22,10 @@ interface Job {
   uses?: string;
   permissions?: Record<string, string> | string;
   steps?: Step[];
+  env?: Record<string, string>;
 }
 interface Workflow {
+  concurrency?: unknown;
   on: Record<string, { types?: string[]; branches?: string[] } | null>;
   permissions?: Record<string, string> | string;
   jobs: Record<string, Job>;
@@ -53,6 +55,23 @@ const COMMANDS: Record<string, string> = {
   boundaries: 'bash scripts/ci/gate.sh boundaries',
   test: 'bash scripts/ci/gate.sh test',
   'ci-selftest': 'pnpm run test:root',
+  'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
+  'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
+};
+/** Jobs that compare commits: they need the history and the two ends of the pull request. */
+const COMPARING = ['secret-scan', 'supply-chain'];
+const ENDS = {
+  BASE_SHA: '${{ github.event.pull_request.base.sha }}',
+  HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+};
+const COMPARED: Record<string, Record<string, string>> = {
+  'secret-scan': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
+  'supply-chain': ENDS,
+};
+const CONCURRENCY = {
+  group:
+    "ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+  'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
 };
 
 const real: Files = Object.fromEntries(
@@ -115,6 +134,9 @@ function problems(files: Files): string[] {
   });
   if (triggers !== expected) found.push('triggers');
 
+  // A push run that is cancelled or replaced in the queue is a commit nobody scanned.
+  if (JSON.stringify(ci.concurrency) !== JSON.stringify(CONCURRENCY)) found.push('concurrency');
+
   const needs = ci.jobs['gate']?.needs ?? [];
   for (const [id, job] of Object.entries(ci.jobs)) {
     if (NAMES[id] !== undefined) {
@@ -132,6 +154,23 @@ function problems(files: Files): string[] {
   }
   for (const id of Object.keys(COMMANDS)) {
     if (!ci.jobs[id]) found.push(`${id}: job is gone`);
+  }
+
+  for (const id of ['test', 'ci-selftest', ...COMPARING]) {
+    if (ci.jobs[id]?.steps?.[0]?.with?.['fetch-depth'] !== 0) found.push(`${id}: history`);
+  }
+  for (const id of COMPARING) {
+    const job = ci.jobs[id];
+    if (JSON.stringify(job?.env) !== JSON.stringify(COMPARED[id]))
+      found.push(`${id}: compared commits`);
+  }
+  const report = ci.jobs['promotion-guard']?.steps?.[2];
+  if (
+    !report?.run?.includes('git show "$BASE_SHA:$script"') ||
+    !report.run.includes('bash "$script" >> "$GITHUB_STEP_SUMMARY"') ||
+    report.env?.['BASE_SHA'] !== ENDS.BASE_SHA
+  ) {
+    found.push('promotion-guard: report step');
   }
 
   const gate = ci.jobs['gate'];
@@ -176,7 +215,10 @@ function problems(files: Files): string[] {
 /** The real files with one piece of text replaced; fails if the text is not there. */
 function broken(file: string, from: string | RegExp, to: string): Files {
   const text = real[file] ?? '';
-  const changed = text.replace(from, () => to);
+  // A first capture group is kept: it anchors the match to one job.
+  const changed = text.replace(from, (...match: unknown[]) =>
+    typeof match[1] === 'string' ? match[1] + to : to,
+  );
   expect(changed, String(from)).not.toBe(text);
   return { ...real, [file]: changed };
 }
@@ -280,7 +322,7 @@ describe('workflow structure', () => {
     [
       'a shallow guard checkout',
       CI,
-      'fetch-depth: 0',
+      /( {2}promotion-guard:[\s\S]*?)fetch-depth: 0/,
       'fetch-depth: 1',
       'promotion-guard: history',
     ],
@@ -289,8 +331,8 @@ describe('workflow structure', () => {
       'a needed job with no expected command',
       CI,
       '  gate:\n',
-      "  secret-scan:\n    name: secret-scan\n    runs-on: x\n    steps:\n      - run: 'true'\n  gate:\n",
-      'secret-scan: no expected command',
+      "  other-scan:\n    name: other-scan\n    runs-on: x\n    steps:\n      - run: 'true'\n  gate:\n",
+      'other-scan: no expected command',
     ],
     [
       'no base copy of the guard',
@@ -312,6 +354,77 @@ describe('workflow structure', () => {
       "base_ref != 'main'",
       "base_ref == 'main'",
       'promotion-guard: step condition',
+    ],
+    [
+      'a hollow secret scan',
+      CI,
+      'run: bash scripts/ci/gate.sh secret-scan',
+      "run: 'true'",
+      'secret-scan: command',
+    ],
+    [
+      'a supply chain job without the policy',
+      CI,
+      'gate.sh dependency-policy sbom',
+      'gate.sh sbom',
+      'supply-chain: command',
+    ],
+    ['a secret scan outside gate', CI, ', secret-scan, ', ', ', 'secret-scan: missing from gate'],
+    [
+      'a shallow secret scan',
+      CI,
+      /( {2}secret-scan:[\s\S]*?)fetch-depth: 0\n/,
+      '',
+      'secret-scan: history',
+    ],
+    [
+      'a supply chain job that compares something else',
+      CI,
+      /( {2}supply-chain:[\s\S]*?)HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/,
+      '',
+      'supply-chain: compared commits',
+    ],
+    [
+      'an artifact action pinned to a tag',
+      CI,
+      /upload-artifact@[0-9a-f]{40}/,
+      'upload-artifact@v7',
+      'unpinned actions/upload-artifact@v7',
+    ],
+    [
+      'a report without the base copy',
+      CI,
+      'git show "$BASE_SHA:$script"',
+      'git show "HEAD:$script"',
+      'promotion-guard: report step',
+    ],
+    [
+      'shallow self-tests',
+      CI,
+      /( {2}ci-selftest:[\s\S]*?)fetch-depth: 0\n/,
+      '',
+      'ci-selftest: history',
+    ],
+    [
+      'cancelled push runs',
+      CI,
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+      'cancel-in-progress: true',
+      'concurrency',
+    ],
+    [
+      'push runs that share a queue',
+      CI,
+      'github.run_id || github.ref',
+      'github.ref || github.ref',
+      'concurrency',
+    ],
+    [
+      'a secret scan without the previous head',
+      CI,
+      'BEFORE_SHA: ${{ github.event.before }}',
+      "BEFORE_SHA: ''",
+      'secret-scan: compared commits',
     ],
     ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
   ])('rejects %s', (_, file, from, to, message) => {

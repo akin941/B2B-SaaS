@@ -15,7 +15,7 @@ pnpm db:down    # durdurur; veri kalır
 - PostgreSQL 18: `127.0.0.1:55432`, veritabanı `aibos`.
 - PgBouncer (transaction mode): `127.0.0.1:56432`; yalnız `app_runtime` ve `app_auth` bağlanabilir (veritabanı adı olduğu gibi iletilir).
 - Port ve proje adı: `compose/.env.example` dosyasını `compose/.env` olarak kopyalayın.
-- TLS'i araya girip açan bir proxy arkasındaysanız imaj derlemesi için `AIBOS_BUILD_CA_FILE` verin. Dosya varsayılan CA paketinin **yerine geçer**; tam bir paket olmalıdır (genel CA'lar + proxy'ninki).
+- TLS'i araya girip açan bir proxy arkasındaysanız imaj derlemesi için `AIBOS_BUILD_CA_FILE` verin. Dosya varsayılan CA paketinin **yerine geçer**; tam bir paket olmalıdır (genel CA'lar + proxy'ninki). Verilmezse imajın kendi CA paketi kullanılır (depodaki boş `pgbouncer/no-extra-ca` dosyası "ek CA yok" demektir).
 
 ## Migration yazma, uygulama ve denetleme
 

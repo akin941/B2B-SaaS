@@ -54,6 +54,7 @@ describe('tracked files the boundary check does not read', () => {
   it('passes on this repository', () => {
     made = repository();
     const result = run('node', [join(ci, 'tracked-generated.ts')]);
+    expect(result.stdout).toContain('tracked-generated: PASSED');
     expect(result.status).toBe(0);
   });
 });

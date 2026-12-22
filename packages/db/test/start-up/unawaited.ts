@@ -38,7 +38,7 @@ const translated = () =>
   });
 /** The callback fails by itself while a service still has statements to send. */
 const outrun = () =>
-  db.withTenantTx(ctx, async (tx) => {
+  db.withTenantTx(ctx, (tx) => {
     void (async () => {
       try {
         await sql`SELECT pg_sleep(0.05)`.execute(tx);
@@ -48,7 +48,7 @@ const outrun = () =>
         throw new Error('late was translated');
       }
     })();
-    throw new Error('of the callback');
+    return Promise.reject(new Error('of the callback'));
   });
 
 const report = (call: Promise<unknown>) =>

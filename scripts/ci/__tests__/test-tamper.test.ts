@@ -343,6 +343,77 @@ describe('test-tamper: a test that checks less needs the owner', () => {
   });
 });
 
+describe('test-tamper: additions do not hide what a test lost', () => {
+  const one = (title: string, ...body: string[]): string =>
+    test_(`it('${title}', () => {`, ...body, '});');
+  const EXPECT = '  expect(decide()).toBe(1);';
+  const at = (content: string): Files => ({ 'src/g.test.ts': content });
+
+  it('an emptied test beside a new one with an assertion', SLOW, () => {
+    const found = compare(at(one('denies') + one('new', EXPECT)), at(one('denies', EXPECT))).result;
+    expect(found?.needsOwner).toEqual([
+      {
+        rule: 'fewer-assertions',
+        path: 'src/g.test.ts',
+        detail: "fewer assertions in 'denies'",
+      },
+    ]);
+  });
+
+  it('an early return added while another test loses one', SLOW, () => {
+    const before = one('a', EXPECT) + one('b', '  if (ci) return;', EXPECT);
+    const after = one('a', '  if (ci) return;', EXPECT) + one('b', EXPECT);
+    expect(ownerOf(at(after), at(before))).toEqual(['conditional-test src/g.test.ts']);
+  });
+
+  it('a test wrapped in a condition while another is unwrapped', SLOW, () => {
+    const wrap = (code: string) => `if (ci) {\n${code}}\n`;
+    const before = one('a', EXPECT) + wrap(one('b', EXPECT));
+    const after = wrap(one('a', EXPECT)) + one('b', EXPECT);
+    expect(ownerOf(at(after), at(before))).toEqual(['conditional-test src/g.test.ts']);
+  });
+
+  it('but not a test moved within the file', SLOW, () => {
+    const a = one('a', EXPECT, EXPECT);
+    const b = one('b', '  if (ci) return;', EXPECT);
+    expect(ownerOf(at(`describe('s', () => {\n${b}${a}});\n`), at(a + b))).toEqual([]);
+  });
+
+  it('nor another test under a title that is used twice', SLOW, () => {
+    const before = one('same', EXPECT, EXPECT);
+    expect(ownerOf(at(one('same') + before), at(before))).toEqual([]);
+  });
+});
+
+describe('test-tamper: options of a helper', () => {
+  const made = (line: string): Files => ({
+    'src/q.test.ts': test_(
+      "import { testQuery } from '@aibos/testing';",
+      "import * as h from './test-helpers.ts';",
+      "import { it } from 'vitest';",
+      line,
+    ),
+  });
+
+  it.each([
+    ['a page', "testQuery('q', { skip: 10, take: 5 });"],
+    ['a page of a namespace helper', "h.testQuery('q', { skip: 0 });"],
+    ['a negative number', "testQuery('q', { only: -1 });"],
+    ['a named number', "const skip = 20;\ntestQuery('q', { skip });"],
+  ])('takes a number for no switch: %s', SLOW, (_, line) => {
+    expect(hardOf(made(line))).toEqual([]);
+  });
+
+  it.each([
+    ['true on a helper', "testQuery('q', { skip: true }, () => {});"],
+    ['a condition on a helper', "testQuery('q', { skip: !process.env.DB }, () => {});"],
+    ['a namespace framework name', "h.it('q', { skip: 1 }, () => {});"],
+    ['a number on the framework function', "it('q', { skip: 1 }, () => {});"],
+  ])('but still reports %s', SLOW, (_, line) => {
+    expect(hardOf(made(line))).toEqual(['test-switched-off src/q.test.ts']);
+  });
+});
+
 describe('test-tamper: a linked test file', () => {
   function linked(name: string) {
     const r = repo();

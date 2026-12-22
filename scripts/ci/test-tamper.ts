@@ -228,7 +228,15 @@ interface Marker {
   body: string;
 }
 
+/** What one test checks, and how often it may be left early or not run at all. */
+interface Checks {
+  assertions: number;
+  conditions: number;
+}
+
 interface Tests {
+  /** By the title of the test: several, when tests share one. */
+  byTitle: Map<string, Checks[]>;
   markers: Marker[];
   commented: string[];
   /** Titles of the tests and suites, as written. */
@@ -240,6 +248,7 @@ interface Tests {
 }
 
 const noTests = (): Tests => ({
+  byTitle: new Map(),
   markers: [],
   commented: [],
   titles: new Set(),
@@ -412,6 +421,15 @@ function conditional(node: TS.Node): boolean {
   return false;
 }
 
+function assertionsIn(node: TS.Node): number {
+  const ts = compiler();
+  let count = 0;
+  walk(node, (child) => {
+    if (ts.isCallExpression(child) && isAssertion(child.expression)) count += 1;
+  });
+  return count;
+}
+
 /** Returns that can skip what follows: not the last statement, not those of inner functions. */
 function earlyReturns(body: TS.ConciseBody): number {
   const ts = compiler();
@@ -488,25 +506,49 @@ function readTests(path: string, text: string): Tests {
     found.markers.push({ kind, title, body });
   };
   const rooted = (node: TS.Expression): Role | undefined => roleIn(node, names);
-  /** The switches an options object turns on, also one that is declared elsewhere in the file. */
-  const options = (node: TS.Expression, depth = 0): string[] => {
+  const isNumber = (node: TS.Expression, depth = 0): boolean => {
+    if (ts.isNumericLiteral(node)) return true;
+    if (ts.isPrefixUnaryExpression(node)) return isNumber(node.operand, depth);
+    const value = ts.isIdentifier(node) ? values.get(node.text) : undefined;
+    return value !== undefined && depth < 5 && isNumber(value, depth + 1);
+  };
+  /**
+   * The switches an options object turns on, also one that is declared elsewhere in the file. For a
+   * helper a number is no switch: `{ skip: 10 }` of a query helper is a page, and a hard finding has
+   * no exception.
+   */
+  const options = (node: TS.Expression, helper: boolean, depth = 0): string[] => {
     if (depth > 5) return [];
     if (ts.isIdentifier(node)) {
       const value = values.get(node.text);
-      return value ? options(value, depth + 1) : [];
+      return value ? options(value, helper, depth + 1) : [];
     }
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
-      return options(node.expression, depth + 1);
+      return options(node.expression, helper, depth + 1);
     }
     if (!ts.isObjectLiteralExpression(node)) return [];
     return node.properties.flatMap((property) => {
-      if (ts.isSpreadAssignment(property)) return options(property.expression, depth + 1);
+      if (ts.isSpreadAssignment(property)) {
+        return options(property.expression, helper, depth + 1);
+      }
       const name = property.name.getText().replace(/['"]/g, '');
-      const off =
-        ts.isPropertyAssignment(property) &&
-        property.initializer.kind === ts.SyntaxKind.FalseKeyword;
-      return OPTIONS.has(name) && !off ? [name] : [];
+      if (ts.isPropertyAssignment(property)) {
+        const value = property.initializer;
+        if (value.kind === ts.SyntaxKind.FalseKeyword) return [];
+        if (helper && isNumber(value)) return [];
+      }
+      if (helper && ts.isShorthandPropertyAssignment(property) && isNumber(property.name))
+        return [];
+      return OPTIONS.has(name) ? [name] : [];
     });
+  };
+  /** A helper imported under a test-like name, not a function of the framework. */
+  const isHelper = (callee: TS.Expression): boolean => {
+    const start = inner(callee);
+    if (!ts.isIdentifier(start)) return false;
+    if (!names.namespaces.has(start.text)) return names.helpers.has(start.text);
+    const member = start === callee ? undefined : memberName(start.parent);
+    return member !== undefined && !ROLES.has(member);
   };
 
   walk(source, (node) => {
@@ -559,7 +601,7 @@ function readTests(path: string, text: string): Tests {
       if (kind) mark(kind, title, rest);
     }
     for (const argument of node.arguments) {
-      for (const name of options(argument)) mark(name, title, rest);
+      for (const name of options(argument, isHelper(callee))) mark(name, title, rest);
       if (ts.isArrowFunction(argument) || ts.isFunctionExpression(argument)) {
         found.conditions += earlyReturns(argument.body);
         const first = argument.parameters[0]?.name;
@@ -586,7 +628,17 @@ function readTests(path: string, text: string): Tests {
         : undefined;
     if (table) found.cases += rows(table, values);
     else if (role === 'case' && last !== 'describe') found.cases += 1;
-    if (conditional(node)) found.conditions += 1;
+    const wrapped = conditional(node) ? 1 : 0;
+    found.conditions += wrapped;
+    if (role === 'case' && last !== 'describe') {
+      const checks: Checks = { assertions: 0, conditions: wrapped };
+      for (const argument of node.arguments) {
+        if (!ts.isArrowFunction(argument) && !ts.isFunctionExpression(argument)) continue;
+        checks.assertions += assertionsIn(argument.body);
+        checks.conditions += earlyReturns(argument.body);
+      }
+      found.byTitle.set(title, [...(found.byTitle.get(title) ?? []), checks]);
+    }
     const literal = node.arguments[0] && ts.isStringLiteralLike(node.arguments[0]);
     if (ts.isIdentifier(callee) && literal && node.arguments.length === 1) {
       mark('no-body', title);
@@ -629,6 +681,24 @@ function added(was: string[], now: string[]): string[] {
   });
 }
 
+/** Tests of both sides with the same title that check less, or are newly left early or wrapped. */
+function weakenedTests(old: Tests, tests: Tests): { fewer: string[]; conditional: string[] } {
+  const found = { fewer: [] as string[], conditional: [] as string[] };
+  const sorted = (list: Checks[]): number[] =>
+    list.map((checks) => checks.assertions).sort((a, b) => b - a);
+  const total = (list: Checks[]): number =>
+    list.reduce((sum, checks) => sum + checks.conditions, 0);
+  for (const [title, before] of old.byTitle) {
+    const now = tests.byTitle.get(title);
+    if (!now) continue;
+    // The most thorough against the most thorough: another test of the same title hides nothing.
+    const after = sorted(now);
+    if (sorted(before).some((count, i) => count > (after[i] ?? Infinity))) found.fewer.push(title);
+    if (total(now) > total(before)) found.conditional.push(title);
+  }
+  return found;
+}
+
 function checkTests(change: Change, was: string | undefined, now: string | undefined): void {
   const testBefore = change.status !== 'A' && TEST_FILE.test(change.from);
   if (testBefore && (change.status === 'D' || change.status === 'R')) {
@@ -653,14 +723,23 @@ function checkTests(change: Change, was: string | undefined, now: string | undef
     const detail = `${String(old.cases)} test cases before, ${String(tests.cases)} now`;
     needsOwner.push({ rule: 'fewer-tests', path: change.path, detail });
   }
-  if (tests.assertions < old.assertions) {
-    const detail = `${String(old.assertions)} assertions before, ${String(tests.assertions)} now`;
+  // Test by test where the title is on both sides, so that additions hide nothing; else the file.
+  const weakened = weakenedTests(old, tests);
+  const named = (titles: string[]): string => `in ${titles.join(', ')}`.slice(0, 200);
+  const lost = tests.assertions < old.assertions;
+  if (lost || weakened.fewer.length > 0) {
+    const detail = lost
+      ? `${String(old.assertions)} assertions before, ${String(tests.assertions)} now`
+      : `fewer assertions ${named(weakened.fewer)}`;
     needsOwner.push({ rule: 'fewer-assertions', path: change.path, detail });
   }
   // A new file weakens nothing that was there.
-  if (change.status !== 'A' && tests.conditions > old.conditions) {
-    const more = String(tests.conditions - old.conditions);
-    const detail = `${more} early return(s) or conditional test(s) added`;
+  const more = change.status === 'A' ? 0 : tests.conditions - old.conditions;
+  if (more > 0 || weakened.conditional.length > 0) {
+    const detail =
+      more > 0
+        ? `${String(more)} early return(s) or conditional test(s) added`
+        : `newly left early or conditional ${named(weakened.conditional)}`;
     needsOwner.push({ rule: 'conditional-test', path: change.path, detail });
   }
 }

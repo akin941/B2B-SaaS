@@ -32,4 +32,5 @@
 
 - H-02: paket haritası, boş paketler ve sınır denetimi; temiz klonda install, typecheck ve lint yeşil, yasak yönde import kırmızı.
 - Paket haritası [Öneri] durumundadır ve H-02 ile sabitlenir.
-- Bağımlılık ekleyen değişiklik ayrı PR'dır; sürüm sabitlenir, lisans izin verici olmalıdır.
+- Sürüm sabitlenir, lisans izin verici olmalıdır.
+- Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır `[Koordinatör kararı]`.

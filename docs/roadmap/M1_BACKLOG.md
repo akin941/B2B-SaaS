@@ -21,18 +21,19 @@ Kaynaklar: [DELIVERY_ROADMAP](DELIVERY_ROADMAP.md) · [PRD](../product/PRD.md) �
 | ☑ | Bu backlog'u onaylamak (D-112 koşullarıyla onaylandı) | Yön ve sorumluluk | H-01 öncesi | Hayır |
 | ☑ | M1'in dayandığı kararların onayı: D-020, D-026, D-029, D-046, D-047, D-049, D-053, D-060 – D-063 kabul edildi (owner, 2026-12-22); ADR'leri yazıldı (0013 – 0022) | Kod bu kararların üstüne kurulur | — | — |
 | ☑ | Depo görünürlüğü: şimdilik herkese açık (D-113). Dal koruması ücretsiz; GitHub Pro gerekmez. Tren M1'de kurulmaz | Actions dakika sınırı | — | — |
-| ☐ | Yüksek riskli PR'da insan onayının teknik yolunu seçmek. PR'lar owner kimliğiyle açılırsa GitHub'ın yazarın kendi PR'ını onaylamasına izin vermediği bilinir (kaynak dokümanlarda yok, doğrulanmalı); ajanlar için ayrı kimlik veya onay etiketi kapısı gerekir [Öneri] | "Yüksek risk insan onayı ister" kuralı uygulanabilsin | H-03 | Hayır |
+| ☐ | GitHub ayarlarında `main` ve `next` dal korumasını kurmak ve "Automatically delete head branches" seçeneğini açmak | İnsan onayının yolu karara bağlandı: görev PR'ları `next`'e birleşir; `main`'e terfi PR'ı kritik yola dokunuyorsa `promotion-guard`, owner'ın `owner-approved` etiketi olmadan geçmez ([DEVELOPMENT_WORKFLOW](../process/DEVELOPMENT_WORKFLOW.md) §0.1, [ADR-0023](../decisions/adr/0023-autonomous-development-rules.md)). Ajan oturumu depo ayarlarını yazamaz; bunları owner yapar | H-03 | Evet: geliştirme sürer; ayar yapılana kadar koruma GitHub tarafında zorlanmaz |
 | ☐ | Anthropic Console: PoC için **ayrı workspace** ve ayrı API anahtarı; **$60** harcama sınırı; mevcut bakiye ve sınır koşumdan önce doğrulanır (D-112, D-111) | Ölçüm abonelik girişiyle yapılmaz; bütçe aşılmaz | P-08 öncesi | Evet: o ana kadar sahte model |
 | ☐ | Anthropic'e yazılı soru (SaaS içinde Agent SDK; saklama koşulu; yüksek riskli alan tanımı) ([not 16](../research/notes/16-agent-sdk-openrouter-reassessment.md) §6) | Ticari netlik PoC karar kuralının ikinci ölçütü | Hemen; yanıt beklenir | Evet: teknik iş sürer, A kolu "ticari olarak doğrulanmadı" kalır |
 | ☐ | Hetzner ve Cloudflare hesapları: yalnız gerçekten deployment gerektiğinde (D-112). Yerel geliştirme bunlara bağlı değildir | Staging ve Tunnel arkasında akış denemesi | H-11, H-12 ve A5-08 zamanı gelince | Evet: M1'in büyük kısmı yerel Compose ile yürür |
 | ☐ | PoC ölçümü için referans sunucu | PoC-1 kaynak ölçümü (S15) | P-07 öncesi | Evet: staging sunucusu kullanılır [Öneri] |
-| ☐ | PoC-1 eşiklerini, N'i (eşzamanlı oturum) ve RLS performans sınırını ölçümden **önce** onaylamak | Sonuca bakıp eşik seçilmez | P-04, H-10 | Hayır |
+| ☐ | PoC-1 eşiklerini ve N'i (eşzamanlı oturum) ücretli PoC ölçümünden **önce** onaylamak | Sonuca bakıp eşik seçilmez; harcama bu onaya bağlıdır | P-04 | Hayır (harcamayı bekletir, kodlamayı değil) |
+| ☐ | RLS performans sınırını onaylamak | Sonuca bakıp eşik seçilmez | Artım sonu | Evet: iş beklemez (D-112); artım sonu kanıt paketinde sunulur `[Koordinatör kararı]` |
 | ☐ | O-13 otonomi varsayılanı | A6'nın davranışı | A6-01 öncesi | Evet: A (tüm yazmalar onaylı) |
 | ☐ | Hangi işlemlerin her zaman insan onayı istediğine örnek iş kuralları | PoC-3 risk kademeleri | A6-01 öncesi | Evet: M1'de üç action da onaylı |
 | ☐ | Erişilebilirlik hedefi WCAG 2.1 AA teyidi (PRD §6) | Arayüz kabul ölçütü | A1-08 öncesi | Evet: AA hedeflenir |
 | ☐ | Açık modelleme soruları: sahiplik değişince `owning_node_id` taşınır mı (A2); giriş öncesi `app_user` sorguları hangi DB rolüyle (A1) | [DOMAIN_MODEL](../data/DOMAIN_MODEL.md) §8 | A1-02 ve A2-03 öncesi | Evet: ADR taslağındaki öneriyle, onay PR'da |
-| ☐ | Bağımsız inceleme (ChatGPT): M1 öncesi ADR'ler; yetki modeli, tenant izolasyonu, `ProposedAction`, veri modeli tasarımı. Sır ve gerçek veri gönderilmez | Roadmap §7 | M1 öncesi; A1-01, A2-03, A6-01 öncesi | Hayır (yüksek riskli tasarım için) |
-| ☐ | Yüksek riskli PR incelemeleri (sıra: [Sıra ve paralellik](#sıra-ve-paralellik)) | Ajan incelemesi tek başına yetmez | Sürekli | Hayır |
+| ☐ | Bağımsız inceleme (ChatGPT): M1 ADR'leri; yetki modeli, tenant izolasyonu, `ProposedAction`, veri modeli tasarımı. Sır ve gerçek veri gönderilmez | Roadmap §7 | Artım sonu (A1-01, A2-03, A6-01 bunu beklemez) | Evet: iş beklemez (D-112); artım sonu kanıt paketinde sunulur, owner o noktada tenancy ve yetki paketini dış incelemeye gönderebilir `[Koordinatör kararı]` |
+| ☐ | Yüksek riskli PR incelemeleri (sıra: [Sıra ve paralellik](#sıra-ve-paralellik)) | Ajan incelemesi insan onayı sayılmaz | Artım sonu | Evet: iş beklemez (D-112); artım sonu kanıt paketinde sunulur `[Koordinatör kararı]` |
 | ☐ | M1 senaryosunu kendisi denemek; mümkünse pilot şirketten bir kullanıcıya denetmek (D-110) | Geç geri bildirim riski | A6-07 | Hayır (pilot kullanıcısı isteğe bağlı) |
 | ☐ | Aylık API harcamasını ve hız ölçümünü artım sonlarında gözden geçirmek | D-111, roadmap §8 | Her artım sonu | — |
 
@@ -102,6 +103,8 @@ Model: `Sonnet` varsayılan; `Opus` yalnız gerekçesi yazılan gerçekten zor t
 | H-11 | Staging altyapısı | OpenTofu ile küçük staging sunucusu, Cloudflare Tunnel, SSH yalnız Tunnel/Access ile, dosya tabanlı sır | Sunucuda dışarıya açık inbound port yok; kodla yeniden kurulabilir; yalnız sentetik veri | Yüksek | M | H-02 | A1 işleri | `infra/` | Sonnet |
 | H-12 | Deploy ve rollback | Image bir kez build, imzalı, SBOM; digest ile staging'e otomatik deploy; ayrı migrate adımı; mavi/yeşil; arayüz ayarı çalışma zamanında okunur | Merge sonrası staging güncellenir; sağlıksız sürüm trafik almaz; önceki digest'e tek komutla dönülür | Yüksek | M | H-11, H-07, H-04 | A1 işleri | `infra/`, `.github/` | Sonnet |
 
+> **Not (H-11, H-12 ertelendi):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
+
 ### b) PoC-0 ve PoC-1
 
 PoC kodu `poc/` altında atılacak koddur; veri seti, senaryo seti ve uyumluluk paketi kalıcıdır. Yalnız A (Agent SDK) ve D1 (kendi runtime'ımız) kolları, ikisi de Anthropic API ile. P şeridi A1–A4 ile paralel yürür.
@@ -133,6 +136,8 @@ Roadmap A1 içeriğindeki monorepo, CI, staging ve sızıntı paketinin ilk hâl
 | A1-07 | Audit tabanı ve log redaksiyonu | Append-only `audit_event`; uygulama rolünde UPDATE/DELETE yok; log'da tenant/aktör etiketi, içerik ve sır yok | UPDATE/DELETE reddedilir; canary ve sır deseni log'da bulunmaz | Yüksek | M | A1-02 | A1-05, A1-06 | `packages/audit`, `apps/server` | Sonnet |
 | A1-08 | Arayüz iskeleti | Giriş ekranı, kabuk, menü; TR/EN çeviri anahtarları; çalışma zamanı konfigürasyonu | İki fixture kullanıcısı giriş yapar; sabit metin yok; klavye ile kullanılır | Orta | M | A1-04 | A1-09 | `apps/web` | Sonnet |
 | A1-09 | Route sızıntı testi ve A1 gösterimi | Manifest'ten route test üreteci (T3); iki tenant gösterimi staging'de | A token'ı ve B kimlikleriyle 404/403, B verisi yok ve değişmemiş; filtre kaldırılınca kırmızı; fixture'sız route CI'ı kırar | Yüksek | M | A1-04, A1-05, A1-06, A1-07, H-12 | A1-08 | `packages/testing` | Sonnet |
+
+> **Not (A1-09):** A1-09'un iki-tenant gösterimi yerel Compose ortamında yapılır; H-12 bağımlılığı ve staging gösterimi ertelendi (D-112). Staging kısmı AÇIK kalır ve henüz geçilmedi olarak raporlanır.
 
 ### c2) A2 Yetki
 
@@ -284,6 +289,8 @@ Takvim tahmini yoktur. Görev durumu issue ve PR'da tutulur (roadmap §6).
 | G5 | Görev başına maliyet ve gecikme ölçülüyor | A5-03, A6-07 |
 | G6 | Akış yanıtları Cloudflare Tunnel arkasında çalışıyor | H-11, A5-08 |
 
+> **Not (G6):** G6 staging ve Cloudflare Tunnel gerektirir (H-11, A5-08). Staging ertelendiği için (D-112) G6 AÇIK kalır ve henüz geçilmedi olarak raporlanır.
+
 ### Artım kapıları (PRD story'leri ve güvenlik §12 M1 tablosu)
 
 | Kapı | Metin (özet, kaynaktaki maddeler) | Teslim eden |
@@ -295,6 +302,8 @@ Takvim tahmini yoktur. Görev durumu issue ve PR'da tutulur (roadmap §6).
 | A5-K | Gecikmiş görev ve firma tablosu; yetki yoksa veri ve sayı yok, kapsam sınırı belirtilir; kullanım defteri; ToolExecutor, ham SQL yok, T4, T6 | A5-01 – A5-07, A5-09, A5-10 |
 | A6-K | Üç action önizleme ve onayla; görev bazında sonuç ve audit; değişen kayıtta onay reddi; tekrar uygulanmaz; yetkisizde öneri yok ve sunucu reddi; hash bağlı onay; sahte onay reddi | A6-01 – A6-07 |
 | A2-D | Delegation: ajan kullanıcıdan geniş yetkili olamaz (D-063) | A2-06, A5-06, A6-05 |
+
+> **Not (A1-K):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
 
 ### M1'e taşınan PoC kriterleri
 
@@ -344,6 +353,14 @@ Diğer görevler sahte modelle veya modelsiz çalışır. Kademe: modelin zekâs
 - A3'te `Activity` ve `Tag` yapılmaz (roadmap ve PRD A3 yalnız firma, ilişki, kişi der; domain modeli context tablosu ikisini A3 CRM'de sayar).
 - PRD A3'teki "export" için M1'de export özelliği yok; `scopeFilter` aynı fonksiyon kuralıyla hazır tutulur.
 - M1 doğrudan Anthropic API ile başlar; OpenRouter bağdaştırıcısı M1 işi değildir (D-043 kabul edilmiş, doğrulanmamış).
+
+### Araç kararları
+
+`[Koordinatör kararı]`
+
+- Sır taraması için gitleaks (MIT): sürümü sabit, checksum'ı doğrulanan binary olarak.
+- A1-08 uçtan uca duman testi için Playwright (D-033'te anılır).
+- Lisans allowlist'i: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, BlueOak-1.0.0, CC0-1.0. MPL-2.0 yalnız dağıtılmayan geliştirme araçlarında.
 
 ### Kaynaklar arasındaki tutarsızlıklar ve çözümleri
 

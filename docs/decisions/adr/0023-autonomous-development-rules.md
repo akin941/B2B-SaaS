@@ -39,4 +39,5 @@ Tek insanlı modelde (D-108) görev veya PR başına onay darboğazdır. Owner M
 
 ## Uygulama notları
 
-- Test atlanmaz veya zayıflatılmaz; kapı dosyası ve onu kullanan değişiklik aynı PR'da birleşmez; korumalı dala doğrudan push yoktur.
+- Test atlanmaz veya zayıflatılmaz; bir değişiklik geçebilmek için kapıyı zayıflatamaz veya gevşetemez (kural kaldırmak, kendine istisna eklemek, eşik düşürmek); korumalı dala doğrudan push yoktur.
+- Kapıyı onu gerektiren görevle birlikte eklemek veya genişletmek (yeni kontrol ve işi; yeni tablonun migration'ı ile allowlist'e eklenmesi) olağandır. Kapı dosyasındaki her değişiklik kritik yolda kalır.

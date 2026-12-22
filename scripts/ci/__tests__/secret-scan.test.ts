@@ -820,6 +820,49 @@ describe('secret-scan: a password name, whatever the value looks like', () => {
     expect(status).toBe(1);
   });
 
+  // Assembled, with the parenthesis early and late: password generators use it.
+  const PARENS: [string, string][] = [
+    ['early', ['qz(', 'vk)t2mwrx'].join('')],
+    ['late', ['qzvkt2mw', '(rx)7'].join('')],
+    ['opening only', ['qzvkt', '(mwrxa'].join('')],
+    ['like a call', ['qzvkt', '(mwrxa)'].join('')],
+  ];
+
+  it.each<[string, string, (value: string) => string]>([
+    ['an env file', 'run.sh', (v) => `PG${PASS}=${v}\n`],
+    ['a compose environment list', 'compose.yml', (v) => `      - POSTGRES_${PASS}=${v}\n`],
+    ['a YAML key', 'values.yaml', (v) => `  ${PASS.toLowerCase()}: ${v}\n`],
+  ])('reports a value with a parenthesis in %s', SLOW, (_, file, content) => {
+    const r = repo();
+    const files = PARENS.map(([, value], i) => [`${String(i)}/${file}`, content(value)] as const);
+    r.commit(Object.fromEntries(files));
+    const { status, output } = scan(r.dir, ['--tree']);
+    const missed = files.filter(([path]) => !output.includes(`"${path}":1 `)).map(([path]) => path);
+    expect(missed, output).toEqual([]);
+    for (const [, value] of PARENS) expect(output).not.toContain(value);
+    expect(status).toBe(1);
+  });
+
+  it('passes a call in source code, and a placeholder before a parenthesis', SLOW, () => {
+    const r = repo();
+    const name = PASS.toLowerCase();
+    r.commit({
+      'a.ts': [
+        'const a = {',
+        `  ${name}: readSecretValue(),`,
+        '};',
+        'const b = {',
+        `  ${name}: z.string().min(12),`,
+        '};',
+        `const url = \`/reset?${name}=readSecretValue(value)\`;`,
+      ].join('\n'),
+      'run.sh': `(cd app && PG${PASS}=changeme)\n`,
+    });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('secret-scan: PASSED');
+    expect(status).toBe(0);
+  });
+
   it('passes placeholders, references and file names after the same names', SLOW, () => {
     const r = repo();
     const stands = [

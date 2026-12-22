@@ -66,12 +66,19 @@ const NAME_RULES = new Set(
 );
 
 /**
- * In source code an unquoted `name: value` is an expression: `password: hashedPassword` names a
- * variable. Everywhere else (YAML, env files, scripts, documents) it is the value itself.
+ * In source code an unquoted value after a password name can be an expression:
+ * `password: hashedPassword` names a variable, `password: readPassword()` calls a function.
+ * Everywhere else (YAML, env files, scripts, documents) it is the value itself, parentheses
+ * included.
  */
 const SOURCE = /\.[cm]?[jt]sx?$/;
-const EXPRESSION =
-  /^(?:[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+(?:\(.*)?)[,;)]*$/;
+const CALL = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\(/;
+const NAME = /^(?:[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+)[,;)]*$/;
+
+function isExpression(rule: string, value: string): boolean {
+  if (rule === 'aibos-password-env') return CALL.test(value);
+  return rule === 'aibos-password-yaml' && (CALL.test(value) || NAME.test(value));
+}
 
 interface Item {
   path: string;
@@ -318,8 +325,7 @@ function detect(items: Item[]): Finding[] {
         const { item, linesBefore } = owner;
         const prompt = NAME_RULES.has(raw.RuleID) && !/\d/.test(raw.Secret);
         if (prompt && LOCALE.test(item.path)) continue;
-        const named = raw.RuleID === 'aibos-password-yaml' && SOURCE.test(item.path);
-        if (named && EXPRESSION.test(raw.Secret)) continue;
+        if (SOURCE.test(item.path) && isExpression(raw.RuleID, raw.Secret)) continue;
         const line = linesBefore + Math.max(1, raw.StartLine - 1);
         const hash = createHash('sha256').update(raw.Secret).digest('hex');
         const where = `${item.commit} ${hash} ${item.path}`;

@@ -40,11 +40,14 @@ const translated = () =>
 const outrun = () =>
   db.withTenantTx(ctx, async (tx) => {
     void (async () => {
-      await insert.execute(tx);
-      await sql`SELECT pg_sleep(0.05)`.execute(tx);
-      await service(tx, 'late');
+      try {
+        await sql`SELECT pg_sleep(0.05)`.execute(tx);
+        await insert.execute(tx);
+      } catch {
+        // No statement has failed: the transaction was over before this one was sent.
+        throw new Error('late was translated');
+      }
     })();
-    await insert.execute(tx).catch(() => undefined);
     throw new Error('of the callback');
   });
 

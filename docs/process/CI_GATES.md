@@ -21,9 +21,11 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 `scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar. Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
-## Katalog sızıntı kapısı (`test:leak`)
+## Sızıntı kapısı (`test:leak`)
 
 `pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (örnek şemada yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-integration` işinin parçasıdır ve her zaman tam koşar. Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
+
+**Davranış ve mutation (T2, T8).** Aynı komut, gerçek migration'lar ile örnek tabloların şemasında, katalogdaki **her** tenant tablosuna gerçek PgBouncer üzerinden uygulama rolleriyle çapraz tenant deyimleri çalıştırır; bağlantı yeniden kullanımını, index planlarını ve izolasyon bilerek bozulunca paketin kırmızıya döndüğünü sınar. Satır fabrikası olmayan tenant tablosu kırmızıdır. Komutun sızıntıda gerçekten sıfırdan farklı çıktığını `pnpm test:db` içindeki `scripts/ci/__tests__/leak-gate.db.test.ts` kanıtlar (`LEAK_GATE_EXTRA_MIGRATIONS` yalnız test migration'ı **ekler**). Denetlenen tablolar loga yazılır.
 
 **Extension:** şu an fonksiyonu olan hiçbir extension desteklenmiyor; izin listesine girdi yazmak yetmez. Extension migration'la değil cluster bootstrap'ı ile kurulur; ilk ihtiyaç duyan görev (`pg_trgm`, `citext`, `pgvector`) yolu tasarlamalı (`database.sql` içinde superuser olarak kurulum, `REVOKE EXECUTE … FROM PUBLIC`, fonksiyon başına açık `GRANT`, extension adını, sürümünü ve yetki verilen fonksiyonları yazan girdi) ve kapıyı yeşil durumuyla genişletmelidir.
 

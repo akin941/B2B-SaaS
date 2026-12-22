@@ -1,6 +1,10 @@
-# Katalog sızıntı kapısı (T1)
+# Sızıntı kapısı
 
-`pnpm test:leak` (önce `pnpm db:up`): bütün gerçek migration'lar geçici bir veritabanına uygulanır ve **son durum** `pg_catalog`'dan yargılanır. Allowlist dışındaki her tablo tenant izolasyonunu kanıtlamak zorundadır. Kapının anlamadığı şey ihlaldir. Satır davranışı testleri (T2, T7, T8) bu kapıda değildir (H-10).
+`pnpm test:leak` iki kapıyı ve ikisinin kendi testlerini koşar: **katalog** (T1, yapı) ve **davranış** (T2, T7'nin bağlantı havuzu satırı, T8; aşağıda [Davranış kapısı](#davranış-kapısı-t2-t8)).
+
+## Katalog kapısı (T1)
+
+`pnpm test:leak` (önce `pnpm db:up`): bütün gerçek migration'lar geçici bir veritabanına uygulanır ve **son durum** `pg_catalog`'dan yargılanır. Allowlist dışındaki her tablo tenant izolasyonunu kanıtlamak zorundadır. Kapının anlamadığı şey ihlaldir.
 
 ## Tenant tablosu sözleşmesi
 
@@ -92,14 +96,54 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 
 Bir role kayıtlı `search_path` (`ALTER ROLE … SET search_path`) hem bu kapıda hem açılıştaki `assertRuntimeRole`'da reddedilir; `app_auth` için de öyledir. `search_path` her transaction'da `SET LOCAL` ile kurulmalıdır.
 
-## Sınırlar
+## Katalog kapısının sınırları
 
 Kapı bunları yargılamaz:
 
-- Satırların gerçekten ayrıldığını (H-10).
+- Satırların gerçekten ayrıldığını (davranış kapısı).
 - Girdi yazıldıktan sonra değişen fonksiyon gövdeleri (policy için `code` ile sabitlenenler hariç); izinli bir `SECURITY DEFINER` fonksiyonunun gövdesi dahil.
 - Global tablodan tenant tablosuna `ON DELETE CASCADE` (ve benzeri FK eylemleri): RLS'i atlar.
 - Çalışan bir ortamı: denetlenen veritabanı migration'lardan sıfırdan kurulandır; elle yapılan değişiklik görülmez.
 - `tenant_id` varsayılan değeri kabul edilir: `WITH CHECK` yine uygulanır.
 - Kütüphane şemasında `tenant_id` sütunu **olmadan** müşteri verisi tutan bir tablo otomatik tanınamaz: kütüphane şeması girdisi eklenirken ve kütüphane yükseltilirken bu inceleme noktasıdır.
 - Tip, large object ve veritabanı düzeyi `CONNECT` yetkileri.
+
+## Davranış kapısı (T2, T8)
+
+`behaviour.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
+
+| Bulgu | Anlamı |
+|---|---|
+| `own-visible`, `own-row` | tenant kendi satırını göremiyor veya bir deyim ona ulaşamıyor: tablo hakkında hiçbir şey kanıtlanmadı |
+| `foreign-select`, `foreign-update`, `foreign-delete`, `foreign-insert`, `tenant-move` | B'nin satırına ulaşan `SELECT`, `FOR UPDATE`, join, alt sorgu, `count(*)`, `COPY`, `UPDATE`, `DELETE`, `INSERT`, `ON CONFLICT`, `RETURNING`, veri değiştiren CTE; satırın B'ye taşınması |
+| `no-context-*`, `bad-context` | context yok, boş string (0 satır, yazma reddedilir), bozuk değer (hata; hata metninde satır verisi olamaz) |
+| `truncate`, `owner-access`, `auth-access` | `TRUNCATE` reddedilmiyor; `app_owner` satır görüyor (`FORCE` yok); `app_auth`'un herhangi bir deyimi reddedilmiyor |
+| `indirect-access` | `app_runtime`'ın çalıştırabildiği `SECURITY DEFINER` fonksiyon veya okuyabildiği view, başka tenant satır ekleyince farklı sonuç veriyor. Zorunlu argümanı olan fonksiyon denenemediği için bulgudur: onu ekleyen görev bu paketi genişletir |
+| `missing-factory`, `stale-factory`, `invalid-factory`, `nothing-checked` | satır fabrikası yok, tablosu yok veya kullanılamaz; denetlenecek tablo yok |
+
+"Reddedildi" yalnız beklenen SQLSTATE **ve** mesajdır (RLS ihlali ile eksik yetki aynı `42501` kodunu taşır); başka her hata `unexpected-error` bulgusudur.
+
+Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler.
+
+### Satır fabrikaları
+
+Tenant tablosu ekleyen görev, **migration ile aynı değişiklikte** `test/leak-gate/row-factories.ts` dosyasına tablonun fabrikasını ekler; eklemezse kapı `missing-factory` ile kırmızıdır.
+
+- `row(tx, tenantId)`: gereken üst kayıtları ekler ve yeni satırın değerlerini **döndürür, satırı eklemez**. Ekleyen pakettir; böylece reddi üst tablonun değil bu tablonun policy'si verir. `tenant_id` yazılmaz; primary key'in diğer sütunları her çağrıda yeni değer taşır. `change`, primary key dışındaki bir sütun ve onun için başka bir geçerli değerdir.
+- `denied: ['UPDATE', 'DELETE']`: append-only tablo. Beyan denetlenir: yazılıp da çalışan deyim de, yazılmadan reddedilen deyim de bulgudur.
+
+Şimdilik desteklenmeyen (kırmızı kalan) biçimler: primary key'i yalnız `tenant_id` olan tablo; üst kaydını `app_runtime`'ın ekleyemediği tablo. İlk ihtiyaç duyan görev paketi genişletir.
+
+### Diğer parçalar
+
+- **Bağlantı havuzu** (`pooler.ts`): aynı `pg_backend_pid()` iki tenant'a hizmet edene kadar dener; bunu hiç görmezse kırmızıdır. Normal biten, exception ile biten ve SQL hatasıyla biten transaction'dan sonra iki istemcide de context kalmadığını gösterir. Session düzeyindeki `set_config(…, false)` hatası, sıfırlama yapmayan ortak bağlantıda yakalanır; bizim PgBouncer ayarımız (`server_reset_query_always`) bu hatayı zararsız kılar ve bu da ayrı testtir.
+- **Mutation** (`mutation.db.test.ts`): her izolasyon kırığı, katalogdaki her tenant tablosunda, kendi geçici veritabanında denenir; bulguların **tam kümesi** karşılaştırılır, geri alınınca yeşil beklenir. `WITH CHECK` cümlesi hiç yazılmamış policy davranışı değiştirmez (PostgreSQL `USING`'i kullanır); onu yalnız katalog kapısı yakalar. `FORCE` kaldırılınca `app_runtime` sorguları yeşil kalır (sahip değildir); onu katalog ve `app_owner` sorguları yakalar.
+- **Index** (`plans.ts`): anahtarla arama ve sayfalı liste, `tenant_id` ile başlayan bir index'i policy koşuluyla kullanmalıdır. Ölçüt yalnız plan biçimidir; süre sınırı yoktur. Örnek tablolar tenant başına 20.000 satırla, katalogdaki her tenant tablosu `enable_seqscan = off` ile denenir.
+- **Süreç kanıtı** (`scripts/ci/__tests__/leak-gate.db.test.ts`): `LEAK_GATE_EXTRA_MIGRATIONS=leaking-migrations` ile komutun kendisi sıfırdan farklı çıkar. Değişken yalnız `packages/testing/fixtures/` altındaki bir dizini **ekleyebilir**; hiçbir şeyi atlatamaz, geçersiz değer hatadır.
+
+### Davranış kapısının sınırları
+
+- Bütün oturumlar aynı rolü paylaştığı için bir tenant'ın oturumu `pg_stat_activity` üzerinden başkasının sorgu metnini, içindeki sabit değerlerle görür; parametreyle gönderilen değer görünmez. Test bunu sabitler; önlem her yerde parametreli sorgudur.
+- `app.tenant_id`'yi kendisi değiştirebilen SQL'e (injection) karşı koruma değildir.
+- Süre kanalları, unique/FK hatalarından varlık çıkarımı ve kütüphane şemaları denenmez.
+- Karşılaştırma `indirect-access` için "başka tenant satır ekleyince sonuç değişti mi" sorusudur: yalnız belirli bir tenant'a açılan bir fonksiyonu görmez.

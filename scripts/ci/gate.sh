@@ -9,7 +9,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # A cached result from another commit or machine is not evidence: every task really runs.
 export TURBO_FORCE=true
 
-ALL_STEPS=(install typecheck lint format boundaries test)
+# An environment variable can override every supply-chain setting, the install's included.
+node scripts/ci/pnpm-env.ts
+
+ALL_STEPS=(install typecheck lint format boundaries test secret-scan dependency-policy sbom)
 
 run_step() {
   case "$1" in
@@ -17,8 +20,12 @@ run_step() {
     typecheck) pnpm run typecheck ;;
     lint) pnpm run lint ;;
     format) pnpm run format:check ;;
-    boundaries) pnpm run boundaries ;;
+    boundaries) pnpm run boundaries && pnpm run boundaries:generated ;;
     test) pnpm run test ;;
+    # What they compare: scripts/ci/git-range.ts.
+    secret-scan) pnpm run gitleaks:install && pnpm run secret-scan ;;
+    dependency-policy) pnpm run dependency-policy ;;
+    sbom) pnpm run sbom:generate ;;
     # A name no branch handles must never count as a pass.
     *) return 2 ;;
   esac

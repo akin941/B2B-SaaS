@@ -15,7 +15,10 @@ import { ci, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'gate-'));
 mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
-cpSync(join(ci, 'gate.sh'), join(scratch, 'scripts/ci/gate.sh'));
+for (const file of ['gate.sh', 'pnpm-env.ts']) {
+  cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
+}
+writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }');
 mkdirSync(join(scratch, 'bin'));
 writeFileSync(
   join(scratch, 'bin/pnpm'),
@@ -33,7 +36,12 @@ const COMMANDS = [
   'run lint',
   'run format:check',
   'run boundaries',
+  'run boundaries:generated',
   'run test',
+  'run gitleaks:install',
+  'run secret-scan',
+  'run dependency-policy',
+  'run sbom:generate',
 ];
 
 function gate(fail = '', steps: string[] = []) {
@@ -54,7 +62,7 @@ describe('gate.sh', () => {
     const { status, stdout, calls } = gate();
     expect(status).toBe(0);
     expect(calls).toEqual(COMMANDS.map((command) => `${command} force=true`));
-    expect(stdout).toContain('gate: PASSED (6 steps)');
+    expect(stdout).toContain('gate: PASSED (9 steps)');
   });
 
   it.each([
@@ -63,14 +71,45 @@ describe('gate.sh', () => {
     ['lint', 'lint'],
     ['format', 'format:check'],
     ['boundaries', 'boundaries'],
+    ['boundaries', 'boundaries:generated'],
     ['test', 'test'],
+    ['secret-scan', 'secret-scan'],
+    ['dependency-policy', 'dependency-policy'],
+    ['sbom', 'sbom:generate'],
   ])('fails when %s fails, whatever the other steps do', (step, argument) => {
     const { status, stdout, calls } = gate(argument);
     expect(status).toBe(1);
     expect(stdout).toContain(`gate: ${step} FAIL (exit 3)`);
     expect(stdout).toContain(`gate: FAILED (${step})`);
     expect(stdout).not.toContain('gate: PASSED');
-    expect(calls).toHaveLength(COMMANDS.length);
+    // A step of two commands stops at its first failure.
+    const skipped = argument === 'boundaries' ? 1 : 0;
+    expect(calls).toHaveLength(COMMANDS.length - skipped);
+  });
+
+  it('stops before the scan when gitleaks cannot be installed', () => {
+    const { status, calls } = gate('gitleaks:install', ['secret-scan']);
+    expect(status).toBe(1);
+    expect(calls).toEqual(['run gitleaks:install force=true']);
+  });
+
+  it.each([
+    'pnpm_config_minimum_release_age',
+    'PNPM_CONFIG_MINIMUM_RELEASE_AGE',
+    'npm_config_minimum_release_age',
+    'pnpm_config_strict_dep_builds',
+    'npm_config_dangerously_allow_all_builds',
+    'pnpm_config_trust_policy',
+    'npm_config_registry',
+    'npm_config_@scope:registry',
+  ])('refuses to run anything while %s is set', (name) => {
+    writeFileSync(join(scratch, 'calls'), '');
+    const result = run('bash', [join(scratch, 'scripts/ci/gate.sh'), 'install'], {
+      env: { [name]: '0', PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}` },
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(name);
+    expect(readFileSync(join(scratch, 'calls'), 'utf8')).toBe('');
   });
 
   it('runs only the requested steps', () => {

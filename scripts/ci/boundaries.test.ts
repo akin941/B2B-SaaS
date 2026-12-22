@@ -1,0 +1,391 @@
+/**
+ * Proves the boundary check can fail: every violation below is written into a scratch copy of
+ * the workspace, and the real `pnpm boundaries` command must reject it naming the rule.
+ */
+import { spawnSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, relative, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const root = resolve(import.meta.dirname, '../..');
+const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+  scripts: { boundaries: string };
+};
+const scratch = mkdtempSync(join(tmpdir(), 'boundaries-'));
+
+/** Packages that do not exist yet but already have (or must be caught without) a rule. */
+const FUTURE_PACKAGES = ['packages/runtime-fixture', 'packages/unlisted-fixture'];
+
+function nameOf(dir: string): string {
+  const [top, name] = dir.split('/') as [string, string];
+  return top === 'modules' ? `@aibos/module-${name}` : `@aibos/${name}`;
+}
+
+function write(file: string, content: string): void {
+  const path = join(scratch, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+/** Declares and links a workspace dependency the way a pnpm install would. */
+function declareDependency(fromDir: string, toDir: string): void {
+  const link = join(scratch, fromDir, 'node_modules', nameOf(toDir));
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(relative(dirname(link), join(scratch, toDir)), link);
+  const manifest = join(scratch, fromDir, 'package.json');
+  const json = JSON.parse(readFileSync(manifest, 'utf8')) as {
+    dependencies?: Record<string, string>;
+  };
+  json.dependencies = { ...json.dependencies, [nameOf(toDir)]: 'workspace:*' };
+  writeFileSync(manifest, JSON.stringify(json));
+}
+
+function boundaries(): { status: number | null; output: string } {
+  const bin = join(root, 'node_modules/.bin');
+  const run = spawnSync(scripts.boundaries, {
+    cwd: scratch,
+    shell: true,
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` },
+  });
+  return { status: run.status, output: `${run.stdout}${run.stderr}` };
+}
+
+interface Violation {
+  title: string;
+  rule: string;
+  /** Files to add; each value is the file content. */
+  files: Record<string, string>;
+  /** Workspace dependencies to declare first, so that the import resolves. */
+  links?: [from: string, to: string][];
+}
+
+const imports = (specifier: string): string => `import '${specifier}';\nexport {};\n`;
+
+const reexports = (specifier: string): string => `export * from '${specifier}';\n`;
+
+/** Code outside apps, packages and modules must not become a way around the table. */
+function bridge(title: string, from: string, file: string, target: string): Violation {
+  const depth = (path: string): string => '../'.repeat(path.split('/').length - 1);
+  const source = `${from}/src/violation.ts`;
+  return {
+    title,
+    rule: 'no-code-outside-workspace',
+    files: {
+      [file]: reexports(`${depth(file) || './'}${target}/src/index.ts`),
+      [source]: reexports(`${depth(source)}${file}`),
+    },
+  };
+}
+
+/** A forbidden direction, checked with the dependency both declared and undeclared. */
+function direction(title: string, rule: string, from: string, to: string): Violation[] {
+  const files = { [`${from}/src/violation.ts`]: imports(nameOf(to)) };
+  return [
+    { title: `${title} (declared dependency)`, rule, files, links: [[from, to]] },
+    { title: `${title} (undeclared dependency)`, rule, files },
+  ];
+}
+
+const violations: Violation[] = [
+  ...direction('module -> ai-core', 'module-not-to-ai', 'modules/crm', 'packages/ai-core'),
+  ...direction('module -> ai-ports', 'module-not-to-ai', 'modules/crm', 'packages/ai-ports'),
+  ...direction(
+    'module -> model-gateway',
+    'module-not-to-ai',
+    'modules/work',
+    'packages/model-gateway',
+  ),
+  ...direction('module -> runtime', 'module-not-to-ai', 'modules/crm', 'packages/runtime-fixture'),
+  ...direction('module -> another module', 'module-not-to-module', 'modules/crm', 'modules/work'),
+  ...direction('module -> identity', 'module-allowed-deps', 'modules/crm', 'packages/identity'),
+  ...direction('ai-core -> module', 'ai-core-not-to-module', 'packages/ai-core', 'modules/crm'),
+  ...direction(
+    'ai-core -> runtime',
+    'ai-core-allowed-deps',
+    'packages/ai-core',
+    'packages/runtime-fixture',
+  ),
+  ...direction('apps/web -> server package', 'web-allowed-deps', 'apps/web', 'packages/db'),
+  ...direction('apps/web -> apps/server', 'web-allowed-deps', 'apps/web', 'apps/server'),
+  ...direction('apps/web -> module', 'web-allowed-deps', 'apps/web', 'modules/crm'),
+  ...direction(
+    'platform package -> module',
+    'platform-not-to-module',
+    'packages/authz',
+    'modules/crm',
+  ),
+  ...direction(
+    'platform package -> ai package',
+    'platform-not-to-ai',
+    'packages/db',
+    'packages/ai-core',
+  ),
+  ...direction('platform package -> app', 'platform-allowed-deps', 'packages/db', 'apps/server'),
+  ...direction('runtime -> db', 'runtime-allowed-deps', 'packages/runtime-fixture', 'packages/db'),
+  ...direction(
+    'model-gateway -> module',
+    'model-gateway-allowed-deps',
+    'packages/model-gateway',
+    'modules/crm',
+  ),
+  ...direction('contracts -> db', 'contracts-is-leaf', 'packages/contracts', 'packages/db'),
+  ...direction('ai-ports -> db', 'ai-ports-allowed-deps', 'packages/ai-ports', 'packages/db'),
+  ...direction(
+    'unlisted package -> db',
+    'unlisted-package',
+    'packages/unlisted-fixture',
+    'packages/db',
+  ),
+  ...direction(
+    'non-test file -> testing',
+    'testing-only-from-tests',
+    'apps/server',
+    'packages/testing',
+  ),
+  {
+    title: 'type-only import is still a dependency',
+    rule: 'module-not-to-ai',
+    files: {
+      'modules/crm/src/violation.ts': "import type {} from '@aibos/ai-core';\nexport {};\n",
+    },
+    links: [['modules/crm', 'packages/ai-core']],
+  },
+  {
+    title: 'dynamic import is still a dependency',
+    rule: 'module-not-to-ai',
+    files: {
+      'modules/crm/src/violation.ts': "export const load = () => import('@aibos/ai-core');\n",
+    },
+    links: [['modules/crm', 'packages/ai-core']],
+  },
+  {
+    title: 'package -> poc',
+    rule: 'no-poc-imports',
+    files: {
+      'poc/experiment.ts': 'export {};\n',
+      'packages/db/src/violation.ts': imports('../../../poc/experiment.ts'),
+    },
+  },
+  {
+    title: 'script -> poc',
+    rule: 'no-poc-imports',
+    files: {
+      'poc/experiment.ts': 'export {};\n',
+      'scripts/violation.ts': imports('../poc/experiment.ts'),
+    },
+  },
+  {
+    title: "deep import of another package's src by relative path",
+    rule: 'no-deep-import',
+    files: {
+      'packages/identity/src/internal.ts': 'export {};\n',
+      'packages/authz/src/violation.ts': imports('../../identity/src/internal.ts'),
+    },
+  },
+  {
+    title: "deep import of another package's src by package name",
+    rule: 'no-deep-import',
+    files: {
+      'packages/identity/src/internal.ts': 'export {};\n',
+      'packages/authz/src/violation.ts': imports('@aibos/identity/src/internal.ts'),
+    },
+    links: [['packages/authz', 'packages/identity']],
+  },
+  {
+    title: "relative import of another package's public entry",
+    rule: 'no-relative-cross-package',
+    files: { 'packages/authz/src/violation.ts': imports('../../identity/src/index.ts') },
+  },
+  {
+    title: 'circular dependency inside a package',
+    rule: 'no-circular',
+    files: {
+      'packages/db/src/cycle-a.ts': imports('./cycle-b.ts'),
+      'packages/db/src/cycle-b.ts': imports('./cycle-a.ts'),
+    },
+  },
+  {
+    title: 'circular dependency between packages',
+    rule: 'no-circular',
+    files: {
+      'packages/identity/src/index.ts': imports('@aibos/organization'),
+      'packages/organization/src/index.ts': imports('@aibos/identity'),
+    },
+    links: [
+      ['packages/identity', 'packages/organization'],
+      ['packages/organization', 'packages/identity'],
+    ],
+  },
+  {
+    title: 'unresolvable import',
+    rule: 'no-unresolvable',
+    files: { 'packages/db/src/violation.ts': imports('not-a-real-package') },
+  },
+  bridge('module -> ai-core via scripts/', 'modules/crm', 'scripts/bridge.ts', 'packages/ai-core'),
+  bridge('module -> module via infra/', 'modules/crm', 'infra/bridge.ts', 'modules/work'),
+  bridge('module -> ai-core via a root file', 'modules/crm', 'bridge.ts', 'packages/ai-core'),
+  bridge(
+    'module -> ai-core via a new top-level directory',
+    'modules/crm',
+    'tools/bridge.ts',
+    'packages/ai-core',
+  ),
+  bridge('apps/web -> server code via scripts/', 'apps/web', 'scripts/bridge.ts', 'packages/db'),
+  {
+    title: 'package -> scripts/',
+    rule: 'no-code-outside-workspace',
+    files: {
+      'scripts/helper.ts': 'export {};\n',
+      'packages/db/src/violation.ts': imports('../../../scripts/helper.ts'),
+    },
+  },
+  {
+    title: 'production file -> test file -> testing',
+    rule: 'no-test-from-production',
+    files: {
+      'modules/crm/src/violation.ts': reexports('./helper.test.ts'),
+      'modules/crm/src/helper.test.ts': reexports('@aibos/testing'),
+    },
+    links: [['modules/crm', 'packages/testing']],
+  },
+  ...['coverage', '.turbo'].map((folder): Violation => ({
+    title: `forbidden import inside a source folder named ${folder}`,
+    rule: 'module-not-to-ai',
+    files: {
+      [`modules/crm/src/${folder}/c.ts`]: imports('@aibos/ai-core'),
+      'modules/crm/src/violation.ts': imports(`./${folder}/c.ts`),
+    },
+    links: [['modules/crm', 'packages/ai-core']],
+  })),
+];
+
+/** Allowed directions: the rules must not reject these. */
+const allowed: [from: string, to: string][] = [
+  ['apps/server', 'modules/crm'],
+  ['apps/server', 'packages/ai-core'],
+  ['apps/web', 'packages/contracts'],
+  ['modules/crm', 'packages/registry'],
+  ['modules/crm', 'packages/audit'],
+  ['packages/ai-core', 'packages/ai-ports'],
+  ['packages/model-gateway', 'packages/config'],
+  ['packages/runtime-fixture', 'packages/ai-ports'],
+  ['packages/identity', 'packages/db'],
+  ['packages/testing', 'modules/crm'],
+];
+
+const pristine = mkdtempSync(join(tmpdir(), 'boundaries-pristine-'));
+const COPIED = ['apps', 'packages', 'modules', 'poc', 'scripts'];
+
+const CONFIG = ['.dependency-cruiser.cjs', 'package.json', 'tsconfig.base.json'];
+
+/** Restores the scratch workspace to the state of the real tree. */
+function reset(): void {
+  for (const entry of readdirSync(scratch)) {
+    if (entry === 'node_modules' || CONFIG.includes(entry)) continue;
+    rmSync(join(scratch, entry), { recursive: true, force: true });
+  }
+  for (const dir of COPIED) {
+    cpSync(join(pristine, dir), join(scratch, dir), { recursive: true, verbatimSymlinks: true });
+  }
+}
+
+beforeAll(() => {
+  for (const dir of COPIED) {
+    cpSync(join(root, dir), join(pristine, dir), {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (source) => !source.endsWith('.turbo'),
+    });
+  }
+  for (const file of CONFIG) {
+    cpSync(join(root, file), join(scratch, file));
+  }
+  mkdirSync(join(scratch, 'node_modules'));
+  for (const entry of readdirSync(join(root, 'node_modules'))) {
+    symlinkSync(join(root, 'node_modules', entry), join(scratch, 'node_modules', entry));
+  }
+  for (const dir of FUTURE_PACKAGES) {
+    mkdirSync(join(pristine, dir, 'src'), { recursive: true });
+    writeFileSync(
+      join(pristine, dir, 'package.json'),
+      JSON.stringify({ name: nameOf(dir), type: 'module', exports: { '.': './src/index.ts' } }),
+    );
+    writeFileSync(join(pristine, dir, 'src/index.ts'), 'export {};\n');
+  }
+  reset();
+});
+
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+  rmSync(pristine, { recursive: true, force: true });
+});
+
+describe('boundary check', () => {
+  it('passes on the clean tree', () => {
+    reset();
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('actually reads every package entry point', () => {
+    reset();
+    const run = spawnSync(
+      join(root, 'node_modules/.bin/depcruise'),
+      ['--config', '.dependency-cruiser.cjs', '--output-type', 'json', '.'],
+      { cwd: scratch, encoding: 'utf8' },
+    );
+    const { modules } = JSON.parse(run.stdout) as { modules: { source: string }[] };
+    const sources = new Set(modules.map((m) => m.source));
+    const entries = ['apps', 'packages', 'modules'].flatMap((top) =>
+      readdirSync(join(root, top)).map((name) => `${top}/${name}/src/index.ts`),
+    );
+    expect(entries).toHaveLength(20);
+    expect(entries.filter((entry) => !sources.has(entry))).toEqual([]);
+  });
+
+  it('allows the permitted directions, and testing from test files', () => {
+    reset();
+    for (const [index, [from, to]] of allowed.entries()) {
+      declareDependency(from, to);
+      write(`${from}/src/allowed-${String(index)}.ts`, imports(nameOf(to)));
+    }
+    declareDependency('modules/crm', 'packages/testing');
+    write('modules/crm/src/allowed.test.ts', imports('@aibos/testing'));
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('ignores generated output at the repository root and under a package root', () => {
+    reset();
+    for (const dir of ['coverage', '.turbo', 'packages/db/coverage', 'modules/crm/.turbo']) {
+      write(`${dir}/generated.js`, imports('not-a-real-package'));
+    }
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it.each(violations)('rejects $title [$rule]', ({ rule, files, links }) => {
+    reset();
+    for (const [from, to] of links ?? []) declareDependency(from, to);
+    for (const [file, content] of Object.entries(files)) write(file, content);
+    const { status, output } = boundaries();
+    expect(output).toContain(`error ${rule}:`);
+    expect(status).not.toBe(0);
+  });
+});

@@ -1,0 +1,202 @@
+// Module boundaries. Source of truth: "Önerilen paket haritası" in docs/roadmap/M1_BACKLOG.md.
+// Every rule is proven to fail by scripts/ci/boundaries.test.ts.
+
+const PLATFORM = [
+  'config',
+  'db',
+  'registry',
+  'events',
+  'audit',
+  'platform',
+  'identity',
+  'organization',
+  'authz',
+  'query',
+];
+const OTHER_PACKAGES = ['contracts', 'ai-ports', 'ai-core', 'model-gateway', 'testing'];
+
+// A target is matched by its resolved path and, in case it does not resolve (for example an
+// undeclared dependency), by its package name.
+const packages = (...names) => [
+  `^packages/(${names.join('|')})/`,
+  `^@aibos/(${names.join('|')})($|/)`,
+];
+const ANY_MODULE = ['^modules/', '^@aibos/module-'];
+const ANY_RUNTIME = ['^packages/runtime-', '^@aibos/runtime-'];
+const AI = [...packages('ai-ports', 'ai-core', 'model-gateway'), ...ANY_RUNTIME];
+const WORKSPACE = ['^(apps|packages|modules|poc)/', '^@aibos/'];
+// Who may import packages/testing is decided by `testing-only-from-tests` alone.
+const TESTING = packages('testing');
+const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
+
+const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
+
+/** Closed list: `from` may import no workspace code other than `allowed` and its own. */
+const onlyMayUse = (name, comment, fromPath, allowed) =>
+  rule(
+    name,
+    comment,
+    { path: fromPath },
+    { path: WORKSPACE, pathNot: ['^$1/', ...TESTING, ...allowed] },
+  );
+
+module.exports = {
+  forbidden: [
+    onlyMayUse('web-allowed-deps', 'apps/web may use contracts only.', '^(apps/web)/', [
+      ...packages('contracts'),
+    ]),
+    onlyMayUse(
+      'module-allowed-deps',
+      'Modules may use contracts, registry, db, authz, events and audit.',
+      '^(modules/[^/]+)/',
+      packages('contracts', 'registry', 'db', 'authz', 'events', 'audit'),
+    ),
+    rule(
+      'module-not-to-ai',
+      'Business modules know nothing about AI.',
+      { path: '^modules/' },
+      { path: AI },
+    ),
+    rule(
+      'module-not-to-module',
+      'A module never reaches into another module.',
+      { path: '^modules/([^/]+)/' },
+      { path: ANY_MODULE, pathNot: ['^modules/$1/', '^@aibos/module-$1($|/)'] },
+    ),
+    onlyMayUse(
+      'ai-core-allowed-deps',
+      'ai-core may use ai-ports, contracts, registry, query, authz, db and audit.',
+      '^(packages/ai-core)/',
+      packages('ai-ports', 'contracts', 'registry', 'query', 'authz', 'db', 'audit'),
+    ),
+    rule(
+      'ai-core-not-to-module',
+      'ai-core is module-agnostic.',
+      { path: '^packages/ai-core/' },
+      { path: ANY_MODULE },
+    ),
+    onlyMayUse(
+      'runtime-allowed-deps',
+      'Runtime adapters may use ai-ports and contracts only.',
+      '^(packages/runtime-[^/]+)/',
+      packages('ai-ports', 'contracts'),
+    ),
+    onlyMayUse(
+      'model-gateway-allowed-deps',
+      'model-gateway may use ai-ports, contracts, db and config.',
+      '^(packages/model-gateway)/',
+      packages('ai-ports', 'contracts', 'db', 'config'),
+    ),
+    onlyMayUse(
+      'platform-allowed-deps',
+      'Platform packages may use contracts and each other.',
+      `^(packages/(${PLATFORM.join('|')}))/`,
+      packages('contracts', ...PLATFORM),
+    ),
+    rule(
+      'platform-not-to-module',
+      'Platform packages never depend on modules.',
+      { path: packages(...PLATFORM)[0] },
+      { path: ANY_MODULE },
+    ),
+    rule(
+      'platform-not-to-ai',
+      'Platform packages never depend on AI packages.',
+      { path: packages(...PLATFORM)[0] },
+      { path: AI },
+    ),
+    onlyMayUse(
+      'contracts-is-leaf',
+      'contracts is shared with the browser and depends on no workspace code.',
+      '^(packages/contracts)/',
+      [],
+    ),
+    onlyMayUse(
+      'ai-ports-allowed-deps',
+      'ai-ports may use contracts only.',
+      '^(packages/ai-ports)/',
+      packages('contracts'),
+    ),
+    rule(
+      'unlisted-package',
+      'A new package must get a boundary rule before it may use workspace code.',
+      {
+        path: '^((apps|packages)/[^/]+)/',
+        pathNot: [
+          '^apps/(server|web)/',
+          packages(...PLATFORM, ...OTHER_PACKAGES)[0],
+          ANY_RUNTIME[0],
+        ],
+      },
+      { path: WORKSPACE, pathNot: ['^$1/', ...TESTING] },
+    ),
+    rule(
+      'no-code-outside-workspace',
+      'Apps, packages and modules import no local code from elsewhere: it would bypass the rules.',
+      { path: '^(apps|packages|modules)/' },
+      {
+        pathNot: ['^(apps|packages|modules)/', '(^|/)node_modules/', '^@aibos/'],
+        dependencyTypesNot: ['core'],
+        couldNotResolve: false,
+      },
+    ),
+    rule(
+      'no-test-from-production',
+      'Test files may use test-only code, so production code must not import them.',
+      { pathNot: TEST_FILE },
+      { path: TEST_FILE },
+    ),
+    rule(
+      'testing-only-from-tests',
+      'packages/testing is a test-only dependency.',
+      { pathNot: [TEST_FILE, '^packages/testing/'] },
+      { path: TESTING },
+    ),
+    rule(
+      'no-poc-imports',
+      'Proof-of-concept code is throwaway; nothing depends on it.',
+      { pathNot: '^poc/' },
+      { path: ['^poc/', '^@aibos/poc($|[-/])'] },
+    ),
+    rule(
+      'no-deep-import',
+      "Only another package's public entry (src/index.ts) may be imported.",
+      { path: '^((apps|packages|modules)/[^/]+)/' },
+      {
+        path: ['^(apps|packages|modules)/[^/]+/', '^@aibos/[^/]+/'],
+        pathNot: ['^$1/', '^(apps|packages|modules)/[^/]+/src/index\\.ts$'],
+      },
+    ),
+    rule(
+      'no-relative-cross-package',
+      'Import other packages by name, never by relative path.',
+      { path: '^((apps|packages|modules)/[^/]+)/' },
+      { path: '^(apps|packages|modules)/', pathNot: '^$1/', dependencyTypes: ['local'] },
+    ),
+    rule('no-circular', 'Circular dependencies are not allowed.', {}, { circular: true }),
+    rule(
+      'no-unresolvable',
+      'Every import must resolve; declare the dependency in package.json.',
+      {},
+      { couldNotResolve: true },
+    ),
+  ],
+  options: {
+    // Type-only imports count: a type is still a dependency.
+    tsPreCompilationDeps: true,
+    doNotFollow: { path: '(^|/)node_modules/' },
+    // Generated output only, at the repository root and directly under a package root: a source
+    // folder with the same name is still checked.
+    exclude: {
+      path: [
+        '^\\.superpowers($|/)',
+        '^(\\.turbo|coverage)/',
+        '^(apps|packages|modules)/[^/]+/(\\.turbo|coverage)/',
+      ],
+    },
+    enhancedResolveOptions: {
+      exportsFields: ['exports'],
+      conditionNames: ['import', 'types', 'node', 'default'],
+    },
+  },
+};

@@ -1,0 +1,14 @@
+# Documentation is written by hand and is not reformatted.
+*.md
+docs/
+pnpm-lock.yaml
+.superpowers
+/.turbo
+/coverage
+/apps/*/.turbo
+/apps/*/coverage
+/packages/*/.turbo
+/packages/*/coverage
+/modules/*/.turbo
+/modules/*/coverage
+dist

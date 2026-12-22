@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+  - modules/*
+
+# pnpm 11+ reads its settings from this file, not from .npmrc.
+saveExact: true
+engineStrict: true
+strictPeerDependencies: true
+
+# Supply chain: only versions published at least 3 days ago (minutes).
+minimumReleaseAge: 4320
+minimumReleaseAgeStrict: true
+
+# Dependency build scripts are denied; add to allowBuilds only with a written reason.
+strictDepBuilds: true
+allowBuilds: {}

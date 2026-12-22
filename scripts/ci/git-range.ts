@@ -70,6 +70,17 @@ export function resolveRange(base?: string, head?: string): Range {
   return { kind: 'history', head: tip };
 }
 
+/**
+ * On a push, the commit the branch pointed to before it, when the clone has it: what is between it
+ * and the new head is read as well.
+ */
+export function replacedBy(head: string): Range | undefined {
+  const before = process.env['BEFORE_SHA'] ?? '';
+  if (process.env['GITHUB_EVENT_NAME'] !== 'push' || /^0*$/.test(before)) return undefined;
+  const base = commit(before);
+  return base === undefined ? undefined : { kind: 'range', base, head };
+}
+
 export function commitsOf(range: Range): string[] {
   const spec = range.kind === 'range' ? `${range.base}..${range.head}` : range.head;
   return git(['rev-list', spec]).toString().split('\n').filter(Boolean);

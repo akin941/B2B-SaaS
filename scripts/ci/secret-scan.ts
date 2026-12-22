@@ -25,18 +25,67 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { commitsOf, describeRange, git, gitList, type Range, resolveRange } from './git-range.ts';
+import {
+  commitsOf,
+  describeRange,
+  git,
+  gitList,
+  type Range,
+  replacedBy,
+  resolveRange,
+} from './git-range.ts';
 import { extractGitleaks } from './gitleaks.ts';
 
 const RULES = join(import.meta.dirname, 'secret-rules.toml');
 const ALLOWLIST = join(import.meta.dirname, 'secret-allowlist.txt');
 const MESSAGE = 'commit-message';
 
+/**
+ * gitleaks reads a large file in chunks of 100 kB and misses a value that lies across two of them.
+ * So it gets pieces it reads whole, overlapping by more than the longest value looked for.
+ */
+const PIECE = 48 * 1024;
+const OVERLAP = 8 * 1024;
+const DELIMITERS = ['\n', ' ', ';', ',', '"', "'"];
+
 interface Item {
   path: string;
   /** Commit the content comes from, or "worktree" for the tracked files. */
   commit: string;
   content: Buffer;
+}
+
+/** The last delimiter in [from, to), a line break first; `to` if there is none. */
+function boundary(content: Buffer, from: number, to: number): number {
+  for (const delimiter of DELIMITERS) {
+    const at = content.lastIndexOf(delimiter, to - 1);
+    if (at >= from) return at + 1;
+  }
+  return to;
+}
+
+/** The content in pieces, each with the number of lines before it. */
+function pieces(content: Buffer): [linesBefore: number, piece: Buffer][] {
+  const found: [number, Buffer][] = [];
+  let start = 0;
+  let lines = 0;
+  for (;;) {
+    if (content.length - start <= PIECE) {
+      found.push([lines, content.subarray(start)]);
+      return found;
+    }
+    const end = boundary(content, start + PIECE - OVERLAP, start + PIECE);
+    found.push([lines, content.subarray(start, end)]);
+    const next = boundary(content, end - 2 * OVERLAP, end - OVERLAP);
+    for (
+      let at = content.indexOf(10, start);
+      at !== -1 && at < next;
+      at = content.indexOf(10, at + 1)
+    ) {
+      lines += 1;
+    }
+    start = next;
+  }
 }
 
 interface Finding {
@@ -97,12 +146,29 @@ function changed(commit: string, parents: string[]): Map<string, string> {
   return files;
 }
 
+/** Annotated tags that point at one of the commits: tagger and message. */
+function tagItems(commits: Set<string>): Item[] {
+  const format = '--format=%(objecttype) %(objectname) %(*objectname)';
+  return git(['for-each-ref', format, 'refs/tags'])
+    .toString()
+    .split('\n')
+    .flatMap((line) => {
+      const [type, tag = '', target = ''] = line.split(' ');
+      if (type !== 'tag' || !commits.has(target)) return [];
+      return [{ path: 'tag-object', commit: target, content: git(['cat-file', 'tag', tag]) }];
+    });
+}
+
 function historyItems(range: Range): Item[] {
   const found = new Map<string, { path: string; commit: string; id: string }>();
-  const items: Item[] = [];
-  for (const commit of commitsOf(range)) {
+  const before = replacedBy(range.head);
+  const commits = [...new Set([...commitsOf(range), ...(before ? commitsOf(before) : [])])];
+  const items = tagItems(new Set(commits));
+  for (const commit of commits) {
     const object = git(['cat-file', 'commit', commit]);
     const header = object.toString('utf8', 0, object.indexOf('\n\n'));
+    // Author and committer are published as much as the message is.
+    items.push({ path: 'commit-header', commit, content: Buffer.from(header) });
     items.push({
       path: MESSAGE,
       commit,
@@ -166,12 +232,14 @@ function detect(items: Item[]): Finding[] {
     const binary = extractGitleaks(work);
     const input = join(work, 'input');
     mkdirSync(input);
-    const owners: (Item | undefined)[] = [];
+    const owners: { item: Item | undefined; linesBefore: number }[] = [];
     const add = (item: Item | undefined, content: Buffer): void => {
-      // The first line keeps gitleaks from taking a file for an archive or a picture by its
-      // first bytes and skipping it.
-      const name = `${String(owners.push(item) - 1)}.txt`;
-      writeFileSync(join(input, name), Buffer.concat([Buffer.from('#\n'), content]));
+      for (const [linesBefore, piece] of pieces(content)) {
+        // The first line keeps gitleaks from taking a file for an archive or a picture by its
+        // first bytes and skipping it.
+        const name = `${String(owners.push({ item, linesBefore }) - 1)}.txt`;
+        writeFileSync(join(input, name), Buffer.concat([Buffer.from('#\n'), piece]));
+      }
     };
     for (const item of items) {
       add(item, item.content);
@@ -219,18 +287,20 @@ function detect(items: Item[]): Finding[] {
       let canaryFound = false;
       const own = config.length > 0;
       for (const raw of report) {
-        const item = owners[Number(/(\d+)\.txt$/.exec(raw.File)?.[1])];
+        const owner = owners[Number(/(\d+)\.txt$/.exec(raw.File)?.[1])];
         if (raw.Secret === canary) canaryFound = true;
-        if (!item || raw.Secret === canary) continue;
+        if (!owner?.item || raw.Secret === canary) continue;
+        const { item, linesBefore } = owner;
+        const line = linesBefore + Math.max(1, raw.StartLine - 1);
         const hash = createHash('sha256').update(raw.Secret).digest('hex');
         const where = `${item.commit} ${hash} ${item.path}`;
         // What a rule of the repository already reports is not reported twice.
         if (!own && covered.has(where)) continue;
         if (own) covered.add(where);
-        findings.set(`${where} ${raw.RuleID} ${String(raw.StartLine)}`, {
+        findings.set(`${where} ${raw.RuleID} ${String(line)}`, {
           path: item.path,
           commit: item.commit,
-          line: Math.max(1, raw.StartLine - 1),
+          line,
           rule: raw.RuleID,
           hash,
           value: raw.Secret,

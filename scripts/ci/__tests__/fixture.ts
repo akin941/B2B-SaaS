@@ -10,6 +10,7 @@ export const NEUTRAL = {
   GITHUB_REF: '',
   BASE_SHA: '',
   HEAD_SHA: '',
+  BEFORE_SHA: '',
   GIT_AUTHOR_NAME: 'Test',
   GIT_AUTHOR_EMAIL: 'test@example.invalid',
   GIT_COMMITTER_NAME: 'Test',

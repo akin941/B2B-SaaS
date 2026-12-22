@@ -128,6 +128,41 @@ const RULES: [string, () => [value: string, content: string]][] = [
       return [value, `services:\n  api_key: ${value}\n`];
     },
   ],
+  [
+    'aibos-password-quoted',
+    () => {
+      const value = key.password();
+      return [value, `dbPassword = "${value}";\n`];
+    },
+  ],
+  [
+    'aibos-password-env',
+    () => {
+      const value = key.password();
+      return [value, `PGPASSWORD=${value} psql\n`];
+    },
+  ],
+  [
+    'aibos-password-yaml',
+    () => {
+      const value = key.password();
+      return [value, `  POSTGRES_PASSWORD: ${value}\n`];
+    },
+  ],
+  [
+    'aibos-sql-password',
+    () => {
+      const value = key.password();
+      return [value, `ALTER ROLE app ${['PASS', 'WORD'].join('')} '${value}';\n`];
+    },
+  ],
+  [
+    'aibos-authorization-header',
+    () => {
+      const value = key.password();
+      return [value, `Authorization: Bearer ${value}\n`];
+    },
+  ],
 ];
 
 function same(value: string): [string, string] {
@@ -483,5 +518,203 @@ describe('secret-scan: what a run without arguments compares', () => {
     const pushed = scan(r.dir, [], { GITHUB_REF: 'refs/heads/next' });
     expect(pushed.output).toContain('all history of');
     expect(pushed.status).toBe(1);
+  });
+});
+
+describe('secret-scan: large files', () => {
+  /** Offsets on both sides of where gitleaks cuts a large file into chunks. */
+  const OFFSETS = [
+    99_900, 99_970, 99_985, 99_999, 100_010, 100_100, 124_900, 124_940, 124_970, 124_976, 124_990,
+    125_010, 125_100, 199_990, 224_970,
+  ];
+  const SHAPES: [string, (length: number) => string][] = [
+    ['one-line', (length) => 'a;'.repeat(length).slice(0, length)],
+    ['no-blank-line', (length) => 'const a = 1;\n'.repeat(length).slice(0, length)],
+  ];
+
+  function files(plant: boolean) {
+    const made: Record<string, string> = {};
+    const values: string[] = [];
+    for (const [shape, filler] of SHAPES) {
+      for (const offset of OFFSETS) {
+        const value = plant ? key.github() : 'nothing';
+        values.push(value);
+        made[`${shape}-${String(offset)}.js`] =
+          `${filler(offset - 1)} ${value} ${filler(285_000 - offset)}\n`;
+      }
+    }
+    return { made, values };
+  }
+
+  it('finds a token at every offset, at its line', SLOW, () => {
+    const r = repo();
+    const { made, values } = files(true);
+    r.commit(made);
+    for (const mode of ['--tree', '--history']) {
+      const { status, output } = scan(r.dir, [mode]);
+      const missed = Object.keys(made).filter((file) => {
+        const line = (made[file] ?? '').split(/(?:gh)p_/)[0]?.split('\n').length ?? 0;
+        return !new RegExp(`"${file}":${String(line)} commit=\\S+ rule=aibos-github-token`).test(
+          output,
+        );
+      });
+      expect(missed, mode).toEqual([]);
+      for (const value of values) expect(output).not.toContain(value);
+      expect(status).toBe(1);
+    }
+  });
+
+  it('passes the same files without the token', SLOW, () => {
+    const r = repo();
+    r.commit(files(false).made);
+    expect(scan(r.dir, ['--tree']).status).toBe(0);
+  });
+});
+
+describe('secret-scan: passwords of this stack', () => {
+  const sql = (...parts: string[]): string => parts.join(' ');
+  const PASS = join_('PASS', 'WORD');
+  const lower = (length: number): string => chars(length, 'abcdefghijklmnopqrstuvwxyz');
+  const FORMS: [string, () => [value: string, content: string]][] = [
+    [
+      'SQL CREATE ROLE',
+      () => form(random(18), (v) => sql('CREATE ROLE app LOGIN', PASS, `'${v}';`)),
+    ],
+    [
+      'SQL ALTER USER',
+      () => form(random(18), (v) => sql('alter user app', 'encrypted password', `'${v}';`)),
+    ],
+    ['DB_PASS', () => form(random(18), (v) => `DB_PASS=${v}\n`)],
+    ['pwd', () => form(random(18), (v) => `const pwd = "${v}";\n`)],
+    ['a Basic header', () => form(random(32), (v) => `curl -H "Authorization: Basic ${v}" x\n`)],
+    [
+      'a Bearer header',
+      () => form(random(40), (v) => `headers = { Authorization: 'Bearer ${v}' }\n`),
+    ],
+    ['an 8-character PGPASSWORD', () => form(chars(8), (v) => `PGPASSWORD=${v} psql -h db\n`)],
+    ['an 8-character password', () => form(`aaaa${chars(4)}`, (v) => `password: "${v}"\n`)],
+    [
+      'an 8-character env file line',
+      () => form(`Zz1${chars(5)}`, (v) => `POSTGRES_PASSWORD: ${v}\n`),
+    ],
+    [
+      'a passphrase with spaces',
+      () => form(`${lower(5)} ${lower(6)} ${lower(5)}`, (v) => `password = '${v}'\n`),
+    ],
+    ['a lower-case passphrase', () => form(lower(20), (v) => `{ "db_password": "${v}" }\n`)],
+    [
+      'a URL password with a slash',
+      () =>
+        form(`${random(8)}/${random(8)}`, (v) => `${join_('postgres', '://')}app:${v}@db:5432/x\n`),
+    ],
+  ];
+  function form(value: string, content: (value: string) => string): [string, string] {
+    return [value, content(value)];
+  }
+
+  it.each(FORMS)('reports %s', SLOW, (_, make) => {
+    const [value, content] = make();
+    const r = repo();
+    r.commit({ 'src/config.txt': content });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('"src/config.txt":1 ');
+    expect(output).not.toContain(value);
+    expect(status).toBe(1);
+  });
+
+  it('does not report placeholders, references, types or calls', SLOW, () => {
+    const r = repo();
+    const url = join_('postgres', '://');
+    r.commit({
+      'a.sql': [
+        sql('ALTER ROLE app', PASS, "'<password>';"),
+        sql('ALTER ROLE app', PASS, "'changeme';"),
+        sql('ALTER ROLE app', PASS, ":'app_password';"),
+        sql('ALTER ROLE app', PASS, "'${APP_PASSWORD}';"),
+      ].join('\n'),
+      '.env.example': 'DB_PASS=changeme\nPGPASSWORD=<password>\nPOSTGRES_PASSWORD=example\n',
+      'compose.yml': [
+        '  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}',
+        '  POSTGRES_PASSWORD_FILE: /run/secrets/db_password',
+        '  PGPASSWORD: changeme',
+        '  PWD=/home/runner/work/x',
+        '  password: <password>',
+      ].join('\n'),
+      'a.ts': [
+        'interface Login {',
+        '  password: string;',
+        '  oldPassword?: string | undefined;',
+        '}',
+        'const schema = {',
+        '  password: z.string().min(12),',
+        '  password: request.body.password,',
+        '  password: hashedPassword',
+        '};',
+        'const password = readPassword();',
+        'const header = { authorization: `Bearer ${token}` };',
+        'const input = \'<input type="password" name="password">\';',
+      ].join('\n'),
+      'README.md': [
+        `${url}user:<password>@localhost/db`,
+        `${join_('http', '://')}localhost:3000/users/@me`,
+        'Send Authorization: Bearer <token> with every request.',
+        "password: 'changeme'",
+      ].join('\n'),
+    });
+    const { status, output } = scan(r.dir, ['--tree']);
+    expect(output).toContain('secret-scan: PASSED');
+    expect(status).toBe(0);
+  });
+});
+
+describe('secret-scan: published git metadata', () => {
+  it.each(['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'])(
+    'reports a token in %s',
+    SLOW,
+    (variable) => {
+      const r = repo();
+      const base = r.commit({ 'a.txt': 'x\n' });
+      const value = key.github();
+      const made = run('git', ['commit', '--quiet', '--allow-empty', '-m', 'x'], {
+        cwd: r.dir,
+        env: { ...NEUTRAL, [variable]: value },
+      });
+      expect(made.status).toBe(0);
+      const { status, output } = scan(r.dir, ['--base', base, '--head', 'HEAD']);
+      expect(output).toContain('"commit-header":');
+      expect(output).not.toContain(value);
+      expect(status).toBe(1);
+    },
+  );
+
+  it('reports a token in the message of an annotated tag', SLOW, () => {
+    const r = repo();
+    const base = r.commit({ 'a.txt': 'x\n' });
+    r.commit({ 'a.txt': 'y\n' });
+    r.git('tag', '-a', 'v1', '-m', `release ${key.github()}`);
+    for (const args of [['--history'], ['--base', base, '--head', 'HEAD']]) {
+      const { status, output } = scan(r.dir, args);
+      expect(output).toContain('"tag-object":');
+      expect(status).toBe(1);
+    }
+  });
+});
+
+describe('secret-scan: what a push replaced', () => {
+  it('also reads from the commit the branch pointed to before the push', SLOW, () => {
+    const r = repo();
+    r.commit({ 'a.txt': 'x\n' });
+    const before = r.commit({ 'a.txt': 'y\n' });
+    const added = r.commit({ 'a.txt': `${key.github()}\n` });
+    r.commit({ 'a.txt': 'z\n' });
+    r.git('branch', 'next');
+    const env = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/topic' };
+    expect(scan(r.dir, [], env).status).toBe(0);
+    const pushed = scan(r.dir, [], { ...env, BEFORE_SHA: before });
+    expect(pushed.output).toContain(`commit=${added.slice(0, 10)}`);
+    expect(pushed.status).toBe(1);
+    for (const unknown of ['0'.repeat(40), 'f'.repeat(40)]) {
+      expect(scan(r.dir, [], { ...env, BEFORE_SHA: unknown }).status).toBe(0);
+    }
   });
 });

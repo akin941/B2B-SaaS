@@ -97,6 +97,16 @@ describe('discoverMigrations', () => {
     expect(files.map((file) => file.supersedes)).toEqual([undefined, FIRST]);
   });
 
+  it('reads the marker from any line of the header, not from below it', async () => {
+    const marker = `-- supersedes: ${FIRST} -- merged late`;
+    const header = `-- contract: ${FIRST} covers table app.a -- gone\n${marker}\nSELECT 2;`;
+    const below = `SELECT 3;\n${marker}`;
+    const files = await discoverMigrations([
+      root({ [FIRST]: 'SELECT 1;', [SECOND]: header, '20260103000000_c.sql': below }),
+    ]);
+    expect(files.map((file) => file.supersedes)).toEqual([undefined, FIRST, undefined]);
+  });
+
   it.each<[string, Record<string, string>]>([
     ['a missing file', { [SECOND]: `-- supersedes: ${FIRST} -- gone\nSELECT 1;` }],
     [

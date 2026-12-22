@@ -166,6 +166,30 @@ async function verifyJournal(client: pg.Client, files: MigrationFile[]): Promise
 }
 
 /**
+ * Nothing of a file may be left to run at commit, after the checks. A trigger can defer further
+ * work while the deferred triggers run; PostgreSQL refuses to alter a table with such work
+ * pending, which is how it shows. The ALTER itself is rolled back.
+ */
+async function assertNothingDeferred(trx: Kysely<unknown>): Promise<void> {
+  const { rows } = await sql<{ name: string }>`
+    SELECT DISTINCT pg_catalog.format('%I.%I', n.nspname, c.relname) AS name
+    FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE g.tgdeferrable`.execute(trx);
+  for (const { name } of rows) {
+    await sql`SAVEPOINT pending`.execute(trx);
+    try {
+      await sql.raw(`ALTER TABLE ${name} OWNER TO CURRENT_USER`).execute(trx);
+    } catch (error) {
+      if ((error as { code?: string }).code !== '55006') throw error;
+      throw new Error(`a deferred trigger on ${name} would still run at commit`, { cause: error });
+    } finally {
+      await sql`ROLLBACK TO SAVEPOINT pending`.execute(trx);
+    }
+  }
+}
+
+/**
  * PL/pgSQL's EXECUTE refuses BEGIN, COMMIT, ROLLBACK and savepoints, whatever way they are
  * written, so the server itself keeps the file inside the runner's transaction.
  */
@@ -249,6 +273,12 @@ async function apply(
           const started = performance.now();
           const journal = await state(trx);
           await sql.raw(enclosed(file.sql)).execute(trx);
+          // Deferred constraint triggers run now, so that the checks below see what they do
+          // instead of commit running them after the last check.
+          await sql`SET CONSTRAINTS ALL IMMEDIATE`.execute(trx);
+          await assertNothingDeferred(trx);
+          // A held cursor's query would run at commit too; closing it means it never runs.
+          await sql`CLOSE ALL`.execute(trx);
           // A file's SET must not reach the next one: applied alone or together, same result.
           await sql`RESET ALL`.execute(trx);
           const { rows } = await sql.raw<{ rolname: string }>(JOURNAL_GRANTEES).execute(trx);

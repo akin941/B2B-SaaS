@@ -26,9 +26,9 @@ pnpm db:migrate                  # app_owner olarak, doğrudan PostgreSQL'e (poo
 pnpm db:check --base origin/next # önceki sürümü bozacak bir değişiklik var mı?
 ```
 
-Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt şeması `migrations` üzerinde herhangi bir değişiklik (yetki, satır, nesne, ona bağlanan view veya tablo) ve rol ya da veritabanı değişikliği (parola, rol özellikleri, üyelik, kayıtlı ayar). Hata mesajı yalnız dosya adını, SQLSTATE kodunu ve varsa satır/sütunu verir; sunucunun değer içerebilen metni için `pnpm db:migrate --verbose` kullanılır. Koşucu PgBouncer portuna yönlendirilmemelidir (session düzeyi advisory lock transaction pooling'de çalışmaz); bunu kendisi algılamaz.
+Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt şeması `migrations` üzerinde herhangi bir değişiklik (yetki, satır, nesne, ona bağlanan view veya tablo) ve rol ya da veritabanı değişikliği (parola, rol özellikleri, üyelik, kayıtlı ayar). Commit anına iş bırakılamaz: ertelenmiş trigger'lar her dosyadan sonra hemen çalıştırılır (yeniden erteleyen reddedilir), `WITH HOLD` cursor'lar çalıştırılmadan kapatılır. Hata mesajı yalnız dosya adını, SQLSTATE kodunu ve varsa satır/sütunu verir; sunucunun değer içerebilen metni için `pnpm db:migrate --verbose` kullanılır. Koşucu PgBouncer portuna yönlendirilmemelidir (session düzeyi advisory lock transaction pooling'de çalışmaz); bunu kendisi algılamaz.
 
-`db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular. Neyin kırmızı olduğu, bilinçli kaldırma (contract) sözdizimi, sırası bozulan migration'ın onarımı ve denetimin sınırları: [docs/process/CI_GATES.md](../docs/process/CI_GATES.md#dbcheck-kuralları).
+`db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular. Neyin kırmızı olduğu, `contract` ve `isolation` açıklamaları, sırası bozulan migration'ın onarımı ve denetimin sınırları: [docs/process/CI_GATES.md](../docs/process/CI_GATES.md#dbcheck-kuralları).
 
 ## Roller ve nedenleri
 

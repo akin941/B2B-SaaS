@@ -11,13 +11,21 @@ export interface MigrationFile {
   path: string;
   sql: string;
   sha256: string;
-  /** The earlier file this one repairs, from a `-- supersedes:` first line. */
+  /** The earlier file this one repairs, from a `-- supersedes:` header line. */
   supersedes?: string;
 }
 
 const NAME = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)_[a-z0-9]+(?:_[a-z0-9]+)*\.sql$/;
 
 const SUPERSEDES = /^-- supersedes: (\S+\.sql) -- \S/;
+const HEADER = /^-- (supersedes|contract|isolation):/;
+
+/** The annotation lines a file starts with. Anything below the first other line does not count. */
+export function headerLines(sql: string): string[] {
+  const lines = sql.split('\n');
+  const end = lines.findIndex((line) => !HEADER.test(line));
+  return end === -1 ? lines : lines.slice(0, end);
+}
 
 /** A timestamp that is no real moment (month 99) would sort after every later file. */
 function isMigrationName(name: string): boolean {
@@ -83,9 +91,12 @@ export async function discoverMigrations(roots: string[]): Promise<MigrationFile
       }
       const sha256 = createHash('sha256').update(bytes).digest('hex');
       const file: MigrationFile = { name: entry.name, path, sql, sha256 };
-      const first = sql.split('\n', 1)[0] ?? '';
-      if (first.startsWith('-- supersedes:')) {
-        const target = SUPERSEDES.exec(first)?.[1];
+      const [marker, another] = headerLines(sql).filter((l) => l.startsWith('-- supersedes:'));
+      if (another !== undefined) {
+        throw new MigrationError('invalid-file', `More than one supersedes line in ${path}`);
+      }
+      if (marker !== undefined) {
+        const target = SUPERSEDES.exec(marker)?.[1];
         if (target === undefined) {
           throw new MigrationError(
             'invalid-file',

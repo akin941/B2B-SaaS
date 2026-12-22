@@ -261,6 +261,56 @@ describe('migrateToLatest', () => {
     expect((await migrate()).names).toEqual([SECOND]);
   });
 
+  /** A file whose statement runs only when the transaction would commit. */
+  const deferred = (statement: string) => `
+    CREATE TABLE app.later (id int);
+    CREATE FUNCTION app.run_later() RETURNS trigger LANGUAGE plpgsql
+      AS $f$ BEGIN ${statement} RETURN NEW; END $f$;
+    CREATE CONSTRAINT TRIGGER later AFTER INSERT ON app.later
+      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.run_later();
+    INSERT INTO app.later VALUES (1);`;
+
+  it('refuses a journal rewrite made by a deferred trigger', async () => {
+    write(FIRST, table('one'));
+    await migrate();
+    write(SECOND, deferred(`UPDATE migrations.file_hash SET sha256 = 'x';`));
+    await expect(migrate()).rejects.toThrow(/must not change the migration journal/);
+    expect(await recorded()).toEqual([FIRST]);
+    write(SECOND, table('two'));
+    expect((await migrate()).names).toEqual([SECOND]);
+  });
+
+  it.each([
+    [
+      'a deferred trigger that defers further work',
+      `CREATE TABLE app.later (id int);
+       CREATE FUNCTION app.run_later() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+         IF NEW.id = 1 THEN SET CONSTRAINTS ALL DEFERRED; INSERT INTO app.later VALUES (2);
+         ELSE UPDATE migrations.file_hash SET sha256 = 'x'; END IF;
+         RETURN NEW; END $f$;
+       CREATE CONSTRAINT TRIGGER later AFTER INSERT ON app.later
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION app.run_later();
+       INSERT INTO app.later VALUES (1);`,
+      /would still run at commit/,
+    ],
+    [
+      'a held cursor, whose query runs at commit',
+      `CREATE FUNCTION app.rewrite() RETURNS void LANGUAGE sql
+         AS $f$ UPDATE migrations.file_hash SET sha256 = 'x' $f$;
+       DECLARE held CURSOR WITH HOLD FOR SELECT app.rewrite();`,
+      undefined,
+    ],
+  ])('keeps the journal from %s', async (_name, statement, refused) => {
+    write(FIRST, table('one'));
+    await migrate();
+    write(SECOND, statement);
+    if (refused) await expect(migrate()).rejects.toThrow(refused);
+    else expect((await migrate()).names).toEqual([SECOND]);
+    const owner = await connect();
+    const { rows } = await owner.query(`SELECT name FROM migrations.file_hash WHERE sha256 = 'x'`);
+    expect(rows).toEqual([]);
+  });
+
   describe('role and database changes', () => {
     const role = `t_${randomBytes(6).toString('hex')}`;
     let admin: pg.Client;
@@ -293,6 +343,13 @@ describe('migrateToLatest', () => {
       const current = String(localConnection({ role: 'app_owner' }).password);
       write(FIRST, `ALTER ROLE app_owner PASSWORD '${current}';`);
       await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
+      expect(await recorded()).toEqual([]);
+    });
+
+    it('refuses a role grant made by a deferred trigger, which would run at commit', async () => {
+      write(FIRST, deferred(`GRANT ${role} TO app_runtime;`));
+      await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
+      expect(await members()).toBe(0);
       expect(await recorded()).toEqual([]);
     });
 

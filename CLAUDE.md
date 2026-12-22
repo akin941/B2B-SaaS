@@ -18,7 +18,7 @@ Sektörden bağımsız, AI-native bir işletme platformu. TypeScript modular mon
 4. **İş verisine giden tek yol ToolExecutor'dır.** Model SQL yazmaz, veritabanına bağlanmaz. "Executed" durumunu yalnız backend yazar.
 5. **Her tenant tablosu `tenant_id` taşır ve RLS zorunludur.** Uygulama rolü RLS'i atlayamaz. Tenant bağlamı transaction kapsamında kurulur.
 6. **Yetki koda gömülmez, prompt'a hiç emanet edilmez.** Karar tek politika motorundan çıkar.
-7. **Olgun kütüphane varken framework yazılmaz.** Yeni bağımlılık: izin verici lisans, sabit sürüm, kendi dar portumuzun arkasında. Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır `[Koordinatör kararı]`.
+7. **Olgun kütüphane varken framework yazılmaz.** Yeni bağımlılık: izin verici lisans, sabit sürüm, kendi dar portumuzun arkasında. Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır (owner, 2026-12-22).
 8. **Ürün API harcaması ayda en fazla 150 USD.** Önce sahte model, sonra Haiku, en son Sonnet. CI'da AI testleri kayıtlı yanıtlarla koşar. Canlı model çağıran her koşum harcamasını kaydeder.
 9. **Yalnız sentetik veri.** Geliştirme ve testte gerçek veri kullanılmaz.
 10. **Yerel geliştirme dış altyapıya bağlı değildir.** Docker Compose ile yerelde çalışır.

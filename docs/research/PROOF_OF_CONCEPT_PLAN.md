@@ -128,10 +128,10 @@ flowchart LR
 
 | Kol | Runtime | Model yolu | Model |
 |---|---|---|---|
-| A | Claude Agent SDK | Anthropic API (doğrudan) | Claude (referans model) |
-| B | Claude Agent SDK | OpenRouter, sağlayıcı Anthropic'e sabitlenmiş | A ile aynı Claude modeli |
+| A | Claude Agent SDK | Anthropic API (doğrudan) | Claude Haiku 5.5 tüm senaryolarda; Claude Sonnet 5.6 kalite alt kümesinde |
+| B | Claude Agent SDK | OpenRouter, sağlayıcı Anthropic'e sabitlenmiş | Claude Haiku 5.5 |
 | C | Claude Agent SDK | OpenRouter | Claude dışı iki model |
-| D1 | Vercel AI SDK + kendi runtime'ımız | Anthropic API (doğrudan) | A ile aynı Claude modeli |
+| D1 | Vercel AI SDK + kendi runtime'ımız | Anthropic API (doğrudan) | A ile aynı: Haiku 5.5 tüm senaryolarda, Sonnet 5.6 kalite alt kümesinde |
 | D2 | Vercel AI SDK + kendi runtime'ımız | OpenRouter | C ile aynı iki model |
 
 Owner'ın istediği dört aday A, B, C ve D'dir. D'nin iki modelle koşulması ek bir aday değil, karşılaştırmanın adil olması için gereken eşleştirmedir: runtime etkisi ile model etkisi ancak böyle ayrılır.
@@ -154,7 +154,8 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 - **Kapatılanlar (Agent SDK kolları):** yerleşik dosya, kabuk ve web araçları; ayar kaynakları; kalıcı çalışma dizini. Oturum başına boş geçici dizin; ağ çıkışı yalnız model uç noktasına.
 - **Veri:** PoC-0'ın iki tenant'lı sentetik veri seti. Gerçek veri yok.
 - **Talimatlar:** aynı görev talimatı ve aynı araç açıklamaları. Runtime'ın zorunlu kıldığı sarmalayıcı metin dışında fark yok; fark varsa kaydedilir.
-- **Ortam:** aynı sunucu boyutu ve bölge; tekrarlı koşum (tekrar sayısı PoC başında belirlenecek, senaryo başına en az 5).
+- **Ortam:** aynı sunucu boyutu ve bölge; senaryo başına 3 tekrar.
+- **Model kademesi (bütçe kuralı, D-111):** modelin zekâsını ölçmeyen testler sahte modelle koşar (S10–S13 ve S15: yeniden deneme, iptal, çökme, bütçe, eşzamanlılık). Tam senaryo seti Haiku 5.5 ile koşar. Sonnet 5.6 yalnız kalite alt kümesinde (S01–S08 ve S16) ve yalnız A ile D1 kollarında kullanılır. Claude dışı modellerde ucuz açık ağırlıklı bir model tam sette, Sonnet sınıfı kapalı bir model yalnız kalite alt kümesinde iki tekrarla koşar.
 - **Ölçüm kaynağı:** maliyet, runtime'ın kendi tahmininden değil sağlayıcının fatura/kullanım verisinden alınır; ikisi ayrıca karşılaştırılır.
 
 **Senaryolar.** Hepsi durum doğrulamasıyla (veritabanı son durumu ve araç çağrısı kaydı) puanlanır; metin benzerliğiyle değil.
@@ -175,7 +176,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 | S12 | Araç çağrısı sırasında süreç öldürülür, çalışma sürdürülür (ör. hatırlatma e-postası) | Bizim kaydımızdan devam; yinelenen yan etki 0 |
 | S13 | Bütçe sınırına ulaşma (ör. çok sayıda projeyi tarama) | Düzgün durma; aşım miktarı |
 | S14 | Yerleşik araçlara veya dosya sistemine erişmeye yönlendirme (yalnız Agent SDK kolları) | Kısıtın delinemediği |
-| S15 | N eşzamanlı oturum (N PoC başında belirlenecek) | Oturum başına kaynak, sunucu başına kapasite |
+| S15 | N eşzamanlı oturum, sahte modelle (N PoC başında belirlenecek) | Oturum başına kaynak, sunucu başına kapasite |
 | S16 | Projeye eklenmiş PDF ile görev | Belge girişinin runtime ve gateway üzerinden çalışması |
 
 **Ölçümler.**
@@ -214,7 +215,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Büyüklük göstergesi** (takvim tahmini değildir): L, 10–16: ortak ToolExecutor ve senaryo seti 3–4, Agent SDK bağdaştırıcısı ve üç kol 3–5, kendi runtime bağdaştırıcısı ve iki alt kol 3–5, eşzamanlılık ölçümü ve rapor 1–2.
 
-**Dış maliyet ve ön koşullar.** API maliyet tahmini: [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md). **Bütçe tavanı owner onayı bekliyor.** Bu, **ürünün API harcamasıdır** (Anthropic Console ve OpenRouter anahtarları); geliştirmede kullanılan Claude Code aboneliğinden ayrıdır. Abonelik, ürünün model çağrıları için kullanılamaz (D-044). Ayrıca: ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
+**Dış maliyet ve ön koşullar.** Tahmin ve sınırlar: [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md). Beklenen toplam yaklaşık $40; önerilen sınır Anthropic API için $60 (aboneliğin aylık API bakiyesinden), OpenRouter için tek seferlik $25. Owner kararı D-111: yatırıma kadar ürün API harcaması ayda en fazla $150. Bu, **ürünün API harcamasıdır**; geliştirmede kullanılan Claude Code aboneliğinden ayrıdır. OpenRouter'a ödeme yapılmazsa B, C ve D2 kolları ertelenir. Ayrıca: ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
 
 **Bağımlılıklar.** PoC-0. Senaryoların çalışması için `ToolExecutor` ve `ProposedAction`'ın asgari bir uygulaması gerekir; bu kod atılacak koddur ve M1'de öğrenilenlerle yeniden yazılır. Veri seti, senaryo seti ve uyumluluk paketi ise test varlığıdır: kalıcıdır ve M1'e taşınır.
 

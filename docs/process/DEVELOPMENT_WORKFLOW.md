@@ -99,7 +99,7 @@ Tren kuralları (hangi seçenek olursa olsun):
 
 Her kapı kurulurken iki yönde kanıtlanır: bilerek eklenen ihlalde kırmızı, temiz girdide yeşil. Kapı betiği değişince kontroller yeniden koşar.
 
-**Pahalı paketlerin bütçesi.** AI eval'leri PR'da kayıtlı yanıtlarla ücretsiz koşar; canlı küçük set yalnız AI yüzeyi değiştiğinde trende; tam set gecelik. Eval için ayrı API anahtarı ve sağlayıcı tarafında aylık harcama sınırı kullanılır. Playwright PR'da koşmaz veya birkaç dakikalık duman testiyle sınırlıdır.
+**Pahalı paketlerin bütçesi (D-111).** Ürün API harcaması yatırıma kadar ayda en fazla $150'dır. Kural: modelin zekâsını ölçmeyen test sahte modelle koşar; tam setler Haiku ile; Sonnet yalnız küçük doğrulama alt kümelerinde. AI eval'leri PR'da kayıtlı yanıtlarla ücretsiz koşar; canlı küçük set yalnız AI yüzeyi değiştiğinde trende; daha geniş set gecelik değil, istek üzerine. Eval için ayrı API anahtarı ve sağlayıcı tarafında harcama sınırı kullanılır; eval altyapısı koşum ve ay başına harcamayı kaydeder ve sınıra yaklaşınca canlı koşumları durdurur. Playwright PR'da koşmaz veya birkaç dakikalık duman testiyle sınırlıdır.
 
 ## 5. Agent swarm ile çalışma
 

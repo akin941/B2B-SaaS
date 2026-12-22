@@ -59,7 +59,7 @@ flowchart LR
 | Faz | Amaç | Büyüklük | Önkoşul |
 |---|---|---|---|
 | Phase 0 | Araştırma, karar matrisi, planlar | Tamamlandı; kararlar tek tek değerlendiriliyor | — |
-| Runtime PoC'si | Dört adaylı runtime karşılaştırması | Orta; M1'in platform artımlarıyla paralel | O-01, O-09, API bütçesi |
+| Runtime PoC'si | Dört adaylı runtime karşılaştırması (küçültülmüş tasarım, beklenen yaklaşık $40) | Orta; M1'in platform artımlarıyla paralel | Sağlayıcı hesapları; API bütçesi D-111 ile belirlendi |
 | M1 | İnce dikey dilim | 6 artım | Teknoloji kararları verildi; AI artımları için PoC-1 ve API bütçesi |
 | M2 | İlk satılabilir akış | 6 artım | M1 kapıları; PoC-5 ve PoC-6; hafıza için PoC-7 |
 | M3 | V1'in tamamlanması ve pilot testi | 6 artım ve pilot testi | M2 kapıları; PoC-8; pilot testi için hukuki hazırlık |
@@ -196,7 +196,7 @@ Agent Studio arayüzü; kısıtlı workflow builder; ek tetikleyiciler; ek conne
 | Veritabanını kendi yönetmenin yükü | Yedek ve geri yükleme provası otomatik; sonuç alarmla bildirilir; yük taşınamaz hâle gelirse yönetilen veritabanına geçiş (O-18) |
 | Karar ve bağlam kaybı (oturumlar arası) | Kararlar ADR'de, görev durumu issue ve PR'da; sohbet hafızasına dayanılmaz |
 | Kapsamın pilot şirkete doğru kayması | D-107'deki genellik sorusu; pack içeriğinin M2 kabul kapısında denetlenmesi |
-| Maliyetin görünmeden büyümesi (ajan token'ı, CI, eval API) | Birleşen PR başına maliyet izlenir; eval için ayrı anahtar ve aylık harcama sınırı |
+| Maliyetin görünmeden büyümesi (ajan token'ı, CI, eval API) | Ürün API harcaması ayda en fazla $150 (D-111): sahte model, Haiku, en son Sonnet kuralı; eval altyapısında harcama sayacı; sağlayıcı tarafında sınır. Aylık harcama her artım sonunda raporlanır |
 
 ## 7. Bağımsız inceleme
 

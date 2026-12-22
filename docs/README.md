@@ -77,7 +77,9 @@ Kabul edilen kararların tam listesi [DECISION_REVIEW](architecture/DECISION_REV
 - **Teknoloji:** dört adaylı runtime PoC'si (D-040), düz PostgreSQL (D-025), Fastify + Zod (D-021), Vite SPA + React (D-023), OpenRouter birincil aday (D-043), Hetzner Cloud + Docker Compose (D-034), pilotta güvenli kip (D-109).
 - **V1 dışında (D-085, D-110):** zaman kaydı, hizmet faturası, e-belge entegrasyonu, veri taşıma.
 
-[PRD](product/PRD.md) ve [domain modeli](data/DOMAIN_MODEL.md) owner'ın keşif cevaplarıyla kesinleşti. Onay bekleyen tek kalem runtime PoC'sinin ürün API bütçesidir: [RUNTIME_POC_BUDGET](research/RUNTIME_POC_BUDGET.md).
+[PRD](product/PRD.md) ve [domain modeli](data/DOMAIN_MODEL.md) owner'ın keşif cevaplarıyla kesinleşti.
+
+**Bütçe (D-111):** yatırıma kadar ürün API harcaması ayda en fazla $150; runtime PoC'si buna göre küçültüldü ([RUNTIME_POC_BUDGET](research/RUNTIME_POC_BUDGET.md)).
 
 ## Karar durumları
 

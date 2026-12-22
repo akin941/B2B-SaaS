@@ -2,36 +2,37 @@
 
 Durum: Proposed — Phase 0 revizyonu, 2026-12-22
 
-Önem sırasına göre listelenmiştir. M1'in başlaması için gereken kararlar: O-02, O-06, O-07, O-08. Runtime PoC'si için: O-01, O-09, O-12. Her kararın ayrıntılı gerekçesi [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) içindeki ilgili satırdadır. Cevap gelene kadar "Varsayım" satırıyla ilerlenir.
+Önem sırasına göre listelenmiştir. M1'in başlaması için kalan kararlar: O-06, O-07, O-08. Runtime PoC'si için: O-01, O-09 ve API bütçesi (O-12'nin açık kısmı). Her kararın ayrıntılı gerekçesi [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) içindeki ilgili satırdadır. Cevap gelene kadar "Varsayım" satırıyla ilerlenir.
 
 ---
 
 ## Tek tablo: kararlar, seçenekler, ürüne etkisi ve öneri
 
-Aşağıdaki tablo ilk 16 kararı ve bu revizyonda eklenen iki kararı (O-17, O-18) özetler. Öneri sütunundaki harf, önerilen seçenektir. Ayrıntı ve gerekçe tablonun altındaki bölümlerde.
+Aşağıdaki tablo ilk 16 kararı ve sonradan eklenen üç kararı (O-17, O-18, O-19) özetler. Öneri sütunundaki harf, önerilen seçenektir. Ayrıntı ve gerekçe tablonun altındaki bölümlerde.
 
 | # | Karar | Seçenekler ve ürüne etkisi | Öneri |
 |---|---|---|---|
 | O-01 | Agent runtime | **A** Ön seçim yok, dört adaylı PoC karar verir: M1'in AI kısmı PoC'yi bekler, karar ölçümle verilir<br>**B** Claude Agent SDK şimdi: hızlı başlangıç; kaynak maliyeti ve ticari belirsizlik ölçülmeden üstlenilir<br>**C** AI SDK üstünde kendi runtime'ımız şimdi: hafif ve ölçülebilir; Agent SDK'nın hazır yetenekleri denenmeden dışarıda kalır | **A** |
-| O-02 | İlk dikey ve pilot | **A** Toptan/dağıtım: geniş pazar, stok ve satış modüllerini doğrular; hazır pilot belirsiz<br>**B** Denetim/profesyonel hizmetler: hazır kullanıcı; dar pazar, çekirdek modülleri doğrulamaz<br>**C** İkisi birlikte: kapsam ikiye katlanır | **A** |
+| O-02 | İlk dikey ve pilot | **Karar verildi:** profesyonel hizmet şirketleri; pilot mevcut şirkete benzeyen firmalar; ona özgü analiz ve denetim mantığı kapsam dışı. Etkisi: ilk modüller karşı taraf firmalar, iş dosyası, belge takibi ve görevler olur; stok, satış ve satın alma ikinci pack'e kalır | ✔ D-107 |
 | O-03 | Veri yerleşimi ve LLM erişimi | **A** Bulut LLM, mümkün olan yerde AB içi yönlendirme: en iyi kalite, hukuki hazırlık gerekir<br>**B** AB yerleşimi zorunlu: daha güçlü uyum konumu; bazı model ve özellikler eksik<br>**C** Yerel model V1 şartı: veri müşteride; kalite belirsiz, kapsam büyür | **A** |
 | O-04 | Fikri mülkiyet | **A** Mevcut iç sistemden yalnız gereksinim ve ders; kod ve metin taşınmaz: temiz mülkiyet<br>**B** Yazılı izinle seçili parçalar: sınırlı zaman kazancı, hukuki düzenleme | **A** |
-| O-05 | Özel kurulumun zamanı | **A** Önce SaaS, özel kurulum M3'te prova: odak korunur<br>**B** İlk günden özel kurulum: erken kurumsal satış; her sürümde iki ortam<br>**C** Air-gapped destek: bulut LLM kullanılamaz | **A** |
+| O-05 | Özel kurulumun zamanı | **A** Önce SaaS, özel kurulum provası pilot sonrasında: odak korunur<br>**B** İlk günden özel kurulum: erken kurumsal satış; her sürümde iki ortam<br>**C** Air-gapped destek: bulut LLM kullanılamaz | **A** |
 | O-06 | Supabase'in rolü | **A** Düz PostgreSQL sözleşmesi: taşınabilir, özel kurulum sade<br>**B** Supabase'e tam bağlanma: hızlı başlangıç; özel kurulumda ağır, kilitlenme | **A** |
 | O-07 | Backend çatısı | **A** Fastify + Zod: hafif, sınırlar paketle zorlanır<br>**B** NestJS: tanıdık yapı; araç zinciri sürtünmesi<br>**C** ASP.NET Core: güçlü; iki dil, paylaşılan tip kaybı | **A** |
 | O-08 | Uygulama arayüzü kabuğu | **A** Vite SPA: özel kurulumda küçük saldırı yüzeyi, basit dağıtım<br>**B** Next.js: tek çatı; yavaş güncellenen kurulumlarda sunucu açığı riski | **A** |
 | O-09 | Model sağlayıcı yolu | **A** OpenRouter birincil, doğrudan Anthropic hazır: tek entegrasyon, AB uç noktası; %5,5 ücret ve aracı riski<br>**B** Doğrudan sözleşmeler birincil: ücret yok, kayıpsız yetenek; çok entegrasyon, AB bölgesi yok<br>**C** Yalnız BYOK: maliyet riski müşteride; kurulum sürtünmesi | **A** (PoC-1'e bağlı) |
 | O-10 | Entegrasyon başvuruları | **A** M2'de başlat: büyüme paketi onay beklemez; şirket doğrulaması ve olası denetim ücreti<br>**B** M6'ya kadar bekle: şimdi yük yok; büyüme paketi aylarca gecikebilir | **A** (yalnız hedeflenen platformlar) |
 | O-11 | Finans modülünün derinliği | **A** Ön muhasebe + e-belge entegratörü: yönetilebilir kapsam; "tek sistem" vaadi finans tarafında eksik<br>**B** Tam genel muhasebe: tam ürün; büyük kapsam ve mevzuat yükü | **A** |
-| O-12 | Ekip, takvim, bütçe | Bilgi gerekiyor: geliştirici sayısı, pilot hedef tarihi, API ve hukuk bütçesi, benchmark belgeleri | Varsayım: 1–3 kişi, pilot 4–6 ay |
+| O-12 | Ekip, takvim, bütçe | **Karar verildi:** tek insan geliştirici + Claude Code ajanları + ChatGPT bağımsız inceleme; pilot tarihi yok, tahminler hız ölçülünce. Açık kalan: API ve hukuk bütçesi, benchmark belgeleri | ✔ D-108 (bütçe açık) |
 | O-13 | Otonomi varsayılanı | **A** Yeni tenant'ta bütün yazma işlemleri onaylı başlar: güvenli ilk izlenim; ilk değer daha yavaş<br>**B** Düşük riskli işlemler baştan otomatik: hızlı değer; hata riski müşteride | **A** |
 | O-14 | Yedekleme hedefleri | Kabul edilebilir veri kaybı ve kesinti süresi altyapı maliyetini belirler; SaaS ve özel kurulum için ayrı hedef olabilir | M3 öncesi belirlensin |
 | O-15 | Audit içeriği | **A** İş kaydı değişiklikleri alan düzeyinde, AI içeriği yalnız referansla: silme hakkıyla uyumlu<br>**B** AI içeriği de audit'e kopyalanır: tam iz; veri minimizasyonuyla çatışır | **A** |
 | O-16 | Ürün adı ve dil | Kritik değil; geçici ad sürer, arayüz TR + EN | — |
 | O-17 *(yeni)* | GitHub planı ve tren | **A** Pro + gerekince Mergify Free: en ucuz; üçüncü tarafa yazma yetkisi<br>**B** Organizasyon + Enterprise Cloud: yerleşik kuyruk; kullanıcı başına $21<br>**C** Kendi tren betiğimiz: bağımsız; zayıf zorlama | **A** |
 | O-18 *(yeni)* | Veritabanı barındırma | **A** Hetzner'de kendi PostgreSQL'imiz: en ucuz; yedek ve geri yükleme bizim işimiz<br>**B** Baştan AWS RDS: yönetilen yedek; iki–dört kat maliyet<br>**C** Hetzner + harici yönetilen veritabanı: ek alt işleyen, gecikme | **A**, ilk ücretli müşteri öncesi yeniden bakılır |
+| O-19 *(yeni)* | İkinci erişim sahibi | **A** güvenilen ikinci kişi, sınırlı acil durum erişimi: kesintide müdahale; erişim yönetimi yükü<br>**B** ikinci kişi yok, sistem kendini güvenli kipe alır: ek kişi gerekmez; owner dönene kadar hizmet kısıtlı<br>**C** yönetilen servislerle ihtiyacı azaltmak: daha az operasyon, daha yüksek maliyet | **B** pilot için; M4 öncesi **A** |
 
-Bu revizyonda öneri değişenler: **O-01** (ön seçim kaldırıldı), **O-03** (AB içi yönlendirme eklendi), **O-09** (OpenRouter isteğe bağlı bağdaştırıcıdan birincil adaya çıktı).
+Karar verilenler: **O-02** ve **O-12** (owner, 2026-12-22). Önceki revizyonda öneri değişenler: O-01 (ön seçim kaldırıldı), O-03 (AB içi yönlendirme eklendi), O-09 (OpenRouter isteğe bağlı bağdaştırıcıdan birincil adaya çıktı).
 
 ---
 
@@ -48,18 +49,15 @@ Bu revizyonda öneri değişenler: **O-01** (ön seçim kaldırıldı), **O-03**
 **Öneri:** A. Mimari, sonuç ne olursa olsun runtime'ı bir portun arkasında tutar ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)).
 **Varsayım:** A.
 
-## O-02 — İlk dikey ve pilot müşteri
+## O-02 — İlk dikey ve pilot müşteri — KARAR VERİLDİ
 
-**Neden karar gerekiyor:** İlk Industry Pack, ilk modüller ve PoC veri setleri buna göre hazırlanır. Brief'teki örnek yedek parça / toptan dağıtım; pilot adayı olarak anılan mevcut şirket ise bir denetim firması. Bunlar farklı dikeylerdir.
+**Owner kararı (2026-12-22):** İlk pilot, mevcut şirkete benzeyen denetim ve profesyonel hizmet şirketleridir. Ürün mevcut iç sistemin kopyası olmayacak; ona özgü analiz araçları, denetim algoritmaları ve özel sektörel iş mantığı kapsam dışıdır. Mevcut şirket yalnız gerçek işletme ihtiyaçlarını anlamak ve platformu test etmek için pilottur. İlk Industry Pack profesyonel hizmet şirketlerine yöneliktir; geliştirilen ortak modüller diğer sektörlerde de yeniden kullanılabilir olmalıdır.
 
-| Seçenek | Avantaj | Dezavantaj |
-|---|---|---|
-| A. Toptan / dağıtım (cari, teklif, stok, satın alma) | Geniş pazar; brief'teki örnekle uyumlu; e-belge ve pazaryeri entegrasyonlarıyla doğal | Hazır pilot müşteri belirsiz |
-| B. Denetim / profesyonel hizmetler (mevcut şirket) | Gerçek kullanıcı ve gereksinim hazır | Dar pazar; stok ve satış modüllerini doğrulamaz; fikri mülkiyet ayrımı gerekir (O-04) |
-| C. İkisi birlikte | — | Küçük ekip için kapsam ikiye katlanır |
+**Owner'ın notu:** Mevcut şirket yalnız bir denetim firması değil; aracı ihracatçı ve dış ticaret sermaye şirketidir. Bu kavram mevcut sistemde tam oturmamıştır ve memnuniyetsizliğin nedenlerinden biridir.
 
-**Öneri:** A; mevcut şirket ikinci pilot. İlk dikey için M1 başlamadan en az üç potansiyel müşteriyle görüşme.
-**Varsayım:** A.
+**Kayıt:** İlk değerlendirmem toptan/dağıtımı (A) öneriyordu. Karar D-107 olarak işlendi; etkileri ve riskleri orada yazılıdır.
+
+**Karardan doğan iş:** PRD'den önce kısa bir domain keşfi. Amaç, pack'i pilot şirketin süreçleriyle değil genel yeteneklerle tanımlamak ve mevcut sistemde oturmayan kavramı baştan doğru kurmaktır. Sorular [PRD](../product/PRD.md) açık sorularındadır.
 
 ## O-03 — Veri yerleşimi ve LLM erişim politikası
 
@@ -92,11 +90,11 @@ Bu revizyonda öneri değişenler: **O-01** (ön seçim kaldırıldı), **O-03**
 
 | Seçenek | Avantaj | Dezavantaj |
 |---|---|---|
-| A. Önce SaaS; özel kurulum M3'te prova, dışa çıkış izinli | Odak; mimari yine de hazır | İlk kurumsal müşteri bekler |
+| A. Önce SaaS; özel kurulum provası pilot sonrasında, dışa çıkış izinli | Odak; mimari yine de hazır | İlk kurumsal müşteri bekler |
 | B. Özel kurulum ilk günden hedef | Türkiye B2B satışına erken hazır | Her sürümde iki ortam testi; yavaşlar |
 | C. Air-gapped destek | En katı müşteriler | Bulut LLM yok; O-03'ün C seçeneğini zorunlu kılar |
 
-**Öneri:** A. Air-gapped vaat edilmesin.
+**Öneri:** A. Air-gapped vaat edilmesin. Tek insanlı modelde (D-108) özel kurulum provası pilot sonrasına bırakılır; mimari yine de aynı image'larla özel kurulumu mümkün tutar.
 **Varsayım:** A; V1'de tek sunucu yeterli.
 
 ## O-06 — Supabase'in rolü
@@ -169,12 +167,13 @@ Bu revizyonda öneri değişenler: **O-01** (ön seçim kaldırıldı), **O-03**
 **Öneri:** A; genel muhasebe defteri ertelenir.
 **Varsayım:** A.
 
-## O-12 — Ekip, takvim ve bütçe
+## O-12 — Ekip, takvim ve bütçe — KISMEN KARAR VERİLDİ
 
-**Neden karar gerekiyor:** Yol haritasındaki süreler ve paralellik buna göre belirlenir. PoC'ler API harcaması ve örnek belge gerektirir.
+**Owner kararı (2026-12-22):** Tek insan geliştirici ve ürün sahibi owner'dır. Geliştirme Claude Code ve paralel ajanlarla yürütülür. ChatGPT bağımsız mimari değerlendirme ve teknik inceleme tarafında destek verir. Yol haritası insan mühendis ekibi varsayımıyla değil, AI ajanları destekli tek kişilik geliştirme modeliyle değerlendirilir. Kesin pilot tarihi yoktur; takvim tahminleri gerçek geliştirme hızı ölçüldükten sonra güncellenir.
 
-**Gerekli bilgiler:** geliştirici sayısı ve ayırabildikleri zaman; ilk ücretli pilot için hedef tarih; PoC'ler için API bütçe tavanı; hukuk danışmanlığı bütçesi; benchmark için belge örnekleri. Gerçek belgeler bulut modele gönderileceği için ya anonimleştirilmiş/sentetik olmalı ya da gönderimin hukuki dayanağı önceden netleşmelidir; etiketleme için ikinci bir kişi gerekir.
-**Varsayım:** 1–3 kişi + AI kodlama ajanları; ilk pilot 4–6 ay.
+**Kayıt:** Karar D-108 olarak işlendi. Yol haritasındaki insan-hafta tahminleri kaldırıldı.
+
+**Hâlâ açık olanlar:** PoC'ler ve eval için API bütçe tavanı; hukuk danışmanlığı bütçesi; belge benchmark'ı için örnek belgelerin kaynağı ve gönderimin hukuki dayanağı (gerçek belgeler bulut modele gidecekse anonimleştirilmiş veya sentetik olmalı ya da dayanak önceden netleşmelidir).
 
 ## O-13 — Otonomi varsayılanları
 
@@ -229,3 +228,16 @@ Kritik değil. Geçici ad "AI Business OS". Arayüz TR + EN birlikte geliştiril
 
 **Öneri:** Geliştirme ve pilot için A. İlk ücretli müşteriden önce geri yükleme provasının sonucuna bakılarak A'da kalma veya B'ye geçme kararı yeniden verilir.
 **Varsayım:** A.
+
+## O-19 — İkinci erişim sahibi
+
+**Neden karar gerekiyor:** Tek insanlı modelde (D-108) owner'a ulaşılamadığında üretim sistemine müdahale edebilecek kimse yoktur. Gerçek müşteri verisi barındırılmaya başlamadan önce bu açık kapatılmalıdır.
+
+| Seçenek | Ürüne etkisi |
+|---|---|
+| A. Güvenilen ikinci bir kişi, yalnız acil durum kılavuzunu uygulayacak sınırlı erişimle | Kesintide müdahale mümkün. Erişim ve sır yönetimi yükü; kişinin seçimi ve sözleşmesi gerekir |
+| B. İkinci kişi yok; sistem owner yokken kendini güvenli kipe alır (ajanlar durur, yazma kapanır) | Ek kişi gerekmez. Owner dönene kadar hizmet kısıtlı kalır |
+| C. Yönetilen servislere ağırlık vererek müdahale ihtiyacını azaltmak | Daha az operasyon. Daha yüksek maliyet; müdahale ihtiyacı sıfırlanmaz |
+
+**Öneri:** Pilot için B; dış müşteriye hizmet taahhüdü verilmeden önce (M4) A.
+**Varsayım:** B.

@@ -15,7 +15,7 @@ Tanım **veridir**, kod değildir; industry pack'in parçası olabilir. Her değ
 | Alan | İçerik | Kural |
 |---|---|---|
 | name | Görünen ad | Tenant içinde benzersiz |
-| role | Örn. satın alma asistanı | Yetki vermez, açıklamadır |
+| role | Örn. eksik belge takip asistanı | Yetki vermez, açıklamadır |
 | responsibilities | Yaptığı ve **yapmadığı** işler | Context'e girer; güvenlik sınırı değildir |
 | model / provider | Görev sınıfı → route tercihi | Gateway capability ve veri politikasıyla doğrulanır |
 | tools | Action/query allowlist'i | Açık liste; bilinmeyen araç yok |
@@ -41,6 +41,14 @@ type AgentDefinition = {
 };
 ```
 
+İlk dikeyin (D-107) tipik ajanları, pack şablonu olarak (öneri):
+
+| Ajan | İşi |
+|---|---|
+| Eksik belge takip ajanı | İş dosyasında beklenen ama gelmeyen belgeleri kontrol eder, müşteri firmaya hatırlatma taslağı hazırlar |
+| Son tarih ajanı | Yaklaşan ve geçen görevleri sorumlularına bildirir |
+| Haftalık durum raporu ajanı | Firma ve dönem bazında kaynak gösteren özet çıkarır |
+
 Yayın akışı: taslak → doğrulama (izin, araç, bütçe tutarlılığı) → dry-run/eval → onay → etkin. Ajan **kendi tanımını, izinlerini veya politikasını değiştiremez**.
 
 ---
@@ -51,8 +59,8 @@ Yayın akışı: taslak → doğrulama (izin, araç, bütçe tutarlılığı) �
 
 | Biçim | Aktör | Etkin yetki | Örnek |
 |---|---|---|---|
-| Kullanıcı adına | `user + agent` | kullanıcı yetkisi ∩ ajan kapsamı ∩ connection scope | Sohbette taslak sipariş |
-| Otonom | `service identity` (ajan) | Ajana açıkça atanan izin ve veri kapsamı | Gece stok eşiği kontrolü |
+| Kullanıcı adına | `user + agent` | kullanıcı yetkisi ∩ ajan kapsamı ∩ connection scope | Sohbette görev atama |
+| Otonom | `service identity` (ajan) | Ajana açıkça atanan izin ve veri kapsamı | Sabah eksik belge kontrolü |
 
 Kurallar:
 
@@ -105,10 +113,10 @@ flowchart LR
 
 | Kademe | Davranış | Örnek |
 |---|---|---|
-| L0 Taslak | Yalnız okur, taslak ve öneri üretir | E-posta taslağı |
-| L1 Inline onay | `ProposedAction`; onay işin yapıldığı ekranda | Sipariş onaylama |
-| L2 Geri alınabilir otomasyon | Otomatik yürütür, geri alma ve bildirim vardır | Etiketleme, görev açma |
-| L3 Bütçeli otonom | Tanımlı limit içinde dış etkili işler de otomatik | Eşik altı standart ikmal talebi |
+| L0 Taslak | Yalnız okur, taslak ve öneri üretir | Eksik belge hatırlatma taslağı |
+| L1 Inline onay | `ProposedAction`; onay işin yapıldığı ekranda | Görevleri uzmana atama |
+| L2 Geri alınabilir otomasyon | Otomatik yürütür, geri alma ve bildirim vardır | Belge etiketleme, takip görevi açma |
+| L3 Bütçeli otonom | Tanımlı limit içinde dış etkili işler de otomatik | Tenant'ın açıkça gevşettiği standart belge hatırlatmasını limit içinde gönderme |
 
 İki kavram ayrıdır: action sınıfı (READ / SEARCH / WRITE / DESTRUCTIVE) manifest'te ilan edilen **sabit** özelliktir; otonomi kademesi **tenant politikasıdır** ve gereken onayı sınıf, geri alınabilirlik, dış etki, tutar ve taint'ten hesaplar (D-053). Connector üzerinden dış sisteme yazma varsayılan olarak onaylıdır; tenant yalnız belirli action'lar için gevşetebilir. Yüksek riskli alandaki action'lar L2 veya L3'e alınamaz; en fazla L1'dir.
 
@@ -152,7 +160,7 @@ Güvenlik ayarı, sürüm bayrağı ve tenant entitlement'ı ayrı kavramlardır
 - Sink argümanları (alıcı, URL, IBAN) yalnız güvenilir kaynaktan (kullanıcı girdisi, ana veri, allowlist) gelirse temiz sayılır; aksi onay ekranında vurgulanır.
 - Okuma-ağırlıklı izolasyon (öneri): güvenilmeyen belgeyi tool'suz bir extraction çağrısı okur ve yalnız şemalı çıktı verir.
 - Dayanak: untrusted input + hassas veri + dış iletişim üçlüsü aynı run'da insan onayı olmadan bulunmamalı ([N09](../research/notes/09-integration-hub-and-marketing-repos.md) §9).
-- Risk: her şey taint'lenirse onay yorgunluğu oluşur. Ölçülür (onaysız tamamlanan görev oranı); temizleme yalnız **deterministik doğrulamayla** tanımlanan alanlarda düşünülür (ör. ana veride exact eşleşen VKN). Bu bir öneridir ve varsayılan kapalıdır.
+- Risk: her şey taint'lenirse onay yorgunluğu oluşur. Ölçülür (onaysız tamamlanan görev oranı); temizleme yalnız **deterministik doğrulamayla** tanımlanan alanlarda düşünülür (ör. karşı taraf firma kaydıyla exact eşleşen VKN). Bu bir öneridir ve varsayılan kapalıdır.
 
 ---
 
@@ -348,13 +356,14 @@ Yeniden değerlendirme tetikleyicisi: eval'de tek ajan döngüsünün context ve
 
 Studio arayüzü M5'tir (D-055). Kilometre taşları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile hizalıdır; Studio ayrıntıları öneridir.
 
-| Aşama | Kapsam |
+| Aşama (yol haritası artımı) | Kapsam |
 |---|---|
-| M1 | PoC-1 ile seçilen `AgentRuntime` bağdaştırıcısıyla uygulama içi asistan; `ProposedAction` ve inline onay (L1); henüz ajan tanımı arayüzü yok |
-| M2 | Pack v0 roller/izinler; ajan tanım şeması taslağı (öneri) |
-| M3 | Konfigürasyonla tanımlı ajanlar (ör. düşük stok, teklif takip); zamanlı, olay ve gelen e-posta tetikleri; durdurma, iptal, bütçe; risk kademeli politika ve taint |
+| M1: A5, A6 | PoC-1 ile seçilen `AgentRuntime` bağdaştırıcısıyla asistan (okuma, sonra `ProposedAction` ile yazma); ajan tanımı arayüzü yok |
+| M2: B5 | Industry Pack v0 "profesyonel hizmetler": roller, izinler; ajan tanım şeması taslağı (öneri) |
+| M3: C1, C2 | Zamanlanmış ve olay tetiklemeli ajanlar, ince adım günlüğü, durdurma, iptal, bütçe; risk kademeleri ve taint |
+| M3: C3 | E-posta kimlikleri; gelen e-posta tetiği ve hatırlatma gönderimi |
 | M4 | Kullanım, bütçe ve plan görünümü (D-004); BYOK |
-| M5 | Studio arayüzü: form tabanlı tanım, sürüm diff'i, dry-run/eval, yayın onayı; webhook, threshold ve record change tetikleri; kısıtlı workflow builder |
+| M5 | Agent Studio arayüzü: form tabanlı tanım, sürüm diff'i, dry-run/eval, yayın onayı; ek tetikleyiciler; kısıtlı workflow builder |
 | M5 sonrası | Geniş L3 kullanımı ve gelişmiş yükseltme kuralları (öneri) |
 
 Agent Studio kod veya serbest script alanı sunmaz (D-003, D-070).

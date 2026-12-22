@@ -1,6 +1,6 @@
 # Product Vision — AI Business OS (geçici ad)
 
-Durum: Proposed — Phase 0, 2026-12-22
+Durum: Proposed — owner kararlarıyla (D-107, D-108) güncellendi, 2026-12-22
 
 ## Vizyon
 
@@ -33,17 +33,19 @@ Araştırma, ajanların iş kayıtlarını oluşturup güncellemesinin büyük E
 
 > Bir şirket, yetki sınırları ve onay kuralları kendisi tarafından belirlenmiş dijital personele gerçek iş devredebilir; çünkü her eylem tipli, önizlenebilir, denetlenebilir ve geri alınabilirdir.
 
-Bu bir hipotezdir. İlk dikeyde en az üç potansiyel müşteriyle doğrulanmalıdır.
+Bu bir hipotezdir. Pilot şirketin dışında en az birkaç profesyonel hizmet şirketiyle de doğrulanmalıdır; pilot sahibin kendi şirketi olduğu için tek başına yeterli kanıt değildir.
 
-## Hedef müşteri (varsayım)
+## Hedef müşteri ve pilot (owner kararı, D-107)
 
-İlk dikey: Türkiye'de toptan/dağıtım yapan, 10–50 çalışanlı, birden fazla deposu olan, satış, stok, satın alma ve ön muhasebeyi birbirinden kopuk araçlarla yürüten şirketler. Bu varsayım owner kararını bekliyor ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-02).
+İlk dikey profesyonel hizmet şirketleridir: denetim, danışmanlık, mali müşavirlik gibi, müşteri firmalar için dönemsel iş yürüten, belge toplayıp inceleyen ve bunu bugün dağınık klasörler, e-posta ve Excel ile yapan firmalar. İlk Industry Pack bu firmalar içindir.
+
+Pilot, owner'ın mevcut şirketidir ve yalnız gerçek ihtiyacı anlamak ve platformu test etmek içindir. Ürün o şirketin mevcut sisteminin kopyası olmaz: ona özgü analiz araçları, denetim algoritmaları ve sektörel iş mantığı kapsam dışıdır. Pack, pilot şirketin süreçleriyle değil genel yeteneklerle tanımlanır; geliştirilen ortak modüller (karşı taraf firmalar, iş dosyası, belgeler, görevler) başka sektörlerde de yeniden kullanılabilir olmalıdır.
 
 ## Başarı nasıl görünür
 
-- **Pilot (M3):** bir şirket teklif → sipariş → sevk ve satın alma akışını sistemde yürütüyor; ajanların hazırladığı taslakların kabul oranı ve kazanılan süre ölçülüyor.
+- **Pilot (M3):** pilot şirket dönemsel iş dosyalarını, beklenen belgelerin takibini ve incelemelerini sistemde yürütüyor; ajanların hazırladığı hatırlatma ve rapor taslaklarının kabul oranı ile kazanılan süre ölçülüyor.
 - **Ticari (M4):** bir müşteri insan müdahalesi olmadan kayıt olup ilk iş senaryosunu tamamlıyor; görev başına AI maliyeti fiyatlandırmayla uyumlu.
-- **Platform:** ikinci dikey, çekirdeğe dokunmadan yalnız yeni modüller ve yeni bir pack ile eklenebiliyor.
+- **Platform:** ikinci dikey (ör. ticaret ve dağıtım), çekirdeğe dokunmadan yalnız yeni modüller ve yeni bir pack ile eklenebiliyor. Ortak modüllerin yeniden kullanılabilirliği ancak o zaman kanıtlanmış olur.
 
 ## İlgili dokümanlar
 

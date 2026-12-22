@@ -12,7 +12,7 @@ Bu doküman Phase 0'ın yönetici özeti (çıktı A) ve önerilen sistem mimari
 
 Hedef, şirketin yetkili verisini ve işlemlerini doğal dille yönetebilen bir AI çekirdeği ile onun çevresinde sözleşmeli modüllerden oluşan bir işletme platformudur. Vizyon teknik olarak yapılabilir, ancak iki koşulla:
 
-1. **Kapsam daraltılır.** Modül kataloğunun tamamı, olgun ERP'lerin onlarca yılda ulaştığı yerdir. Küçük bir ekip için tek gerçekçi yol tek dikey ve tek uçtan uca akıştır (D-001).
+1. **Kapsam daraltılır.** Modül kataloğunun tamamı, olgun ERP'lerin onlarca yılda ulaştığı yerdir. Tek insan geliştirici ve AI ajanlarıyla yürüyen bir projede (D-108) tek gerçekçi yol tek dikey ve tek uçtan uca akıştır (D-001).
 2. **Farklılaşma doğru yere konur.** Araştırma, ajanların MCP üzerinden kayıt oluşturup güncellemesinin artık standart olduğunu gösterdi: Odoo 20, Frappe, Twenty ve Dynamics 365 bunu sunuyor. "AI-native" etiketi ayırt edici değil. Ayırt edici olabilecek şey, **her modülün ilan ettiği tipli action'lar ve bunların önizleme, onay, geri alma ve denetimle çalışmasıdır**. Bu bir hipotezdir; müşteriyle doğrulanmadı.
 
 ### A.2 Genel mimari yaklaşım
@@ -42,7 +42,7 @@ Brief'teki önerilerden ayrıldığımız başlıca noktalar: Supabase bağıml�
 
 Tam liste [RISK_REGISTER](RISK_REGISTER.md) içindedir. Kararı en çok etkileyenler:
 
-1. **Kapsam ve ekip kapasitesi.** Diğer bütün riskleri büyütür.
+1. **Kapsam ve tek kişiye bağımlılık.** Kod yazma kapasitesi ajanlarla boldur; kıt olan tek insanın dikkatidir (karar, yüksek riskli inceleme, pilot, operasyon). Diğer bütün riskleri büyütür.
 2. **Veri yerleşimi ve KVKK.** Anthropic'in birinci taraf API'sinde AB bölgesi yok; yurt dışına sürekli aktarım açık rızaya dayandırılamıyor. Türkiye'deki özel kurulum müşterileri için bu sözleşmesel ve hukuki bir konu.
 3. **Agent runtime ve koşullar.** Runtime adaylarının kaynak tüketimi, ölçüm doğruluğu ve Claude dışı modellerdeki davranışı ölçülmedi. Agent SDK'yı SaaS içinde kullanmanın ticari koşulu ve satıcının desteklemediği yapılandırmalar (Claude dışı model) ayrı risklerdir; yazılı teyit ve PoC-1 gerekir.
 4. **Tenant izolasyonu.** Yanlış veritabanı rolü RLS'i tamamen devre dışı bırakır; RLS enjekte edilmiş SQL'e karşı korumaz.
@@ -57,11 +57,13 @@ Tam liste [RISK_REGISTER](RISK_REGISTER.md) içindedir. Kararı en çok etkileye
 
 ### A.5 Önerilen başlangıç kapsamı
 
-Varsayım: ilk dikey toptan/dağıtım (owner onayı bekliyor, O-02).
+Owner kararı (D-107): ilk dikey profesyonel hizmet şirketleridir; pilot owner'ın mevcut şirketidir, ancak ona özgü analiz araçları ve denetim algoritmaları kapsam dışıdır.
 
-- **M1 — ince dikey dilim:** tenant, kimlik, rol ve kapsam; iki modül (cari/CRM-lite ve katalog/stok); action/query kaydı; modüller arası soruları yanıtlayan ve üç yazma işlemini önizlemeyle öneren/gerçekleştiren asistan; audit; kullanım defteri; sızıntı testleri ve eval kapıları.
-- **M2 — ilk satılabilir akış:** teklif → sipariş → stok rezervasyonu → sevk; satın alma; belge girişi; özel alanlar; ilk Industry Pack.
-- **M3 — pilot:** zamanlanmış ve olay tetiklemeli ajanlar; e-posta; e-belge entegratörü; ön muhasebe; AI destekli kurulum.
+- **M1 — ince dikey dilim:** tenant, kimlik, rol ve kapsam; iki modül (karşı taraf firmalar; iş dosyası ve görevler); action/query kaydı; modüller arası soruları yanıtlayan ve üç yazma işlemini önizlemeyle öneren/gerçekleştiren asistan; audit; kullanım defteri; sızıntı testleri ve eval kapıları.
+- **M2 — ilk satılabilir akış:** belgeler, beklenen belge takibi, Document Intelligence, inceleme ve bulgu; özel alanlar; ilk Industry Pack "profesyonel hizmetler".
+- **M3 — pilot:** zamanlanmış ve olay tetiklemeli ajanlar; e-posta; dış paydaşın belge yüklemesi; AI destekli kurulum; operasyon kapıları.
+
+Stok, satış ve satın alma modülleri ikinci pack'e ertelendi. Yol haritası insan-hafta tahmini içermez; iş artımlara bölünmüştür ve takvim ilk artımlarda ölçülen hızdan üretilecektir (D-108).
 
 Ayrıntı ve kabul kapıları: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md).
 
@@ -313,7 +315,7 @@ Model hiçbir zaman SQL yazmaz ve veritabanına bağlanmaz (D-046). Araç listes
 
 ### E.9 Memory architecture (özet)
 
-- Kesin operasyonel veri (stok, fiyat, bakiye) her zaman SQL kayıtlarından okunur.
+- Kesin operasyonel veri (görev durumu, son tarih, belge durumu, tutar, bakiye) her zaman SQL kayıtlarından okunur.
 - Hafıza; kaynak, güven, geçerlilik zamanı ve görünürlük kapsamı taşıyan fact'lerden oluşur.
 - Retrieval; vektör ve tam metin aramasını birleştirir ve yetki filtresini sorgu anında uygular.
 - Kaynağın veri politikası (ör. bağlı hesaptan gelen veride saklama süresi) fact'e miras kalır.

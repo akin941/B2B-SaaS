@@ -6,7 +6,7 @@ Her bölüm bir teknoloji seçimini karşılaştırır: tablo, öneri (karar kim
 
 - Hiçbir seçenek kurulmadı veya ölçülmedi. "Puan" ve "güçlü/zayıf" ifadeleri araştırma notlarının yargısıdır, benchmark değildir.
 - `[UNVERIFIED]` = ikincil kaynak, çıkarım veya bakılmamış.
-- Varsayımlar (D matrisi): ekip 1–3 kişi + AI kodlama ajanları, ana dil TypeScript, V1'de bulut LLM, özel kurulumda dışa çıkış izinli.
+- Varsayımlar (D matrisi): tek insan geliştirici + AI kodlama ajanları (D-108), ana dil TypeScript, V1'de bulut LLM, özel kurulumda dışa çıkış izinli.
 
 **İçindekiler:** [1 Backend](#1-backend) · [2 Agent runtime](#2-agent-runtime) · [3 Multi-tenancy](#3-multi-tenancy) · [4 Authorization](#4-authorization) · [5 Jobs / durable execution](#5-jobs-ve-durable-execution) · [6 Memory](#6-memory) · [7 Entegrasyon](#7-entegrasyon) · [8 Document intelligence](#8-document-intelligence) · [9 Frontend](#9-frontend) · [10 Model gateway](#10-model-gateway-ve-provider-matrisi) · [11 Sürümler](#11-stack-sürüm-tablosu) · [12 Deployment](#12-deployment-seçenekleri) · [13 CI ve merge train](#13-ci-ve-merge-train-seçenekleri)
 

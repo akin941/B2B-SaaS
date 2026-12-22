@@ -67,6 +67,13 @@ Owner, 70 kararın toplu onayını vermedi ve sekiz konunun yeniden değerlendir
 8. **Açık kararlar:** tek tabloda toplandı; iki yeni karar eklendi (O-17, O-18).
 9. **Geliştirme işleyişi:** hedefli CI, merge train ve agent swarm değerlendirildi ([DEVELOPMENT_WORKFLOW](process/DEVELOPMENT_WORKFLOW.md), D-104, D-105).
 
+## Owner kararları (2026-12-22)
+
+- **D-107 — İlk dikey ve pilot:** profesyonel hizmet şirketleri; pilot owner'ın mevcut şirketi, ona özgü analiz ve denetim mantığı kapsam dışı.
+- **D-108 — Ekip modeli:** tek insan geliştirici ve ürün sahibi, Claude Code ajanları, ChatGPT bağımsız inceleme; pilot tarihi yok, takvim ölçülen hızdan üretilir.
+
+Bu iki karara göre yol haritası, PRD, domain modeli ve PoC planı yeniden yazıldı. Diğer kararlar Proposed durumundadır.
+
 ## Karar durumları
 
 `Proposed` → owner kararıyla `Accepted` / `Rejected` / `Deferred`; PoC sonucuyla `Validated`; yerini başka karar alırsa `Superseded`. Kabul edilen kararlar `decisions/adr/` altında kısa ADR'lere dönüşür.

@@ -14,18 +14,18 @@ Brief'teki tipler ayrı depolar değildir; çoğu aynı tabloların `type`/`scop
 
 | Tip | Bu üründe nedir | Nerede | Aşama (öneri) |
 |---|---|---|---|
-| Organizational | Şirketin kendine özgü bilgisi: politika, terim, çalışma biçimi | `memory_fact` scope=organization + doğrulanmış politika kayıtları + belgeler | M2 |
-| Semantic | Zamana görece dayanıklı olgular ("X müşterisi sevkiyatı salı ister") | `memory_fact` type=semantic | M2 |
-| Episodic | Ne oldu: konuşma, e-posta, belge, olay | `episode` (kaynak kaydı); run günlüğü ayrı | M2, sınırlı: konuşma ve belge referansı |
-| Procedural | İş nasıl yapılır: adımlar, tercih edilen yöntem | `memory_fact` type=procedural; yürütülen kurallar ise workflow/politika konfigürasyonudur | M3, yalnız insan onaylı |
-| Operational | Güncel iş durumu: açık sipariş, stok, gecikme | **Memory değil**; domain tabloları + query layer | Memory değil; SQL ile M1'den |
-| User | Kullanıcı tercihi: dil, rapor biçimi | `memory_fact` scope=user veya yapılandırılmış ayar | M2 |
-| Customer | Müşteri/tedarikçiye dair nitel bilgi | `memory_fact`, subject = cari kaydı referansı | M3 |
+| Organizational | Şirketin kendine özgü bilgisi: politika, terim, çalışma biçimi | `memory_fact` scope=organization + doğrulanmış politika kayıtları + belgeler | M2 (B7) |
+| Semantic | Zamana görece dayanıklı olgular ("X müşteri firması belgelerini ayın ilk haftasında toplu gönderir") | `memory_fact` type=semantic | M2 (B7) |
+| Episodic | Ne oldu: konuşma, e-posta, belge, iş dosyası geçmişi | `episode` (kaynak kaydı); run günlüğü ayrı | M2 (B7), sınırlı: konuşma ve belge referansı |
+| Procedural | İş nasıl yapılır: adımlar, tercih edilen yöntem | `memory_fact` type=procedural; yürütülen kurallar ise kontrol listesi, workflow ve politika konfigürasyonudur | M3, yalnız insan onaylı |
+| Operational | Güncel iş durumu: görev durumu, son tarih, belge durumu, açık bulgu | **Memory değil**; domain tabloları + query layer | Memory değil; SQL ile M1'den |
+| User | Kullanıcı tercihi: dil, rapor biçimi | `memory_fact` scope=user veya yapılandırılmış ayar | M2 (B7) |
+| Customer | Müşteri firmaya dair nitel bilgi, inceleyen uzmanın notu | `memory_fact`, subject = karşı taraf firma veya iş dosyası referansı | M2 (B7) |
 | Decision | Kim, neyi, neden karar verdi | `memory_fact` type=decision + onay/audit kaydı referansı | M3, basit |
-| Temporal | "Şu an" ve "X tarihinde" doğru olan | Ayrı depo değil; fact modelindeki iki zaman ekseni | M2, fact modeliyle |
-| Graph-based | Varlıklar arası çok adımlı ilişki | İş ilişkileri zaten tablolarda; fact'te subject/object referansı + recursive CTE | Sonra; graph DB yok |
+| Temporal | "Şu an" ve "X tarihinde" doğru olan | Ayrı depo değil; fact modelindeki iki zaman ekseni | M2 (B7), fact modeliyle |
+| Graph-based | Varlıklar arası çok adımlı ilişki (ör. firma ilişkileri) | İlişkiler zaten tablolarda; fact'te subject/object referansı + recursive CTE | Sonra; graph DB yok |
 
-Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) M2'de organizasyon ve kullanıcı fact'lerini hybrid retrieval ile getirir; M3 ve sonrası eşlemesi yol haritasında henüz yoktur.
+Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) B7 artımı firma ve kullanıcı fact'lerini hybrid retrieval ile getirir; PoC-7'ye bağlıdır ve gecikirse M3'e kayar. Diğer tiplerin eşlemesi yol haritasında yazılı değildir.
 
 "Operational" ve ilişki bilgisinin büyük kısmı zaten normalize iş verisidir; bunları memory'ye kopyalamak bayat ve çelişkili ikinci kaynak üretir.
 
@@ -33,16 +33,16 @@ Aşama sütunu bu belgenin **önerisidir**. [DELIVERY_ROADMAP](../roadmap/DELIVE
 
 ## 2. Sert kural: iş olguları memory'den okunmaz
 
-**Stok, fiyat, bakiye, defter, fatura durumu, ödeme ve her türlü tutar SQL kayıtlarından okunur; semantic memory'den asla.**
+**Görev durumu, son tarih, belge durumu, bulgu durumu, iş dosyası durumu ve her türlü tutar SQL kayıtlarından okunur; semantic memory'den asla.**
 
 Uygulama (tek bir prompt cümlesine güvenilmez):
 
 1. Extraction şemasında bu sınıflar için alan yoktur.
-2. Yazma filtresi: tutar/miktar içeren ve bir iş kaydına bağlı fact reddedilir veya yalnız kayıt **referansı** tutulur (öneri; yanlış pozitif oranı ölçülür).
+2. Yazma filtresi: durum, tarih veya tutar içeren ve bir iş kaydına bağlı fact reddedilir veya yalnız kayıt **referansı** tutulur (öneri; yanlış pozitif oranı ölçülür).
 3. Context engine memory'yi "arka plan bilgisi" etiketiyle verir; sayısal iddia `data.query` sonucuyla desteklenir.
-4. Eval: memory'de bilinçli eski bir fiyat varken cevap güncel kayıttan gelmelidir.
+4. Eval: memory'de bilinçli eski bir son tarih veya belge durumu varken cevap güncel kayıttan gelmelidir.
 
-İstisna: bir **karar** veya **söz** olarak anılan değer ("2026 Ekim toplantısında %5 iskonto sözü verildi") decision fact olabilir; yürürlükteki fiyat yine fiyat kaydından gelir.
+İstisna: bir **karar** veya **söz** olarak anılan değer ("Ekim toplantısında müşteri firmaya ek süre sözü verildi") decision fact olabilir; yürürlükteki son tarih yine görev kaydından gelir.
 
 ---
 
@@ -193,7 +193,7 @@ PoC'de doğrulanacaklar [UNVERIFIED]:
 
 - `İ/I/ı/i` küçük harf davranışı seçilen locale/ICU collation'da (D-014).
 - Ana `tsvector` diakritikli `turkish` config; ikinci, düşük ağırlıklı `simple` + `unaccent` alanı (yalnız `unaccent` ı/i, ş/s ayrımını siler).
-- Eklemeli yapı, ürün kodu ve özel isim için `pg_trgm`.
+- Eklemeli yapı, firma unvanı, belge türü adı ve özel isim için `pg_trgm`.
 - Karışık TR/EN içerik: satır başına `lang` ve config seçimi.
 - İlk sürüm PostgreSQL 18'dir (D-025). PG19'da Türkçe stemmer değiştiği için 19'a geçiş reindex ve `tsvector` yeniden hesaplama gerektirir.
 - Native FTS yetmezse ilk aday `pg_textsearch` (PostgreSQL License). `pg_search` AGPL olduğu için kullanılmaz.
@@ -240,7 +240,7 @@ interface EmbeddingProvider {
 
 ### 8.1 Arayüz
 
-- Liste ve filtre: scope, kind, status, kaynak, kişi/cari, tarih.
+- Liste ve filtre: scope, kind, status, kaynak, kişi/firma, tarih.
 - Detay: ifade, kaynak bağlantıları, geçmiş sürümler, kullanıldığı run'lar.
 - İşlemler: onayla, reddet, düzelt (yeni sürüm, eskisi kapanır), scope daralt, sil, "bunu bir daha çıkarma" kuralı.
 - `disputed` ve `proposed` kuyruğu; toplu işlem.
@@ -297,7 +297,7 @@ Cognee, Letta, LangMem V1 bağımlılığı değildir ([N03](../research/notes/0
 
 ## 10. Evaluation ve PoC (PoC-7)
 
-Golden set: gerçek veri içermeyen TR, EN ve karışık senaryolar; zamanla değişen olgular, çelişkiler, silme talepleri, çapraz tenant, departman ve ekip saldırı sorguları. Eşikler tahmindir, literatür standardı değildir ([N03](../research/notes/03-memory-and-retrieval.md) §7.3).
+Golden set: iki tenant'lı sentetik profesyonel hizmet verisi üzerinde, gerçek veri içermeyen TR, EN ve karışık senaryolar (firma olguları, iş dosyası geçmişi, inceleme notları); zamanla değişen olgular, çelişkiler, silme talepleri, çapraz tenant, departman ve ekip saldırı sorguları. Eşikler tahmindir, literatür standardı değildir ([N03](../research/notes/03-memory-and-retrieval.md) §7.3).
 
 | Metrik | Önerilen eşik |
 |---|---|

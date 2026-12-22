@@ -1,8 +1,19 @@
 # Development Workflow — Hedefli CI, Merge Train ve Agent Swarm
 
-Durum: Proposed — Phase 0 revizyonu, 2026-12-22
+Durum: Proposed — owner kararı D-108 ile güncellendi, 2026-12-22
 
 Owner'ın önerisi: CI her PR'da tam paketi koşmasın, yalnız değişikliğin etkilediğini koşsun; PR'lar tek tek değil tren hâlinde doğrulanıp birleştirilsin; kod tarafı agent swarm ile ilerlesin. Bu doküman öneriyi değerlendirir ve somut bir işleyişe çevirir. Kanıt ve ayrıntı: [`../research/notes/14-ci-velocity-and-agent-swarm.md`](../research/notes/14-ci-velocity-and-agent-swarm.md). Süre hedeflerinin hiçbiri ölçülmemiştir; ölçülecek hedeflerdir.
+
+## 0. Ekip modeli (owner kararı, D-108)
+
+Tek insan geliştirici ve ürün sahibi vardır; kod Claude Code ve paralel ajanlarla üretilir; ChatGPT bağımsız mimari değerlendirme ve teknik inceleme desteği verir. Bu işleyişin bütün kuralları tek bir gerçeğe göre okunmalıdır: **kıt kaynak kod değil, tek insanın dikkatidir.**
+
+- İnsan yalnız şunlara bakar: kararlar ve ADR onayı; yüksek riskli değişiklikler (yetki, tenancy, migration, finansal kural, kapı dosyaları); pilot geri bildirimi; üretim ve olaylar.
+- Diğer her şey kapılar ve ajan incelemesiyle birleşir. Kapıların sağlamlığı bu yüzden pazarlık konusu değildir (§4).
+- İnsan incelemesi bekleyen iş sayısı sınırlıdır; sınır dolunca ajanlar düşük riskli işe yönlendirilir. Sınır ilk artımlarda ölçülerek belirlenir.
+- Kodlama ajanları üretim kimlik bilgisi ve müşteri verisi tutmaz.
+- Bağımsız incelemenin ne zaman ve hangi kurallarla yapılacağı: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §7.
+- Hızın nasıl ölçüleceği ve takvimin nasıl üretileceği: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §8.
 
 ## 1. Değerlendirme
 
@@ -51,7 +62,7 @@ Bu seçim tek bir küçük betikte yaşar ve betiğin kendisi testlidir: her kur
 
 **Kaçak ölçümü:** merge sonrası veya gecelik katmanda kırılan her test için, ilgili PR'ın etkilenen kümesinde olup olmadığına bakılır. Değilse bu bir grafik veya kural hatasıdır ve düzeltilmeden kapanmaz.
 
-**Gölge dönem:** ilk haftalarda hedefleme hesaplanır ve raporlanır, ama tam paket koşmaya devam eder. Depo küçükken tam paket ucuzdur; kaçak ölçümü temiz çıkınca hedefleme kapıya alınır.
+**Gölge dönem:** ilk artımlarda hedefleme hesaplanır ve raporlanır, ama tam paket koşmaya devam eder. Depo küçükken tam paket ucuzdur; kaçak ölçümü temiz çıkınca hedefleme kapıya alınır.
 
 ## 3. Merge train
 
@@ -63,7 +74,7 @@ GitHub'ın yerleşik merge queue özelliği, kişisel hesaptaki özel depoda ve 
 | B. Organizasyon + Enterprise Cloud | Kullanıcı başına aylık $21 | Yerleşik, ek uygulama yok | Ücret; az koltukla satın alma koşulu doğrulanmadı |
 | C. Kendi küçük tren betiğimiz | Ücretsiz | Bağımlılık yok | Zorlama daha zayıf; kendi kuyruk aracımıza dönüşme riski |
 
-Öneri: tren 3. haftadan önce gerekmez (bkz. §6 aşama 1). Gerektiğinde önce A bir günlük denemeyle sınanır; olmazsa C. Karar owner'dadır ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-17).
+Öneri: tren ilk artımlarda gerekmez (bkz. §6 aşama 1). Gerektiğinde önce A bir günlük denemeyle sınanır; olmazsa C. Karar owner'dadır ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-17).
 
 Tren kuralları (hangi seçenek olursa olsun):
 
@@ -128,14 +139,14 @@ Sonuç: M1'in ilk işleri (tenancy, yetki, kayıt, runtime sınırı) swarm'a uy
 
 ## 6. Aşamalar
 
-| | Aşama 1: ilk haftalar, 1–3 ajan | Aşama 2: yaklaşık 10 paralel ajan | Aşama 3: daha büyük ekip |
+| | Aşama 1: çekirdek artımlar, 1–3 ajan | Aşama 2: modül artımları, yaklaşık 10 paralel ajan | Aşama 3: ileride, ikinci bir insan katılırsa |
 |---|---|---|---|
 | Depo | Kişisel hesap + GitHub Pro (özel depoda dal koruması için gerekli) | Aynı veya organizasyon | Organizasyon, CODEOWNERS |
 | PR kapısı | Katman 1; hedefleme gölge modda, tam paket koşar | Katman 1, hedefleme açık | Aynı + riskli yollarda zorunlu insan incelemesi |
 | Tren | Yok; otomatik merge | Var, 3–5'lik | Paralel kuyruk |
 | Merge sonrası | Tam paket | Tam paket | Tam paket + otomatik staging |
 | Gecelik | Önbelleksiz tam koşum, denetimler | + tam eval | + mutasyon ve performans testleri |
-| Bir sonrakine geçiş sinyali | PR kapısı p90 > 10 dk; aynı anda 4–5'ten fazla hazır PR; haftada en az bir "birlikte kırdı" olayı | İnsan incelemesi darboğaz olur | — |
+| Bir sonrakine geçiş sinyali | PR kapısı p90 > 10 dk; aynı anda 4–5'ten fazla hazır PR; tekrarlayan "birlikte kırdı" olayı | İnsan incelemesi darboğaz olur: bu modelde çözüm daha fazla insan değil, risk sınıfını ve kapıları iyileştirmektir | — |
 
 ## 7. İzlenecek metrikler
 

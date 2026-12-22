@@ -15,7 +15,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 | P1 | AI-native: her modül AI'ya açık bir sözleşmeyle doğar | Manifest'i olmayan yetenek AI'da da REST'te de yoktur | D-013, D-047 |
 | P2 | Güvenliği model sağlamaz | Yetki, tenant, bütçe, onay ve egress kontrolü model dışında koddadır. Prompt güvenlik mekanizması değildir | D-063, D-091 |
 | P3 | "Proposed" ile "executed" ayrıdır | Modelin metni hiçbir işlemin yapıldığını kanıtlamaz; kayıt kanıtlar | D-049 |
-| P4 | Finansal doğruluk deterministik kuralların işidir | Toplam, vergi, bakiye, stok, fiyat SQL ve domain koduyla hesaplanır; model hesaplamaz, sunar | D-012, D-085 |
+| P4 | İş olgularının doğruluğu deterministik kuralların işidir | Sayım, son tarih, görev ve belge durumu, varsa tutar ve vergi SQL ve domain koduyla belirlenir; model hesaplamaz, sunar | D-012, D-085 |
 | P5 | AI kullanıcıdan geniş yetkili olamaz | Etkin yetki = kullanıcı ∩ ajan kapsamı | D-063 |
 | P6 | Model bağımsızlığı ile kalite garantisi ayrıdır | Her model sözleşmeyle takılabilir; destek kademelidir; sahte eşitlik vaat edilmez | D-042 |
 | P7 | Sessiz başarısızlık yok | Çalışmayan AI yeteneği kullanıcıya ve yöneticiye neden kodu gösterir | Öneri, N12 §4 |
@@ -46,6 +46,14 @@ flowchart TB
   AUTHZ --> DOM["Domain servisleri"]
   DOM --> DB[("PostgreSQL + RLS")]
 ```
+
+İlk dikey profesyonel hizmet şirketleridir (D-107). Alan: çok seviyeli ilişkili karşı taraf firmalar, firma ve dönem bazında iş dosyaları, görevler ve kontrol listeleri, beklenen ve gelen belgeler (geldi / eksik / uygulanamaz), inceleme bulguları, raporlar. Tipik asistan istekleri:
+
+- "Teslim tarihi geçen görevleri müşteri firmalarıyla göster."
+- "Bu dönem eksik belgeler hangileri?"
+- "Bu görevleri şu uzmana ata."
+- "Dönem özet raporunu kaynaklarıyla taslak olarak hazırla."
+- "Eksik belgeler için hatırlatma e-postalarının taslağını yaz."
 
 Kurallar:
 
@@ -128,12 +136,12 @@ Hangi modelin hangi kademede olduğuna PoC-1 ve sürekli eval karar verir. Probe
 
 ```ts
 defineModule({
-  id: "sales", version: "1.0.0", dependsOn: ["core", "inventory"],
-  entities: [SalesOrder, SalesOrderLine],   // alan, ilişki, hassasiyet, TR/EN etiket
-  queries:  [openOrders, salesByCustomer],  // adlandırılmış, ölçü tanımlı okumalar
-  actions:  [createOrderDraft, confirmOrder],
-  events:   ["sales.order.confirmed"],
-  permissions: ["sales.order.read", "sales.order.confirm"],
+  id: "engagements", version: "1.0.0", dependsOn: ["core", "parties"],
+  entities: [Engagement, Task, ChecklistItem, ExpectedDocument], // alan, ilişki, hassasiyet, etiket
+  queries:  [overdueTasks, missingDocuments],   // adlandırılmış, ölçü tanımlı okumalar
+  actions:  [createTask, assignTask, updateEngagementStatus],
+  events:   ["engagements.document.received"],
+  permissions: ["engagements.task.read", "engagements.task.assign"],
   migrations: "./migrations",
 });
 ```
@@ -216,7 +224,7 @@ Kurallar:
 ### 4.5 Modüller arası sorgu ve analitik
 
 - Join yalnız manifest'lerdeki ilan edilmiş ilişkiler üzerinden yapılır. Devre dışı modülün entity'si görünmez (D-073).
-- İş metrikleri (ciro, brüt kâr, stok devir hızı) modelin ürettiği aggregate'ler değil, modülün ilan ettiği **adlandırılmış ölçülerdir**; tanım tek yerdedir (P4).
+- İş metrikleri (gecikmiş görev sayısı, eksik belge oranı, iş dosyası tamamlanma süresi) modelin ürettiği aggregate'ler değil, modülün ilan ettiği **adlandırılmış ölçülerdir**; tanım tek yerdedir (P4).
 - Büyük analiz SQL tarafında toplanır; satırlar context'e dökülmez.
 - Ağır analitik için ayrı depo V1'de yoktur.
 
@@ -368,7 +376,7 @@ Sıra, prompt cache'in değişmeyen öneki yeniden kullanabilmesi için sabitten
 
 ## 7. Document Intelligence (D-052, PoC-6)
 
-Tek hat; her modül aynı servisi kullanır.
+Tek hat; her modül aynı servisi kullanır. İlk dikeydeki ana kullanım (B3), dönemsel incelemeler için müşteri firmalardan toplanan belgelerdir: belge türüne sınıflandırma, şemaya çıkarım, iş dosyasının beklenen belge listesiyle karşılaştırma ve inceleme kuyruğu. Fatura bu türlerden yalnız biridir. Bulgu ve risk işaretleri tenant'ın yapılandırdığı kurallardan gelir; pilot şirkete özgü analiz ve denetim algoritmaları kapsam dışıdır (D-107).
 
 ```mermaid
 flowchart TB
@@ -379,7 +387,8 @@ flowchart TB
   K --> X["LLM extraction, şemaya"]
   X --> V["Deterministik doğrulama"]
   DET --> V
-  V --> E["Kanıt ve konum"]
+  V --> BL["Beklenen belge listesiyle eşleştirme"]
+  BL --> E["Kanıt ve konum"]
   E --> Q{"Güven yeterli mi"}
   Q -->|"hayır"| R["İnceleme kuyruğu"]
   Q -->|"evet"| P["Yapılandırılmış kayıt önerisi"]
@@ -391,12 +400,12 @@ flowchart TB
 
 1. **Güvenli dosya işleme:** magic bytes + allowlist; boyut, sayfa, piksel, satır, süre limitleri; ZIP/OOXML açılım limiti ve path traversal reddi; macro asla çalışmaz; XML'de DTD/external entity kapalı; parse worker'ı ayrı, non-root, ağsız ([N07](../research/notes/07-observability-evals-document-parsing.md) §5.1). Malware taraması (ClamAV, GPL-2.0, RAM ağır) kurulum profili olarak ele alınır.
 2. **Parse/convert:** format tablosu aşağıda.
-3. **Sınıflandırma:** belge türü; bilinmiyorsa insana.
+3. **Sınıflandırma:** tenant'ın belge tipi kataloğuna göre; bilinmiyorsa insana.
 4. **Extraction:** tenant/belge türü başına şema. Bu çağrıya **tool verilmez**; çıktı yalnız şemadır; belge içeriği güvenilmeyen veridir (taint).
-5. **Doğrulama:** aritmetik (decimal; satır, matrah, KDV, toplam, tevkifat, ekstre açılış/kapanış); format (VKN/TCKN checksum, IBAN mod-97, ETTN, tarih, oran allowlist); duplicate (`tenant + ETTN`, yoksa satıcı VKN + belge no, dosya hash); entity eşleme (VKN exact, ünvan fuzzy; yeni tedarikçi otomatik açılmaz; IBAN değişikliği her zaman insan onayı); zorunlu alanlar.
+5. **Doğrulama:** belge türünün zorunlu alanları, dönem ve firma eşleşmesi, geçerlilik tarihi; duplicate (dosya hash, tür + firma + dönem). Fatura ve ekstre türlerinde ayrıca aritmetik (decimal; satır, matrah, KDV, toplam, tevkifat, ekstre açılış/kapanış); format (VKN/TCKN checksum, IBAN mod-97, ETTN, tarih, oran allowlist) ve duplicate anahtarı (`tenant + ETTN`, yoksa düzenleyen VKN + belge no). Entity eşleme: karşı taraf firma VKN exact, unvan fuzzy; yeni firma otomatik açılmaz; IBAN değişikliği her zaman insan onayı. Sonuç beklenen belge listesiyle eşleştirilir: geldi, eksik veya uygulanamaz (uygulanamaz kararı insanındır, öneri).
 6. **Kanıt:** alan başına sayfa + kaynak parça/bbox; parça text layer'da doğrulanır. Taranmış belgede bu doğrulama yapılamaz; modelin citation'ı kanıt sayılmaz. Scanned PDF alıntılanamaz ve citations ile structured outputs aynı çağrıda kullanılamaz ([N01](../research/notes/01-claude-agent-sdk-and-terms.md) §5.1).
 7. **Güven:** modelin öz beyanı tek başına kullanılmaz; doğrulama sonuçları ve kaynaklar arası uyumdan türetilir, holdout'ta kalibre edilir.
-8. **Öneri:** çıktı kayıt değil `ProposedAction`'dır; finansal kayıt onaysız oluşmaz (V1 önerisi). İnceleme düzeltmeleri etiketli veri olur; geçen belgelerden rastgele %2–5 denetlenir.
+8. **Öneri:** çıktı kayıt değil `ProposedAction`'dır (ör. beklenen belgeyi "geldi" işaretleme); finansal kayıt onaysız oluşmaz (V1 önerisi). İnceleme düzeltmeleri etiketli veri olur; geçen belgelerden rastgele %2–5 denetlenir.
 
 ### 7.2 Format sorumluluk tablosu
 
@@ -419,6 +428,8 @@ Legacy Office dönüşümü (LibreOffice headless) V1'de opsiyoneldir ([N07](../
 
 ### 7.3 Kural: e-Fatura XML ve karekod
 
+Toplanan belgeler arasında fatura olduğunda geçerlidir.
+
 Türk e-Fatura / e-Arşiv / e-İrsaliye **UBL-TR XML'i ve karekod payload'ı deterministik ayrıştırılır ve LLM'e gönderilmez.**
 
 - XML varsa alanların kaynağı XML'dir; aynı belgenin PDF görünümü için extraction çağrısı yapılmaz.
@@ -427,7 +438,7 @@ Türk e-Fatura / e-Arşiv / e-İrsaliye **UBL-TR XML'i ve karekod payload'ı det
 
 ### 7.4 OCR bağımlılığı benchmark'ı
 
-V1'de ayrı OCR motoru yoktur; bu bir hipotezdir. [N07](../research/notes/07-observability-evals-document-parsing.md) §6: 515 belgelik set (dev %30, kilitli holdout %70), pipeline'lar P0 deterministik … P5 OCR→LLM. Ana metrik **silent error rate**. OCR, en iyi LLM hattı bir iş sınıfında aşağıdakileri sağlayamıyor **ve** OCR'lı hat anlamlı iyileştiriyorsa (hatada en az %30 göreli düşüş veya eşiğin geçilmesi) eklenir:
+V1'de ayrı OCR motoru yoktur; bu bir hipotezdir. [N07](../research/notes/07-observability-evals-document-parsing.md) §6: 515 belgelik set (dev %30, kilitli holdout %70), pipeline'lar P0 deterministik … P5 OCR→LLM. Ana metrik **silent error rate**. Nottaki sınıf dağılımı fatura ağırlıklıdır; müşteri firmalardan toplanan belge türlerine göre yeniden ağırlıklandırılmalıdır (öneri; kanonik liste PoC planında). OCR, en iyi LLM hattı bir iş sınıfında aşağıdakileri sağlayamıyor **ve** OCR'lı hat anlamlı iyileştiriyorsa (hatada en az %30 göreli düşüş veya eşiğin geçilmesi) eklenir:
 
 | Metrik | Başlangıç eşiği |
 |---|---|
@@ -447,7 +458,7 @@ Ek tetikleyiciler: verinin buluta çıkması yasak; maliyet hedefi aşımı; gü
 
 ### 8.1 Fixture formatı
 
-Vitest ve üstünde ince bir katman (tohum verisi ve durum doğrulamaları). Fixture = **tohumlanmış iki tenant'lı DB + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
+Vitest ve üstünde ince bir katman (tohum verisi ve durum doğrulamaları). Fixture = **tohumlanmış iki tenant'lı profesyonel hizmet verisi (firmalar, iş dosyaları, görevler, beklenen belgeler, bulgular) + senaryolu konuşma + beklenen tool çağrıları ve state assertion'ları + rubric grader'lar** ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.2).
 
 ```ts
 type Scenario = {
@@ -462,7 +473,7 @@ type Scenario = {
 };
 ```
 
-Değerlendirme önceliği: DB state → tool çağrısı → normalize olgu eşleşmesi → LLM rubric. LLM judge yalnız dil ve grounding içindir; sürümü pinlenir ve insan etiketli örnekle kalibre edilir.
+Değerlendirme önceliği: DB state → tool çağrısı → normalize olgu eşleşmesi → LLM rubric. LLM judge yalnız dil ve grounding içindir; sürümü pinlenir ve insan etiketli örnekle kalibre edilir. Etiketleme ve sonuç incelemesi tek owner'ın dikkatine bağlıdır; örnekler risk tabanlı seçilir (D-108).
 
 ### 8.2 Kategoriler ve kapılar (eşikler öneri)
 

@@ -10,7 +10,7 @@ Başlangıç tercihi uygun: maliyeti düşük, operasyonu sade ve mimarinin zoru
 
 > **Hetzner'de yönetilen PostgreSQL yok.** Veritabanının yedeği, anlık geri dönüşü (PITR), yükseltmesi ve izlenmesi bizim işimiz olur. Geri yükleme düzenli olarak prova edilmezse yedek var sayılmaz.
 
-Bu yük kabul edilirse Hetzner doğru başlangıçtır. Kabul edilmezse veritabanı için AWS Frankfurt'ta RDS ile başlamak daha dürüst seçenektir. Karar owner'dadır ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-18).
+Tek insanın işlettiği bir sistemde (D-108) bu yük ancak otomasyonla taşınabilir: yedek doğrulaması ve geri yükleme provası betikle ve zamanlanmış olarak koşar, sonucu alarmla bildirilir; insan yalnız alarmı ve provanın sonucunu görür. Bu yük böyle kabul edilirse Hetzner doğru başlangıçtır. Kabul edilmezse veritabanı için AWS Frankfurt'ta RDS ile başlamak daha dürüst seçenektir. Karar owner'dadır ([OPEN_DECISIONS](../decisions/OPEN_DECISIONS.md) O-18).
 
 ## 2. Başlangıç topolojisi
 
@@ -138,7 +138,7 @@ Yine de farklı kalacaklar: kimlik ve yetki modeli (IAM), ağ yapısı, yönetil
 | Nesne depolama | İkinci sağlayıcıya eşitleme | İlk günden |
 | Hetzner hesabı | Hetzner dışı yedek ve AWS'de prova edilmiş altyapı kodu | Yedek ilk günden |
 | Cloudflare | Yalnız DNS'e dönüş kılavuzu | İlk günden |
-| Tek kişi | Yazılı kılavuzlar ve ikinci erişim sahibi | İlk günden |
+| Tek kişi (D-108 gereği kalıcı durum) | Yazılı kılavuzlar; ikinci bir erişim sahibi; ajanları durdurup yazmayı kapatan tek "güvenli kip" komutu; otomatik yedek doğrulaması | İlk günden |
 | LLM sağlayıcısı | İkinci sağlayıcı (`ModelPort`) | Müşteriye hizmet taahhüdü verildiğinde |
 
 ## 9. Büyüme yolu

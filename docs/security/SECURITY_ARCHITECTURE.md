@@ -6,6 +6,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 
 - Kanıt notları `N01`…`N16` olarak anılır ve `../research/notes/` altındadır. `[UNVERIFIED]` etiketi notta olduğu gibi korunur. Mevcut iç sistem incelemesi: [N12](../research/notes/12-dgs-readonly-review.md).
 - "(öneri)" işaretli maddeler bu dokümanın önerisidir; kanonik kararlarda ayrıca yazmaz.
+- İlk dikey profesyonel hizmet şirketleridir; pilot, sahibin kendi şirketidir (D-107). Ekip tek insan geliştirici ve ajanlardır (D-108). Örnekler bu alandandır: karşı taraf firmalar, döneme ait iş dosyaları, beklenen ve gelen belgeler, bulgular.
 - Bu doküman hukuki görüş değildir.
 
 ## 1. Güvenlik prensipleri
@@ -41,7 +42,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 | Organization owner / admin | Tek tenant | Kullanıcı, rol, ajan, entegrasyon, politika | Kendine ait olmayan capability'yi ajana veremez (öneri) |
 | Department manager | Organizasyon ağacında departman alt ağacı | Ekibinin kayıtları, onaylar | Departman ağaçta bir düğümdür, ayrı yetki ekseni değil |
 | Employee | Tek tenant | Rolünün izin verdiği action'lar | |
-| External collaborator | Açıkça paylaşılan kayıtlar | Varsayılan sıfır | Ayrı membership tipi + kayıt bazlı paylaşım tablosu (N05 önerisi) |
+| External collaborator (müşteri firmanın kullanıcısı) | Yalnız kendi firmasının iş dosyaları | Beklenen belge listesini görür, belge yükler | Ayrı membership tipi + açık paylaşım (§3.7) |
 | AI agent (delegated) | Kullanıcı ∩ ajan | Daima kullanıcının altında | Kimlik: ajan **ve** adına davranılan kullanıcı |
 | AI agent / service identity (autonomous) | Açıkça atanan grant'lar | Wildcard yok | Sorumlu insan sahibi zorunlu |
 
@@ -120,6 +121,28 @@ flowchart TD
 
 Module manifest her alana sınıf verir: `normal`, `sensitive` (ör. ücret, maliyet, banka bilgisi), `secret` (hiçbir API veya model döndürmez). `sensitive` alan ayrı permission ister; redaction tek serialization noktasında yapılır ve filtreleme, sıralama, aggregate ile export için de geçerlidir (yoksa değer dolaylı sızar).
 
+### 3.7 Dış paydaş: müşteri firmanın kullanıcısı (artım C4)
+
+Profesyonel hizmet şirketi (tenant), müşteri firmasının çalışanına belge yükletir. Bu kullanıcı **aynı tenant'ın içindedir**; bu yüzden **RLS onu diğer müşteri firmalardan ayırmaz**. Ayrım uygulama katmanlarına dayanır ve kendi testini gerektirir. Aşağıdakiler öneridir.
+
+| Konu | Kural |
+|---|---|
+| Kimlik | Yalnız davetle; self-servis kayıt yok; ayrı membership tipi; davet süreli ve iptal edilebilir |
+| Kapsam | Açıkça paylaşılan karşı taraf firma(lar)ın iş dosyaları. Firma hiyerarşisinden **miras yok**: ana veya alt firma ayrıca paylaşılmadıkça görünmez |
+| İzin | Kendi iş dosyasının adı, dönemi, beklenen belge listesi ve durumu; belge yükleme; kendi firmasının yüklediklerini görme |
+| Görünmeyen | Bulgular, risk işaretleri, iç notlar ve görevler, diğer firmalar (adları ve sayıları dahil), tenant kullanıcı listesi, audit, raporlar |
+| AI | V1'de dış kullanıcıya asistan açılmaz. Yüklenen belge untrusted'dır; onu okuyan her run tainted olur |
+| Yükleme | §10 kontrolleri, boyut ve hız limiti; dosya yalnız paylaşılan iş dosyasındaki beklenen belgeye bağlanır |
+
+Enforcement noktaları (§3.2 ile aynı sıra):
+
+1. **API guard:** dış kullanıcı yalnız ayrı ve açıkça işaretlenmiş route'lara erişir; işaretsiz route varsayılan kapalıdır.
+2. **Domain service:** `authorize` kaydın iş dosyası → firma bağını paylaşım tablosundan doğrular.
+3. **Query filter:** `scopeFilter` paylaşılan firma kümesini ekler; liste, arama, sayım, indirme ve bildirim aynı fonksiyonu kullanır.
+4. **RLS:** tenant sınırı. İstenirse dış kullanıcının eriştiği tablolara ek **restrictive** policy (N05 önerisi; karar değil).
+
+**Leak testi (T9).** Bir tenant'ta iki müşteri firma (F1, F2), bir alt firma ve ikinci bir tenant tohumlanır. F1 kullanıcısıyla, manifest'ten üretilen her route için F2'nin, alt firmanın ve diğer tenant'ın kimlikleri denenir (path, query, body, dosya indirme, ön imzalı URL, sayım, hata mesajı): yanıt 404/403, F2 canary'si hiçbir yerde yok, veri değişmemiş. İşaretsiz her route F1 kullanıcısını reddeder. Pozitif kontrol: paylaşım filtresi kaldırılınca test kırmızı. Negatif kontrol: F1 kendi iş dosyasını görür ve yükler. Paylaşım iptalinden sonra erişim ve bekleyen yükleme bağlantısı reddedilir.
+
 ## 4. Tenant isolation
 
 Model: paylaşılan şema, her tenant tablosunda `tenant_id NOT NULL`, FORCE RLS (D-061). Özel kurulum aynı şema, tek tenant; RLS açık kalır (D-002).
@@ -173,6 +196,7 @@ Realtime/SSE ve bildirimler (öneri): kanal yetkisi sunucuda; iptalde bağlantı
 | T6 | Canary | B'de benzersiz marker (kayıt, dosya, embedding, cache, memory); A'nın yanıt, export, AI cevabı, log ve trace'lerinde aranır | Marker A'ya kasıtlı kopyalanır | Temiz koşumda sıfır bulgu |
 | T7 | Storage, cache, job, pool | Traversal, presigned süre, key çakışması, forged payload, transaction-mode pooler ile connection reuse | Session `SET` kullanan sahte yol | Normal akış çalışır |
 | T8 | Mutation (kapıyı test eden test) | Bir tabloda RLS kapatılır, bir route guard'ı kaldırılır, redaction devre dışı bırakılır; ilgili suite **kırmızı** olmalı | Suite yeşil kalırsa CI başarısız | Mutation geri alınınca yeşil |
+| T9 | Dış paydaş leak testi (aynı tenant, iki müşteri firma; §3.7) | F1 kullanıcısı her route'ta F2, alt firma ve diğer tenant kimliklerini dener; dosya ve ön imzalı URL dahil | Paylaşım filtresi kaldırılır | F1 kendi iş dosyasını görür ve yükler |
 
 Kurallar: fixture'ı olmayan route veya tool CI'ı kırar; yeni tablo export/purge registry'sine eklenmezse CI kırılır; yetki, tenant izolasyonu ve yinelenen işlem eval'lerinde eşik %100 (D-056). Production'da sentetik canary tenant ve periyodik probe (öneri).
 
@@ -257,7 +281,6 @@ Her connector bir **veri politikası** beyan eder ve politika motoru LLM'e gönd
 | Google Workspace | Türetilmiş teknik veri (embedding, memory index) en fazla 30 gün; eğitim/eval yasak; AI ajanları için MCP zorunluluğu (2027-02-01'den) |
 | LinkedIn | API verisi varsayılan olarak AI girdisi olamaz; AI ile yanıt üretilemez |
 | Slack | Kalıcı kopya/index ve bulk export kısıtı; veriyle model eğitimi yasak |
-| Amazon SP-API | PII teslimattan sonra en çok 30 gün |
 | Telegram | Business bot mesajları kullanıcı yetkisi olmadan üçüncü taraf API'ye (LLM dahil düşünülmeli) verilemez |
 
 Kullanıcının kendi (delegated) posta kutusu, varsayılan olarak tenant geneli index veya hafızaya akmaz (D-086, N09).
@@ -300,7 +323,7 @@ TLS tüm dış bağlantılarda ve sağlayıcı çağrılarında; iç ağ için d
 
 ### 8.3 Saklama ve silme
 
-Silme, türetilmiş veriyi de kapsar: kaynak kayıt → dosya sürümleri → preview/OCR metni → embedding → memory fact ve kaynak bağı → özet ve rapor → cache → arama index'i → run journal içeriği → trace. Yedekler saklama süresi (O-14) dolana kadar veriyi tutar; bu sözleşmede yazılır ve restore sonrası silme talepleri yeniden uygulanır (öneri: silme defteri). Prompt, model yanıtı, belge ve hafıza içeriği log, trace ve audit'e kopyalanmaz (D-065); audit'teki alan düzeyi değişiklik değerleri tenant verisidir ve export, saklama ve silme kurallarına tabidir. Yasal saklamaya tabi finans verisi purge dışında tutulur (hukuki teyit). Hazır hafıza kütüphaneleri silinen metni tutabiliyor; bu yüzden hafıza kendi şemamızdadır (D-050, D-051, [N03](../research/notes/03-memory-and-retrieval.md)).
+Silme, türetilmiş veriyi de kapsar: kaynak kayıt → dosya sürümleri → preview/OCR metni → embedding → memory fact ve kaynak bağı → özet ve rapor → cache → arama index'i → run journal içeriği → trace. Yedekler saklama süresi (O-14) dolana kadar veriyi tutar; bu sözleşmede yazılır ve restore sonrası silme talepleri yeniden uygulanır (öneri: silme defteri). Prompt, model yanıtı, belge ve hafıza içeriği log, trace ve audit'e kopyalanmaz (D-065); audit'teki alan düzeyi değişiklik değerleri tenant verisidir ve export, saklama ve silme kurallarına tabidir. Yasal saklamaya tabi kayıtlar (ör. hizmet faturaları) purge dışında tutulur (hukuki teyit). Hazır hafıza kütüphaneleri silinen metni tutabiliyor; bu yüzden hafıza kendi şemamızdadır (D-050, D-051, [N03](../research/notes/03-memory-and-retrieval.md)).
 
 ### 8.4 Tenant export ve purge
 
@@ -354,7 +377,7 @@ V1 varsayımı bulut LLM'in kabul edildiği ve özel kurulumda dışa çıkış�
 
 ### 9.1 Audit edilenler (D-065)
 
-Ajan eylemleri ve onaylar (öneren, onaylayan, args hash, sonuç, taint); dış çağrılar (connector, LLM metadata'sı, egress red'leri); önemli veri değişiklikleri (finans, stok, ana veri, silme, export); authentication olayları; permission, rol, politika, ajan ve entegrasyon değişiklikleri; destek ve break-glass erişimi; secret yönetimi işlemleri.
+Ajan eylemleri ve onaylar (öneren, onaylayan, args hash, sonuç, taint); dış çağrılar (connector, LLM metadata'sı, egress red'leri); önemli veri değişiklikleri (karşı taraf firma, iş dosyası durumu, belge durumu, bulgu, risk işareti, silme, export); authentication olayları; permission, rol, politika, ajan ve entegrasyon değişiklikleri; destek ve break-glass erişimi; secret yönetimi işlemleri.
 
 - İş kaydı değişiklikleri **alan düzeyinde** (eski ve yeni değer) tutulur. Bu kayıt tenant verisidir: aynı izolasyon (`tenant_id`, RLS, yetki) uygulanır ve hassas alanlar maskelenir; secret hiç yazılmaz.
 - Prompt, model yanıtı, belge ve hafıza **içeriği** log, trace veya audit'e kopyalanmaz; kimlikle (gerekirse hash ile) referans verilir.
@@ -374,7 +397,19 @@ Audit, kuyruk ve trace saklamasından bağımsızdır (N04). Kullanım defteri (
 
 Talep (gerekçe, ticket, kapsam, süre) → tenant onayı → süreli, asgari yetkili erişim (tercihen salt-okunur) → her işlem audit'te destek kimliğiyle → süre sonunda otomatik iptal → tenant ekranında görünür geçmiş. Destek erişimiyle ajan onayı verilemez, credential okunamaz (öneri).
 
-**Break-glass (acil durum) ayrı bir yoldur** (D-064), normal destek akışının kısayolu değildir: **iki kişinin onayı**, tenant'a **otomatik bildirim** ve **sonradan inceleme** zorunludur. Ayrı rol ve credential, süreli erişim, tam audit; her kullanım kayıtlı bir incelemeyle kapanır (öneri).
+**Break-glass (acil durum) ayrı bir yoldur** (D-064), normal destek akışının kısayolu değildir: ayrı rol ve credential, süreli erişim, tam audit. D-064 iki kişilik onay ister; **bugün ikinci bir onaylayan insan yoktur** (D-108). Bu dönemde geçerli kural: **tenant'ın açık onayı + otomatik tenant bildirimi + kayıtlı sonradan inceleme**. Onay alınamıyorsa tenant verisine erişilmez; yalnız §9.4'teki safe mode uygulanır. Bu, iki kişilik kontrolden zayıftır ve gizlenmez.
+
+### 9.4 Tek kişilik işletme modeli (D-108)
+
+Aşağıdakiler bu dokümanın önerisidir; kaynak plan: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §6.
+
+| Konu | Kural |
+|---|---|
+| İki kişi kuralları | İkinci insan gerektiren kontrol uygulanamaz. Yerine tenant onayı, otomatik bildirim, bekleme süresi ve sonradan inceleme konur. Kalıcı silmede "çift onay" = tenant onayı + süre sonunda işletmeci onayı. Ajan veya harici model incelemesi **ikinci insan sayılmaz** |
+| Safe mode | **Tek komut:** bütün ajan run'larını ve zamanlanmış tetikleri durdurur; iş verisine yazmayı, connector gönderimlerini ve dış paydaş yüklemesini kapatır; yetkili okuma açık kalır. Idempotent, audit'li, AI'ın çalıştıramayacağı ve geri açamayacağı bir işlemdir; çıkış elle yapılır. Tatbikatta denenir |
+| İkinci erişim sahibi | Acil durum için adı belirlenmiş bir kişi: ayrı hesap ve MFA, kılavuza ve anahtar/yedek erişimine ulaşım, safe mode çalıştırabilme. Kullanımı bildirim üretir. Teknik müdahale veya onay yetkinliği varsayılmaz. **Kim olacağı açık** |
+| Yedek | Yedek doğrulaması ve geri yükleme provası otomatik koşar; başarısızlık, gecikme ve "prova hiç koşmadı" durumu **alarm** üretir; alarm kanalı ikinci erişim sahibine de gider |
+| Production erişimi | MFA zorunlu; kodlama ajanları için **kalıcı (standing) session yok**; ajanlar production credential'ı veya müşteri verisi **hiçbir zaman** tutmaz. Üretimden hata ayıklama için ajana yalnız içerik ve secret içermeyen, insan tarafından incelenmiş özet verilir |
 
 ## 10. Güvenli dosya işleme
 
@@ -421,7 +456,7 @@ Korumalı `main`, PR zorunlu; CI action'ları commit SHA ile sabit; CI'da produc
 
 ### 11.4 Production erişimi
 
-Kişiye özel hesap, MFA, asgari yetki, paylaşılan parola yok; DB'ye doğrudan insan erişimi istisnadır, süreli ve kayıtlıdır; AI kodlama ajanlarının production credential'ı yoktur; ayrılan kişinin erişimi aynı gün kapatılır.
+Kişiye özel hesap, MFA, asgari yetki, paylaşılan parola yok; DB'ye doğrudan insan erişimi istisnadır, süreli ve kayıtlıdır; AI kodlama ajanlarının production credential'ı, kalıcı session'ı ve müşteri verisine erişimi yoktur (§9.4); ayrılan kişinin erişimi aynı gün kapatılır.
 
 ### 11.5 Deployment güvenliği (D-034; [DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md), [N13](../research/notes/13-deployment-hetzner-cloudflare-aws.md))
 
@@ -464,35 +499,82 @@ Hetzner'de yönetilen PostgreSQL yoktur: yedek, PITR, yükseltme ve izleme **biz
 - **Her kapı pozitif ve negatif kontrolle kanıtlanır**; seçim betiği dahil.
 - Üçüncü taraf merge queue uygulamasına özel depoda yazma yetkisi verilmesi ayrı karardır (O-17).
 
+### 11.8 Bağımsız inceleme kanalı: veri kuralı (D-108)
+
+Harici inceleme modeline (ChatGPT) gönderilen her materyal tenant sınırının ve alt işleyen listesinin dışına çıkar. Bu yüzden:
+
+- **Gönderilmez:** secret, credential, müşteri verisi, pilot şirket verisi, mevcut iç sistemin kodu. Anonimleştirilmiş görünen gerçek kayıt da gönderilmez; örnek gerekiyorsa sentetik üretilir.
+- **Gönderilir:** gereksinim, tasarım, ADR taslağı, sentetik veriyle PoC ölçümü, istek üzerine yeni ürünün PR diff'i (secret taramasından sonra).
+- İnceleme çıktısı **karar değil, karar girdisidir**; untrusted içerik gibi doğrulanır. Kabul edilen bulgu ADR veya issue'ya işlenir, reddedilen gerekçesiyle kaydedilir; anlaşmazlıkta owner karar verir.
+- Kontrol (öneri): gönderim paketi elle serbest seçimle değil, izinli yollardan üretilir ve gönderim öncesi secret taraması yapılır.
+
 ## 12. Roadmap bazında güvenlik kabul kapıları
 
-Aşama adları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile aynıdır. Tenant izolasyonu, `ProposedAction` ve auth denemesi ayrı PoC değil, **M1'in iş kalemleridir**. Test katmanlarının (T1–T8) dağılımı bu dokümanın önerisidir.
+Kilometre taşı ve artım adları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) ile aynıdır. Güvenlik içeriğinin artımlara dağılımı ve test katmanları (T1–T9) bu dokümanın önerisidir. Takvim yoktur; artım kapısı geçilmeden sonraki yüksek riskli iş açılmaz.
 
-| Aşama | Güvenlik açısından doğru olması gereken |
+**Runtime PoC (PoC-0, PoC-1; yalnız sentetik veri):** dört adayda aynı yetki sınırı; her tool call ToolExecutor'dan; harici runtime için §6.0 kontrolleri; kullanım mutabakatı; API anahtarı ve harcama tavanı.
+
+### M1 — İnce dikey dilim
+
+| Artım | Güvenlik açısından doğru olması gereken |
 |---|---|
-| **Runtime PoC (PoC-0, PoC-1; yalnız sentetik veri)** | Dört adayda aynı yetki sınırı: her tool call ToolExecutor'dan; harici runtime için §6.0 kontrolleri test edilmiş; kullanım mutabakatı ölçülmüş; API anahtarı ve harcama tavanı |
-| **M1 — İnce dikey dilim** | Her tablo, API rotası ve AI aracı için iki-tenant testi %100 (T1–T4); kapı bilerek bozularak kırmızıya döndüğü gösterilmiş (T8); `SET LOCAL` gerçek pooling modunda; yetki, izolasyon ve yinelenen işlem eval'leri %100; `withTenantTx` tek kapı; CASL sarmalı policy engine + explain; `ProposedAction` sahte onay reddi; auth denemesi; audit; secret fail-closed; §11.7 CI kapıları |
-| **M2 — İlk satılabilir akış** | M1 kapıları; PoC-5 ve PoC-6 geçmiş (hafıza özelliği için PoC-7); finans ve stok değişmezlik testleri; belge yükleme için §10 kontrolleri; taint etiketi ve tainted oturumda yazmanın onaya yükselmesi; T5 ve T7; injection korpusu |
-| **M3 — Pilot** | PoC-8 geçmiş; dayanıklılık paketi; §12.1 listesinin tamamı |
-| **M4 — Ticari SaaS hazırlığı** | Sağlayıcı ve maliyet ölçümleri (PoC-9); BYOK anahtar kasası; SSO; süper admin panelinde destek erişimi akışı; abuse ve rate limit, tenant başına bütçe, olay müdahale runbook'u (öneri) |
+| A1 İskelet | §11.7 CI kapıları; tenant, auth denemesi, organizasyon ağacı; `withTenantTx` tek kapı; `SET LOCAL` gerçek pooling modunda; T1, T2 ve sızıntı paketinin mutation kanıtı (T8); secret fail-closed |
+| A2 Yetki | CASL sarmalı policy engine, veri kapsamı, explain; T5 |
+| A3 Kayıt ve ilk modül (karşı taraf firmalar) | Manifest'te zorunlu permission; T3; audit |
+| A4 İkinci modül (iş dosyası ve görevler) | T3 yeni route'ları kendiliğinden kapsar; kayıtlar ağaç düğümü taşır |
+| A5 Asistan: okuma | ToolExecutor, typed query (ham SQL yok), T4, canary (T6), kullanım defteri |
+| A6 Asistan: yazma | `ProposedAction`, hash bağlı onay, sahte onay reddi, yinelenen işlem eval'i |
+
+M1 kapısı: her tablo, API rotası ve AI aracı için iki-tenant testi %100; yetki, izolasyon ve yinelenen işlem eval'leri %100.
+
+### M2 — İlk satılabilir akış
+
+| Artım | Güvenlik açısından doğru olması gereken |
+|---|---|
+| B1 Belgeler | §10 kontrolleri; ön imzalı URL ve storage yolu testleri (T7) |
+| B2 Beklenen belgeler | Belge durumu yalnız yetkili action ile değişir; audit |
+| B3 Document Intelligence | Tool'suz çıkarım, taint etiketi, tainted oturumda yazmanın onaya yükselmesi, injection korpusu |
+| B4 İnceleme ve bulgu | Bulgu ve risk işareti `sensitive` sınıfı; yüksek riskli action işareti |
+| B5 Konfigürasyon ve pack | Pack yetki genişletmesi dry-run'da görünür; pack'te kod ve pilot şirkete özgü mantık yok |
+| B6 Veri içe aktarma | Önizleme, yetki ve tenant atamasını sunucu yapar; gerçek veri M3 kapısından önce içe aktarılmaz |
+| B7 Hafıza ve rapor (PoC-7) | Hafıza görünürlüğü testi; rapor isteyenin scope'uyla üretilir, kaynak bağları yetki kontrolünden geçer |
+
+M2 kapısı: M1 kapıları; PoC-5 ve PoC-6 (hafıza için PoC-7) geçmiş.
+
+### M3 — Pilot
+
+| Artım | Güvenlik açısından doğru olması gereken |
+|---|---|
+| C1 Ajan çalıştırma (PoC-8) | Service identity, bütçe, iptal, **safe mode komutu**, dayanıklılık paketi |
+| C2 Otonomi politikası | Risk kademeleri, taint birleşimi, yüksek riskli alanda kapatılamayan onay |
+| C3 E-posta | Egress allowlist, credential şifreleme, şirket ve kullanıcı hesabı ayrı; alıcı yetkisi gönderim anında |
+| C4 Dış paydaş girişi | §3.7 kontrolleri ve **T9 yeşil** |
+| C5 Configuration Engine | AI önerisi doğrulama, diff ve insan onayı olmadan uygulanmaz |
+| C6 Operasyon | Otomatik yedek doğrulaması ve geri yükleme provası alarmlı; export ve purge; safe mode tatbikatı |
+| C7 Hizmet faturası (pilot ihtiyacına bağlı) | E-belge entegratörü credential'ı ve veri politikası; dış gönderim onaylı |
+
+### M4 — Ticari SaaS hazırlığı
+
+Sağlayıcı ve maliyet ölçümleri (PoC-9); BYOK anahtar kasası; SSO; süper admin panelinde destek erişimi akışı; abuse ve rate limit; dış müşteri taahhüdünden önce destek, nöbet ve olay müdahale modeli (tek kişiyle).
 
 ### 12.1 Gerçek veri öncesi güvenlik kapıları
 
-İlk tenant gerçek veri tutmadan önce (M3) tamamı doğru olmalıdır:
+İlk tenant gerçek veri tutmadan önce (M3) tamamı doğru olmalıdır. Pilotun sahibin kendi şirketi olması hiçbir maddeyi gevşetmez.
 
 - [ ] Hukuk danışmanlığı tamamlandı; veri işleme sözleşmeleri, alt işleyen listesi, aydınlatma metinleri ve yurt dışı aktarım dayanağı yazılı.
 - [ ] LLM sağlayıcısı saklama ve bölge koşulları tenant ile yazılı olarak paylaşıldı.
-- [ ] T1–T8 release sürümünün kendisinde yeşil; yetki, izolasyon ve yinelenen işlem eval'leri %100.
-- [ ] Bağımsız güvenlik incelemesi yapıldı.
+- [ ] T1–T8 (dış paydaş girişi açılacaksa T9) release sürümünün kendisinde yeşil; yetki, izolasyon ve yinelenen işlem eval'leri %100.
+- [ ] Bağımsız güvenlik incelemesi yapıldı (§11.8 veri kuralıyla).
 - [ ] Taint takibi, egress allowlist ve risk kademeli otonomi politikası testli.
 - [ ] Yüksek riskli alan action'ları işaretli; bu action'larda onay kapatılamıyor ve AI beyanı görünüyor.
-- [ ] Geri yükleme provası başarılı; RPO/RTO kararı verildi (O-14); özel kurulum aynı image ile kurulmuş ve yükseltilmiş.
+- [ ] Safe mode komutu tatbikatta çalıştı; ikinci erişim sahibi belirlendi ve erişimi denendi.
+- [ ] Otomatik yedek doğrulaması alarmlı; geri yükleme provası başarılı ve süresi kayıtlı; RPO/RTO kararı verildi (O-14).
 - [ ] Audit saklama süresi belirlendi (O-15).
-- [ ] Destek erişimi ve break-glass akışı test edildi; MFA platform rollerinde zorunlu.
+- [ ] Destek erişimi ve break-glass akışı (tenant onayı, bildirim, inceleme) test edildi; MFA zorunlu; ajanlarda production session ve credential yok.
 - [ ] Tenant export ve kalıcı silme (DEK imhası dahil) sentetik tenant'ta uçtan uca doğrulandı.
 - [ ] Log ve trace'te canary ve secret taraması temiz.
-- [ ] Olay müdahale sorumlusu ve bildirim yolu tanımlı.
-- [ ] Mevcut iç sistem pilot tenant olacaksa veri taşıma için ayrı hukuki dayanak ve sahiplik onayı ([N12](../research/notes/12-dgs-readonly-review.md)).
+- [ ] Olay müdahale kılavuzu ve bildirim yolu tanımlı.
+- [ ] Pilot verisinin mevcut iç sistemden taşınması için hukuki dayanak ve sahiplik kaydı var; kod taşınmadı ([N12](../research/notes/12-dgs-readonly-review.md), D-107).
 
 ## Açık çelişkiler
 
@@ -503,4 +585,6 @@ Yalnız hâlâ açık olan noktalar:
 3. **Doğrulanmamış davranışlar:** transaction pooler altında `SET LOCAL` (M1); Tunnel arkasında SSE (M1); Agent SDK ile `eu.openrouter.ai` (PoC-1).
 4. **Yüksek riskli alan kapsamı:** hangi action'ların girdiği doğrulanmadı (Ek B).
 5. **Crypto-shredding ve yedekler:** yedekteki sarılı DEK kopyası imhayı geciktirir; O-14 ile çözülmeli.
-6. **İki kişilik break-glass onayı** tek kişilik ekipte uygulanamaz; ikinci yetkili kişi belirlenmeli.
+6. **D-064 ile D-108:** D-064 break-glass için iki kişi onayı ister; ikinci onaylayan yoktur. §9.3'teki geçici kural (tenant onayı + bildirim + inceleme) karar matrisine işlenmeli.
+7. **Dış paydaş kapsamı D-060'ta yok:** `own/team/department/organization` "yalnız şu müşteri firmanın iş dosyaları"nı ifade etmez; §3.7'deki paylaşım tabanlı kısıt ADR ile onaylanmalı. Dış paydaş girişi C4'tedir, RLS onu firmalar arasında korumaz.
+8. **İkinci erişim sahibi** henüz belirlenmedi.

@@ -567,6 +567,12 @@ describe('test-tamper: what needs the owner', () => {
   it.each<[string, (value: number) => Files]>([
     ['a MIN_ constant of a gate', gate],
     ['a coverage threshold', coverage],
+    [
+      'the minimum number of tenant tables of the leak gate',
+      (v) => ({
+        'packages/testing/src/leak-gate/allowlist.ts': `export const MIN_TENANT_TABLES: number = ${String(v)};\n`,
+      }),
+    ],
     ['an eval threshold file', evals],
     ['a YAML threshold file', (v) => ({ 'evals/threshold.yaml': `score: ${String(v)}\n` })],
     ['a MIN_ variable of a gate script', (v) => ({ 'scripts/ci/x.sh': `MIN_AGE=${String(v)}\n` })],
@@ -587,6 +593,7 @@ describe('test-tamper: what needs the owner', () => {
     'scripts/ci/audit-exceptions.txt',
     'scripts/ci/license-allowlist.json',
     'scripts/ci/check-migrations/allowed-views.txt',
+    'packages/testing/src/leak-gate/allowlist.ts',
   ])('an entry added to %s', SLOW, (file) => {
     const found = ownerOf({ [file]: '# why\nfirst\nsecond\n' }, { [file]: '# why\nfirst\n' });
     expect(found).toEqual([`gate-file ${file}`, `allowlist-entry ${file}`]);
@@ -605,6 +612,7 @@ describe('test-tamper: what needs the owner', () => {
     '.gitignore',
     'turbo.json',
     'pnpm-workspace.yaml',
+    'packages/testing/src/leak-gate/catalog.ts',
   ])('any change to the gate file %s', SLOW, (file) => {
     expect(ownerOf({ [file]: '\n' })).toEqual([`gate-file ${file}`]);
   });

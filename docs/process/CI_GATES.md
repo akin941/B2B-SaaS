@@ -19,7 +19,11 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `db-integration`
 
-`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db` ve `pnpm db:check --base <taban>` koşar. Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar. Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+
+## Katalog sızıntı kapısı (`test:leak`)
+
+`pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (örnek şemada yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-integration` işinin parçasıdır ve her zaman tam koşar. Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
 
 ## `db:check` kuralları
 
@@ -88,7 +92,7 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 | `failure-ignored` | workflow, `scripts/ci/` betiği veya `package.json` script'ine eklenen `\|\| true` (`\|\| :`, `\|\| exit 0`) ya da `continue-on-error` |
 | `pass-with-no-tests` | testi olan bir paketin script'ine eklenen `--passWithNoTests` |
 
-**`needsOwner` (PR'ı `next`'e girişte durdurmaz; `main`'e terfide owner onayı ister):** `test-file-removed` (silinen veya adı değişen test dosyası), `fewer-tests` (dosyadaki test sayısı, `each` tablo satırları dahil, azaldı), `fewer-assertions` (`expect`/`assert` çağrısı azaldı), `conditional-test` (test gövdesine erken `return` ya da test çağrısının çevresine koşul eklendi); bu iki kural iki tarafta da aynı başlığı taşıyan testlerde test test, diğerlerinde dosya toplamıyla karşılaştırır, `test-symlink`, `lowered-threshold` (`MIN_*` sabitleri, coverage eşikleri, `*threshold*.json|yaml`), `allowlist-entry`, `gate-file` (kapı dosyası; `package.json`'da bağımlılık dışındaki değişiklik dahil), `snapshots-bulk` (5'ten fazla snapshot dosyası), `snapshots-without-source`.
+**`needsOwner` (PR'ı `next`'e girişte durdurmaz; `main`'e terfide owner onayı ister):** `test-file-removed` (silinen veya adı değişen test dosyası), `fewer-tests` (dosyadaki test sayısı, `each` tablo satırları dahil, azaldı), `fewer-assertions` (`expect`/`assert` çağrısı azaldı), `conditional-test` (test gövdesine erken `return` ya da test çağrısının çevresine koşul eklendi); bu iki kural iki tarafta da aynı başlığı taşıyan testlerde test test, diğerlerinde dosya toplamıyla karşılaştırır, `test-symlink`, `lowered-threshold` (`MIN_*` sabitleri, coverage eşikleri, `*threshold*.json|yaml`), `allowlist-entry`, `gate-file` (kapı dosyası; `package.json`'da bağımlılık dışındaki değişiklik dahil). `packages/testing/src/leak-gate/` de kapı dosyasıdır: izin listesine eklenen satır ve düşürülen `MIN_*` değeri aynı kurallarla bulgudur, `snapshots-bulk` (5'ten fazla snapshot dosyası), `snapshots-without-source`.
 
 Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak ve `dist/test-tamper.json` dosyasına yazılır.
 

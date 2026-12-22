@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.turbo/
+coverage/
+# No trailing slash: in worktrees this is a symlink.
+.superpowers
+.env*
+!.env.example

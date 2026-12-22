@@ -12,6 +12,9 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@aibos/db": "workspace:*"
+    "@aibos/config": "workspace:*",
+    "@aibos/contracts": "workspace:*",
+    "@aibos/db": "workspace:*",
+    "kysely": "0.29.10"
   }
 }

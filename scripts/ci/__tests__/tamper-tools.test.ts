@@ -87,6 +87,16 @@ describe('the TypeScript step of the promotion guard', () => {
     expect(step(GOOD)).toEqual({ status: 0, installed: true, fromHead: false });
   });
 
+  it('reads a large lockfile to its end', () => {
+    // Far more than a pipe holds after the entry: a reader that left early would break the writer.
+    const rest = Array.from({ length: 20_000 }, (_, i) => `  filler${String(i)}@1.0.0: {}`);
+    const large = `${lock(VERSION, HASH)}${rest.join('\n')}\n`;
+    const files = { ...GOOD, 'pnpm-lock.yaml': large };
+    for (let run = 0; run < 3; run += 1) {
+      expect(step(files)).toEqual({ status: 0, installed: true, fromHead: false });
+    }
+  });
+
   it('takes nothing from the head while the base names a version', () => {
     const other = lock(VERSION, `sha512-${'A'.repeat(86)}==`);
     expect(step(GOOD, { 'pnpm-lock.yaml': other })).toMatchObject({ status: 0, fromHead: false });

@@ -214,7 +214,7 @@ jobs:
             touch tamper-tools/typescript-from-head
           fi
           expected="$(git -C "$GITHUB_WORKSPACE" show "$ref:pnpm-lock.yaml" |
-            awk -v key="  typescript@$version:" '$0 == key { getline; print; exit }' |
+            awk -v key="  typescript@$version:" '$0 == key && !found { getline; print; found = 1 }' |
             grep -oE 'sha512-[A-Za-z0-9+/]+=*')"
           archive="$(npm pack "typescript@$version" --ignore-scripts --silent)"
           actual="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w0)"

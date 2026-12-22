@@ -181,7 +181,12 @@ describe('gate.sh', () => {
     },
   );
 
-  const DB_COMMANDS = ['run db:up', 'run test:db', 'run db:check --base origin/next'];
+  const DB_COMMANDS = [
+    'run db:up',
+    'run test:db',
+    'run test:leak',
+    'run db:check --base origin/next',
+  ];
 
   it('runs the database step last when GATE_DB=1', () => {
     const { status, stdout, calls } = gate('', [], '1');
@@ -190,12 +195,15 @@ describe('gate.sh', () => {
     expect(stdout).toContain('gate: PASSED (11 steps)');
   });
 
-  it.each(['db:up', 'test:db', 'db:check'])('fails the database step when %s fails', (command) => {
-    const { status, stdout } = gate(command, [], '1');
-    expect(status).toBe(1);
-    expect(stdout).toContain('gate: db FAIL (exit 3)');
-    expect(stdout).toContain('gate: FAILED (db)');
-  });
+  it.each(['db:up', 'test:db', 'test:leak', 'db:check'])(
+    'fails the database step when %s fails',
+    (command) => {
+      const { status, stdout } = gate(command, [], '1');
+      expect(status).toBe(1);
+      expect(stdout).toContain('gate: db FAIL (exit 3)');
+      expect(stdout).toContain('gate: FAILED (db)');
+    },
+  );
 
   it('runs the database step when it is named, without GATE_DB', () => {
     const { status, calls } = gate('', ['db']);

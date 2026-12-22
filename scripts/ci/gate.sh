@@ -43,6 +43,7 @@ run_step() {
     db)
       pnpm run db:up &&
         pnpm run test:db &&
+        pnpm run test:leak &&
         pnpm run db:check --base "${DB_CHECK_BASE:-origin/next}"
       ;;
     # A name no branch handles must never count as a pass.

@@ -48,7 +48,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: bash scripts/ci/db-integration.sh test:leak
+      - run: bash scripts/ci/db-integration.sh
 
   # Unit tests (the gate self-tests among them) and database tests, three times without a cache.
   stability:

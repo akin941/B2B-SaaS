@@ -27,7 +27,7 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 
-**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `test:leak` katalog sızıntı kapısının betiğidir (H-09); o betik yoksa `database` işleri kırmızıdır. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
+**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `database` işleri yalnız `db-integration.sh` koşar; neyin çalıştığının tek tanımı `gate.sh`'nin `db` adımıdır (`test:db`, `test:leak`, `db:check`). Gecelik üç koşum aynı iki veritabanı betiğini tekrarlar. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
 
 **Önbellek.** CI bugün önbellek saklamaz. Eklenirse yalnız `post-merge.yml` yazabilir; PR işleri yalnız okur (yapı testi `actions/cache` ve `actions/cache/save` kullanımını başka iş akışında reddeder).
 
@@ -63,15 +63,23 @@ Açıldığında da sızıntı, yetki, migration denetimi, kök testler ve yukar
 
 **Gölge seçimin bilinen sınırları.** Bir PR kendi kapılarını düzenleyebilir. Bağımlılık grafiği çalışma zamanı bağlarını göremez (başka paketin dosyalarını okuyan test). Merge train olmadığı için PR farkına dayanan seçim, tabandaki daha yeni commit'lerle etkileşimi kaçırır. Gecelik koşum yalnız varsayılan dalı sınar ve ancak iş akışı dosyası o dalda olunca başlar; GitHub etkin olmayan açık depolarda zamanlanmış koşumları durdurabilir.
 
-**Birleştirme sırası.** Merge sonrası ve gecelik `database` işleri `pnpm test:leak` çağırır; bu betiği katalog sızıntı kapısı değişikliği ekler ve **o değişiklik önce birleşir**.
-
 ## Paket düzeyinde Turborepo yapılandırması yasaktır
 
 Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo.json` veya `turbo.jsonc`, o paketin testlerini hiçbir iz bırakmadan `gate`'ten çıkarabilir. `scripts/ci/workspace.test.ts` kök dışındaki her böyle dosyayı reddeder ve `turbo run --dry=json` ile `test`, `typecheck` ve `lint` görevlerinin **her** workspace paketi için koştuğunu doğrular; `turbo.jsonc` kritik yoldadır ve `test-tamper` için kapı dosyasıdır.
 
 ## `db-integration`
 
-`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db` ve `pnpm db:check --base <taban>` koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar (merge sonrası ve gecelik katmanlar); `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`, veritabanı testlerini kendisi üç kez koşar). Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar (merge sonrası ve gecelik katmanlar); `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`, veritabanı testlerini kendisi üç kez koşar). Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+
+## Katalog sızıntı kapısı (`test:leak`)
+
+`pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (örnek şemada yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-integration` işinin parçasıdır ve her zaman tam koşar. Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
+
+**Extension:** şu an fonksiyonu olan hiçbir extension desteklenmiyor; izin listesine girdi yazmak yetmez. Extension migration'la değil cluster bootstrap'ı ile kurulur; ilk ihtiyaç duyan görev (`pg_trgm`, `citext`, `pgvector`) yolu tasarlamalı (`database.sql` içinde superuser olarak kurulum, `REVOKE EXECUTE … FROM PUBLIC`, fonksiyon başına açık `GRANT`, extension adını, sürümünü ve yetki verilen fonksiyonları yazan girdi) ve kapıyı yeşil durumuyla genişletmelidir.
+
+**Sınırlar:** girdi yazıldıktan sonra değişen fonksiyon gövdeleri (hash ile sabitlenenler hariç); global tablolardan tenant tablolarına zincirleme silme; kapı migration'lardan yeni kurulan veritabanını yargılar, çalışan ortamdaki elle değişiklik görülmez; `tenant_id` varsayılan değeri kabul edilir (`WITH CHECK` yine uygulanır); kütüphane şemasında `tenant_id` sütunu olmadan müşteri verisi tutan tablo otomatik tanınamaz (girdi eklenirken ve kütüphane yükseltilirken inceleme noktasıdır).
+
+**Yerelde:** `pnpm test:db` ile `pnpm test:leak` aynı yerel cluster'a karşı aynı anda koşturulmaz (rol durumları cluster genelindeki rolleri değiştirir; yalnız yalancı kırmızı verir, yalancı yeşil vermez). Her worktree kendi Compose projesini kullanır. Yarıda kesilen koşum geride rol bırakabilir; kapı `pnpm db:reset`'e kadar kırmızı kalır.
 
 ## `db:check` kuralları
 
@@ -140,7 +148,7 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 | `failure-ignored` | workflow, `scripts/ci/` betiği veya `package.json` script'ine eklenen `\|\| true` (`\|\| :`, `\|\| exit 0`) ya da `continue-on-error` |
 | `pass-with-no-tests` | testi olan bir paketin script'ine eklenen `--passWithNoTests` |
 
-**`needsOwner` (PR'ı `next`'e girişte durdurmaz; `main`'e terfide owner onayı ister):** `test-file-removed` (silinen veya adı değişen test dosyası), `fewer-tests` (dosyadaki test sayısı, `each` tablo satırları dahil, azaldı), `fewer-assertions` (`expect`/`assert` çağrısı azaldı), `conditional-test` (test gövdesine erken `return` ya da test çağrısının çevresine koşul eklendi); bu iki kural iki tarafta da aynı başlığı taşıyan testlerde test test, diğerlerinde dosya toplamıyla karşılaştırır, `test-symlink`, `lowered-threshold` (`MIN_*` sabitleri, coverage eşikleri, `*threshold*.json|yaml`), `allowlist-entry`, `gate-file` (kapı dosyası; `package.json`'da bağımlılık dışındaki değişiklik dahil), `snapshots-bulk` (5'ten fazla snapshot dosyası), `snapshots-without-source`.
+**`needsOwner` (PR'ı `next`'e girişte durdurmaz; `main`'e terfide owner onayı ister):** `test-file-removed` (silinen veya adı değişen test dosyası), `fewer-tests` (dosyadaki test sayısı, `each` tablo satırları dahil, azaldı), `fewer-assertions` (`expect`/`assert` çağrısı azaldı), `conditional-test` (test gövdesine erken `return` ya da test çağrısının çevresine koşul eklendi); bu iki kural iki tarafta da aynı başlığı taşıyan testlerde test test, diğerlerinde dosya toplamıyla karşılaştırır, `test-symlink`, `lowered-threshold` (`MIN_*` sabitleri, coverage eşikleri, `*threshold*.json|yaml`), `allowlist-entry`, `gate-file` (kapı dosyası; `package.json`'da bağımlılık dışındaki değişiklik dahil). `packages/testing/src/leak-gate/` ve `packages/testing/test/leak-gate/` de kapı dosyasıdır: izin listesine eklenen satır ve düşürülen `MIN_*` değeri aynı kurallarla bulgudur, `snapshots-bulk` (5'ten fazla snapshot dosyası), `snapshots-without-source`.
 
 Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak ve `dist/test-tamper.json` dosyasına yazılır.
 

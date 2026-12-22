@@ -1,6 +1,9 @@
 /** A Vitest JSON report, read strictly: a report that cannot be understood is an error. */
 import { readFileSync } from 'node:fs';
 
+/** The root scripts of the database suites: those the `db` step of gate.sh runs. */
+export const DATABASE_SCRIPTS: readonly string[] = ['test:db', 'test:leak'];
+
 /** run-tests.ts writes it next to the reports. */
 export const OUTCOME = 'outcome.json';
 

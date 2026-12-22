@@ -1,0 +1,1460 @@
+/**
+ * The gate tested both ways on the sample schema: green as it is, red on every violation created
+ * in a scratch database, naming the rule and the object.
+ */
+import { randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+  ALLOWLIST,
+  type AllowlistEntry,
+  type AllowlistItem,
+  type LibrarySchemaEntry,
+  type ReplacementPolicy,
+  type RuleId,
+} from '../../src/leak-gate/allowlist.ts';
+import { auditCatalog, type Violation } from '../../src/leak-gate/catalog.ts';
+import { migratedDatabase, sampleRoot, type Database } from './database.ts';
+
+const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
+const SAMPLE = 'app.leak_sample';
+const CHILD = 'app.leak_sample_child';
+
+interface TableShape {
+  columns?: string;
+  key?: string;
+  enable?: boolean;
+  force?: boolean;
+  policy?: string;
+}
+
+/** A table that follows the contract except where the shape says otherwise. */
+function table(name: string, shape: TableShape = {}): string {
+  const {
+    columns = 'tenant_id uuid NOT NULL, id uuid NOT NULL',
+    key = 'PRIMARY KEY (tenant_id, id)',
+    enable = true,
+    force = true,
+    policy = `FOR ALL TO app_runtime USING (${TENANT}) WITH CHECK (${TENANT})`,
+  } = shape;
+  return [
+    `CREATE TABLE ${name} (${columns}${key === '' ? '' : `, ${key}`})`,
+    ...(enable ? [`ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY`] : []),
+    ...(force ? [`ALTER TABLE ${name} FORCE ROW LEVEL SECURITY`] : []),
+    ...(policy === '' ? [] : [`CREATE POLICY tenant_isolation ON ${name} ${policy}`]),
+  ].join(';\n');
+}
+
+/** Replaces the policy of the sample table. */
+const policy = (definition: string) =>
+  `DROP POLICY tenant_isolation ON ${SAMPLE};
+   CREATE POLICY tenant_isolation ON ${SAMPLE} ${definition}`;
+
+const definer = (name: string, options = `SET search_path = ''`) =>
+  `CREATE FUNCTION ${name}() RETURNS int LANGUAGE sql SECURITY DEFINER ${options} RETURN 1`;
+
+const FOREIGN_SERVER = `
+  CREATE FOREIGN DATA WRAPPER sample_wrapper;
+  CREATE SERVER sample_server FOREIGN DATA WRAPPER sample_wrapper;
+  GRANT USAGE ON FOREIGN SERVER sample_server TO app_owner`;
+
+type Expected = [RuleId, string];
+
+interface Red {
+  name: string;
+  /** Run as the bootstrap superuser first, for what app_owner cannot do. */
+  superuser?: string | ((database: string) => string);
+  owner?: string;
+  /** Exactly these rule and object pairs, no others. */
+  expected: Expected[];
+}
+
+const only = (rule: RuleId, object: string): Expected[] => [[rule, object]];
+
+const RED: Red[] = [
+  {
+    name: 'a table without tenant_id',
+    owner: table('app.bad', {
+      columns: 'id uuid NOT NULL',
+      key: 'PRIMARY KEY (id)',
+      policy: '',
+    }),
+    expected: [
+      ['policy-exact', 'app.bad'],
+      ['tenant-column', 'app.bad'],
+      ['tenant-index', 'app.bad'],
+      ['tenant-primary-key', 'app.bad'],
+      ['tenant-unique', 'app.bad.bad_pkey'],
+    ],
+  },
+  {
+    name: 'a nullable tenant_id',
+    owner: table('app.bad', {
+      columns: 'tenant_id uuid, id uuid NOT NULL',
+      key: 'UNIQUE (tenant_id, id)',
+    }),
+    expected: [
+      ['tenant-column', 'app.bad'],
+      ['tenant-primary-key', 'app.bad'],
+    ],
+  },
+  {
+    name: 'a NOT NULL on tenant_id that was never validated',
+    owner: `${table('app.bad', {
+      columns: 'tenant_id uuid, id uuid NOT NULL',
+      key: 'UNIQUE (tenant_id, id)',
+    })}; ALTER TABLE app.bad ADD CONSTRAINT late NOT NULL tenant_id NOT VALID`,
+    expected: [
+      ['tenant-column', 'app.bad'],
+      ['tenant-primary-key', 'app.bad'],
+    ],
+  },
+  {
+    name: 'a tenant_id that is not uuid',
+    owner: table('app.bad', {
+      columns: 'tenant_id text NOT NULL, id uuid NOT NULL',
+      policy: '',
+    }),
+    expected: [
+      ['policy-exact', 'app.bad'],
+      ['tenant-column', 'app.bad'],
+    ],
+  },
+  {
+    name: 'row-level security not enabled',
+    owner: `ALTER TABLE ${SAMPLE} DISABLE ROW LEVEL SECURITY`,
+    expected: only('rls-enabled', SAMPLE),
+  },
+  {
+    name: 'row-level security not forced',
+    owner: `ALTER TABLE ${SAMPLE} NO FORCE ROW LEVEL SECURITY`,
+    expected: only('rls-forced', SAMPLE),
+  },
+  {
+    name: 'no policy',
+    owner: `DROP POLICY tenant_isolation ON ${SAMPLE}`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  ...[
+    ['a policy USING (true)', `TO app_runtime USING (true) WITH CHECK (${TENANT})`],
+    ['a policy WITH CHECK (true)', `TO app_runtime USING (${TENANT}) WITH CHECK (true)`],
+    ['a policy without WITH CHECK', `TO app_runtime USING (${TENANT})`],
+    ['a policy for PUBLIC', `TO PUBLIC USING (${TENANT}) WITH CHECK (${TENANT})`],
+    [
+      'a policy that also names app_auth',
+      `TO app_runtime, app_auth USING (${TENANT}) WITH CHECK (${TENANT})`,
+    ],
+    ['a policy for SELECT only', `FOR SELECT TO app_runtime USING (${TENANT})`],
+    [
+      'a restrictive policy alone',
+      `AS RESTRICTIVE TO app_runtime USING (${TENANT}) WITH CHECK (${TENANT})`,
+    ],
+    [
+      'a policy that uses the session user instead of the setting',
+      `TO app_runtime USING (tenant_id = (SELECT nullif(session_user::text, '')::uuid))
+       WITH CHECK (tenant_id = (SELECT nullif(session_user::text, '')::uuid))`,
+    ],
+    [
+      'a policy without nullif',
+      `TO app_runtime USING (tenant_id = (SELECT current_setting('app.tenant_id', true)::uuid))
+       WITH CHECK (${TENANT})`,
+    ],
+    [
+      'a policy on another setting',
+      `TO app_runtime USING (tenant_id = (SELECT nullif(current_setting('app.other', true), '')::uuid))
+       WITH CHECK (${TENANT})`,
+    ],
+    [
+      'a policy widened with OR',
+      `TO app_runtime USING (${TENANT} OR id IS NOT NULL) WITH CHECK (${TENANT})`,
+    ],
+  ].map(([name = '', definition = '']) => ({
+    name,
+    owner: policy(definition),
+    expected: only('policy-exact', SAMPLE),
+  })),
+  {
+    name: 'a policy calling a function that imitates current_setting',
+    owner: `CREATE FUNCTION app.current_setting(text, boolean) RETURNS text LANGUAGE sql
+              RETURN '00000000-0000-0000-0000-000000000000';
+            ${policy(`TO app_runtime
+              USING (tenant_id = (SELECT nullif(app.current_setting('app.tenant_id', true), '')::uuid))
+              WITH CHECK (${TENANT})`)}`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  {
+    name: 'a correct policy plus an extra permissive one',
+    owner: `CREATE POLICY open ON ${SAMPLE} FOR SELECT TO app_runtime USING (true)`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  {
+    name: 'an extra permissive policy for another role',
+    owner: `CREATE POLICY owner_reads ON ${SAMPLE} TO app_owner USING (true)`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  {
+    name: 'an extra restrictive policy',
+    owner: `CREATE POLICY narrow ON ${SAMPLE} AS RESTRICTIVE TO app_runtime USING (true)`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  {
+    name: 'no index that starts with tenant_id',
+    owner: table('app.bad', { key: 'PRIMARY KEY (id, tenant_id)' }),
+    expected: [
+      ['tenant-index', 'app.bad'],
+      ['tenant-primary-key', 'app.bad'],
+    ],
+  },
+  {
+    name: 'only a partial index on tenant_id',
+    owner: `${table('app.bad', { key: 'PRIMARY KEY (id, tenant_id)' })};
+            CREATE INDEX ON app.bad (tenant_id) WHERE id IS NOT NULL`,
+    expected: [
+      ['tenant-index', 'app.bad'],
+      ['tenant-primary-key', 'app.bad'],
+    ],
+  },
+  {
+    name: 'only an invalid index on tenant_id',
+    owner: table('app.bad'),
+    superuser: `UPDATE pg_catalog.pg_index SET indisvalid = false
+                WHERE indexrelid = 'app.bad_pkey'::regclass`,
+    expected: only('tenant-index', 'app.bad'),
+  },
+  {
+    name: 'a single-column foreign key between tenant tables',
+    owner: `ALTER TABLE ${SAMPLE} ADD CONSTRAINT by_id UNIQUE (id);
+            ALTER TABLE ${CHILD} ADD CONSTRAINT single FOREIGN KEY (parent_id)
+              REFERENCES ${SAMPLE} (id)`,
+    expected: [
+      ['composite-fk', `${CHILD}.single`],
+      ['tenant-unique', `${SAMPLE}.by_id`],
+    ],
+  },
+  {
+    name: 'a composite foreign key that crosses tenant_id with another column',
+    owner: `ALTER TABLE ${CHILD} ADD CONSTRAINT crossed FOREIGN KEY (parent_id, tenant_id)
+              REFERENCES ${SAMPLE} (tenant_id, id)`,
+    expected: only('composite-fk', `${CHILD}.crossed`),
+  },
+  {
+    name: 'a composite foreign key that is not enforced',
+    owner: `ALTER TABLE ${CHILD} ADD CONSTRAINT unenforced FOREIGN KEY (tenant_id, parent_id)
+              REFERENCES ${SAMPLE} (tenant_id, id) NOT ENFORCED`,
+    expected: only('composite-fk', `${CHILD}.unenforced`),
+  },
+  {
+    name: 'a table without a primary key, only an index on tenant_id',
+    owner: `${table('app.bad', { key: '' })}; CREATE INDEX ON app.bad (tenant_id)`,
+    expected: only('tenant-primary-key', 'app.bad'),
+  },
+  {
+    name: 'a foreign key that was never validated',
+    owner: `ALTER TABLE ${CHILD} ADD CONSTRAINT late FOREIGN KEY (tenant_id, parent_id)
+              REFERENCES ${SAMPLE} (tenant_id, id) NOT VALID`,
+    expected: only('composite-fk', `${CHILD}.late`),
+  },
+  {
+    name: 'a custom operator hidden inside the printed policy',
+    owner: `CREATE FUNCTION app.never(text, text) RETURNS boolean LANGUAGE sql RETURN false;
+            CREATE OPERATOR app.= (LEFTARG = text, RIGHTARG = text, FUNCTION = app.never);
+            SET search_path = app, pg_catalog;
+            ${policy(`TO app_runtime USING (${TENANT}) WITH CHECK (${TENANT})`)};
+            RESET search_path`,
+    expected: only('policy-exact', SAMPLE),
+  },
+  {
+    name: 'SELECT on a sequence granted to app_runtime',
+    owner: 'CREATE SEQUENCE app.counter; GRANT SELECT ON SEQUENCE app.counter TO app_runtime',
+    expected: only('runtime-grants', 'app.counter'),
+  },
+  {
+    name: 'CREATE on the database granted to app_runtime',
+    superuser: (database) => `GRANT CREATE ON DATABASE ${database} TO app_runtime`,
+    expected: [
+      ['runtime-grants', 'database'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'USAGE on a sequence of the journal schema',
+    owner:
+      'CREATE SEQUENCE migrations.counter; GRANT USAGE ON SEQUENCE migrations.counter TO app_runtime',
+    expected: only('runtime-grants', 'migrations.counter'),
+  },
+  {
+    name: 'a foreign server',
+    superuser: FOREIGN_SERVER,
+    expected: [
+      ['foreign-data-wrapper', 'sample_wrapper'],
+      ['foreign-server', 'sample_server'],
+    ],
+  },
+  {
+    name: 'a publication',
+    owner: `CREATE PUBLICATION everything FOR TABLE ${SAMPLE}`,
+    expected: only('publication', 'everything'),
+  },
+  {
+    name: 'an event trigger',
+    owner: `CREATE FUNCTION app.on_change() RETURNS event_trigger LANGUAGE plpgsql
+              AS 'BEGIN END'`,
+    superuser: `CREATE EVENT TRIGGER watch ON ddl_command_end EXECUTE FUNCTION app.on_change()`,
+    expected: only('event-trigger', 'watch'),
+  },
+  {
+    name: 'a unique constraint without tenant_id',
+    owner: `ALTER TABLE ${SAMPLE} ADD CONSTRAINT global_code UNIQUE (code)`,
+    expected: only('tenant-unique', `${SAMPLE}.global_code`),
+  },
+  {
+    name: 'a unique expression index without tenant_id',
+    owner: `CREATE UNIQUE INDEX lower_code ON ${SAMPLE} (lower(code))`,
+    expected: only('tenant-unique', `${SAMPLE}.lower_code`),
+  },
+  {
+    name: 'a unique index that only INCLUDEs tenant_id',
+    owner: `CREATE UNIQUE INDEX covering ON ${SAMPLE} (code) INCLUDE (tenant_id)`,
+    expected: only('tenant-unique', `${SAMPLE}.covering`),
+  },
+  {
+    name: 'a view without security_invoker',
+    owner: `CREATE VIEW app.peek AS SELECT * FROM ${SAMPLE}`,
+    expected: only('view-invoker', 'app.peek'),
+  },
+  {
+    name: 'a view with security_invoker switched off',
+    owner: `CREATE VIEW app.peek WITH (security_invoker = false) AS SELECT * FROM ${SAMPLE}`,
+    expected: only('view-invoker', 'app.peek'),
+  },
+  {
+    name: 'a view in another schema',
+    owner: `CREATE SCHEMA side; CREATE VIEW side.peek AS SELECT * FROM ${SAMPLE}`,
+    expected: [
+      ['unknown-schema', 'side'],
+      ['view-invoker', 'side.peek'],
+    ],
+  },
+  {
+    name: 'a materialized view',
+    owner: `CREATE MATERIALIZED VIEW app.cache AS SELECT * FROM ${SAMPLE}`,
+    expected: only('view-invoker', 'app.cache'),
+  },
+  {
+    name: 'a foreign table',
+    superuser: FOREIGN_SERVER,
+    owner: `CREATE FOREIGN TABLE app.remote (tenant_id uuid) SERVER sample_server`,
+    expected: [
+      ['foreign-data-wrapper', 'sample_wrapper'],
+      ['foreign-server', 'sample_server'],
+      ['view-invoker', 'app.remote'],
+    ],
+  },
+  {
+    name: 'a SECURITY DEFINER function',
+    owner: definer('app.escalate'),
+    expected: only('definer-function', 'app.escalate()'),
+  },
+  {
+    name: 'a trigger on a tenant table',
+    owner: `CREATE FUNCTION app.copy_row() RETURNS trigger LANGUAGE plpgsql
+              AS 'BEGIN RETURN NEW; END';
+            CREATE TRIGGER copy AFTER INSERT ON ${SAMPLE}
+              FOR EACH ROW EXECUTE FUNCTION app.copy_row()`,
+    expected: only('table-trigger', `${SAMPLE}.copy`),
+  },
+  {
+    name: 'a rule on a tenant table',
+    owner: `CREATE RULE also AS ON INSERT TO ${SAMPLE} DO ALSO NOTHING`,
+    expected: only('table-rule', `${SAMPLE}.also`),
+  },
+  {
+    name: 'a table owned by another role',
+    superuser: `ALTER TABLE ${CHILD} OWNER TO postgres`,
+    expected: only('owner', CHILD),
+  },
+  {
+    name: 'a function owned by another role',
+    superuser: `CREATE FUNCTION app.theirs() RETURNS int LANGUAGE sql RETURN 1;
+                REVOKE EXECUTE ON FUNCTION app.theirs() FROM PUBLIC`,
+    expected: only('owner', 'app.theirs()'),
+  },
+  {
+    name: 'a schema owned by another role',
+    superuser: 'ALTER SCHEMA app OWNER TO postgres',
+    expected: only('owner', 'app'),
+  },
+  {
+    name: 'a new schema',
+    owner: 'CREATE SCHEMA side',
+    expected: only('unknown-schema', 'side'),
+  },
+  {
+    name: 'an object in the public schema',
+    superuser: 'CREATE TYPE public.mood AS ENUM (); ALTER TYPE public.mood OWNER TO app_owner',
+    expected: only('unknown-schema', 'public.mood'),
+  },
+  ...['TRUNCATE', 'TRIGGER', 'REFERENCES', 'MAINTAIN'].map((privilege) => ({
+    name: `${privilege} granted to app_runtime`,
+    owner: `GRANT ${privilege} ON ${SAMPLE} TO app_runtime`,
+    expected: only('runtime-grants', SAMPLE).concat(only('runtime-role', 'app_runtime')),
+  })),
+  {
+    name: 'REFERENCES on one column granted to app_runtime',
+    owner: `GRANT REFERENCES (id) ON ${SAMPLE} TO app_runtime`,
+    expected: only('runtime-grants', SAMPLE).concat(only('runtime-role', 'app_runtime')),
+  },
+  {
+    name: 'TRUNCATE granted to app_auth',
+    owner: `GRANT TRUNCATE ON ${SAMPLE} TO app_auth`,
+    expected: [
+      ['runtime-grants', SAMPLE],
+      ['runtime-role', 'app_auth'],
+    ],
+  },
+  {
+    name: 'SELECT granted to app_auth',
+    owner: `GRANT SELECT ON ${SAMPLE} TO app_auth`,
+    expected: only('auth-grants', SAMPLE),
+  },
+  {
+    name: 'one column granted to app_auth',
+    owner: `GRANT UPDATE (note) ON ${SAMPLE} TO app_auth`,
+    expected: only('auth-grants', SAMPLE),
+  },
+  {
+    name: 'USAGE on the application schema granted to app_auth',
+    owner: 'GRANT USAGE ON SCHEMA app TO app_auth',
+    expected: only('auth-grants', 'app'),
+  },
+  {
+    name: 'a function granted to app_auth',
+    owner: `CREATE FUNCTION app.lookup() RETURNS int LANGUAGE sql RETURN 1;
+            GRANT EXECUTE ON FUNCTION app.lookup() TO app_auth`,
+    expected: only('auth-grants', 'app.lookup()'),
+  },
+  {
+    name: 'a table privilege granted to PUBLIC',
+    owner: `GRANT SELECT ON ${SAMPLE} TO PUBLIC`,
+    expected: [
+      ['auth-grants', SAMPLE],
+      ['runtime-grants', SAMPLE],
+    ],
+  },
+  {
+    name: 'a column privilege granted to PUBLIC',
+    owner: `GRANT SELECT (note) ON ${SAMPLE} TO PUBLIC`,
+    expected: [
+      ['auth-grants', SAMPLE],
+      ['runtime-grants', `${SAMPLE}.note`],
+    ],
+  },
+  {
+    name: 'a function executable by PUBLIC',
+    owner: `CREATE FUNCTION app.open() RETURNS int LANGUAGE sql RETURN 1;
+            GRANT EXECUTE ON FUNCTION app.open() TO PUBLIC`,
+    expected: [
+      ['auth-grants', 'app.open()'],
+      ['runtime-grants', 'app.open()'],
+    ],
+  },
+  {
+    name: 'USAGE on a schema granted to PUBLIC',
+    owner: 'GRANT USAGE ON SCHEMA app TO PUBLIC',
+    expected: [
+      ['auth-grants', 'app'],
+      ['runtime-grants', 'app'],
+    ],
+  },
+  {
+    name: 'a grant option held by app_runtime',
+    owner: `GRANT SELECT ON ${SAMPLE} TO app_runtime WITH GRANT OPTION`,
+    expected: only('runtime-grants', SAMPLE),
+  },
+  {
+    name: 'UPDATE on a sequence granted to app_runtime',
+    owner: 'CREATE SEQUENCE app.counter; GRANT UPDATE ON SEQUENCE app.counter TO app_runtime',
+    expected: only('runtime-grants', 'app.counter'),
+  },
+  {
+    name: 'CREATE on the application schema granted to app_runtime',
+    owner: 'GRANT CREATE ON SCHEMA app TO app_runtime',
+    expected: [
+      ['runtime-grants', 'app'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'CREATE on another schema granted to app_auth',
+    owner: 'CREATE SCHEMA side; GRANT CREATE ON SCHEMA side TO app_auth',
+    expected: [
+      ['runtime-grants', 'side'],
+      ['unknown-schema', 'side'],
+    ],
+  },
+  {
+    name: 'TEMPORARY on the database granted to app_auth',
+    superuser: (database) => `GRANT TEMPORARY ON DATABASE ${database} TO app_auth`,
+    expected: only('runtime-grants', 'database'),
+  },
+  {
+    name: 'a journal table granted to app_runtime',
+    owner: 'GRANT SELECT ON migrations.file_hash TO app_runtime',
+    expected: [
+      ['exact-privileges', 'migrations.file_hash'],
+      ['runtime-grants', 'migrations.file_hash'],
+    ],
+  },
+  {
+    name: 'USAGE on the journal schema granted to app_auth',
+    owner: 'GRANT USAGE ON SCHEMA migrations TO app_auth',
+    expected: [
+      ['auth-grants', 'migrations'],
+      ['runtime-grants', 'migrations'],
+    ],
+  },
+  {
+    name: 'EXECUTE on new functions given back to PUBLIC',
+    owner: 'ALTER DEFAULT PRIVILEGES FOR ROLE app_owner GRANT EXECUTE ON FUNCTIONS TO PUBLIC',
+    expected: only('default-privileges', 'app_owner'),
+  },
+  ...[
+    ['a default privilege for app_auth', 'IN SCHEMA app GRANT SELECT ON TABLES TO app_auth'],
+    ['a default TRUNCATE for app_runtime', 'IN SCHEMA app GRANT TRUNCATE ON TABLES TO app_runtime'],
+    ['a default for PUBLIC in one schema', 'IN SCHEMA app GRANT EXECUTE ON FUNCTIONS TO PUBLIC'],
+    [
+      'a default privilege that was taken away',
+      'IN SCHEMA app REVOKE DELETE ON TABLES FROM app_runtime',
+    ],
+  ].map(([name = '', change = '']) => ({
+    name,
+    owner: `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner ${change}`,
+    expected: only('default-privileges', 'app_owner'),
+  })),
+  ...(['app_runtime', 'app_auth'] as const).map((role) => ({
+    name: `a stored setting on ${role}`,
+    superuser: (database: string) =>
+      `ALTER ROLE ${role} IN DATABASE ${database} SET statement_timeout = 0`,
+    expected: only('runtime-role', role),
+  })),
+  {
+    name: 'a language that is not one of the built-in ones',
+    superuser: 'CREATE LANGUAGE other HANDLER plpgsql_call_handler',
+    expected: only('language', 'other'),
+  },
+  {
+    name: 'a partition without row-level security of its own',
+    owner: `CREATE TABLE app.log (tenant_id uuid NOT NULL, id uuid NOT NULL,
+              PRIMARY KEY (tenant_id, id)) PARTITION BY HASH (tenant_id);
+            ALTER TABLE app.log ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE app.log FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_isolation ON app.log FOR ALL TO app_runtime
+              USING (${TENANT}) WITH CHECK (${TENANT});
+            CREATE TABLE app.log_0 PARTITION OF app.log FOR VALUES WITH (MODULUS 1, REMAINDER 0)`,
+    expected: [
+      ['policy-exact', 'app.log_0'],
+      ['rls-enabled', 'app.log_0'],
+      ['rls-forced', 'app.log_0'],
+    ],
+  },
+  {
+    name: 'a table that inherits from another',
+    owner: `${table('app.parent')};
+            CREATE TABLE app.child (PRIMARY KEY (tenant_id, id)) INHERITS (app.parent);
+            ALTER TABLE app.child ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE app.child FORCE ROW LEVEL SECURITY;
+            CREATE POLICY tenant_isolation ON app.child FOR ALL TO app_runtime
+              USING (${TENANT}) WITH CHECK (${TENANT})`,
+    expected: only('unknown-relation', 'app.child'),
+  },
+  {
+    name: 'a relation kind the gate does not know',
+    owner: 'CREATE SEQUENCE app.odd',
+    superuser: `UPDATE pg_catalog.pg_class SET relkind = 'z' WHERE oid = 'app.odd'::regclass`,
+    expected: only('unknown-relation', 'app.odd'),
+  },
+];
+
+const pairs = (violations: Violation[]) =>
+  [...new Set(violations.map((v) => `${v.rule} ${v.object}`))].sort();
+const expectedPairs = (expected: Expected[]) =>
+  expected.map(([rule, object]) => `${rule} ${object}`).sort();
+
+let database: Database;
+
+beforeEach(async () => {
+  database = await migratedDatabase([sampleRoot]);
+});
+
+afterEach(async () => {
+  await database.dispose();
+});
+
+describe('the sample schema', () => {
+  it('has no violation and exactly two tenant tables', async () => {
+    const { tenantTables, violations } = await database.audit();
+    expect(violations).toEqual([]);
+    expect(tenantTables).toEqual([
+      { schema: 'app', name: 'leak_sample' },
+      { schema: 'app', name: 'leak_sample_child' },
+    ]);
+  });
+
+  it('stays green with harmless additions', async () => {
+    await database.owner.query(`
+      CREATE VIEW app.honest WITH (security_invoker = true) AS SELECT * FROM ${SAMPLE};
+      CREATE SEQUENCE app.counter;
+      CREATE TYPE app.mood AS ENUM ('calm');
+      CREATE TYPE app.pair AS (a int, b int);
+      CREATE FUNCTION app.plain() RETURNS int LANGUAGE sql RETURN 1;
+      GRANT EXECUTE ON FUNCTION app.plain() TO app_runtime;
+      CREATE TABLE app.log (tenant_id uuid NOT NULL, id uuid NOT NULL,
+        PRIMARY KEY (tenant_id, id)) PARTITION BY HASH (tenant_id);
+      CREATE TABLE app.log_0 PARTITION OF app.log FOR VALUES WITH (MODULUS 1, REMAINDER 0);
+    `);
+    for (const name of ['app.log', 'app.log_0']) {
+      await database.owner.query(
+        `ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY;
+         ALTER TABLE ${name} FORCE ROW LEVEL SECURITY;
+         CREATE POLICY tenant_isolation ON ${name} FOR ALL TO app_runtime
+           USING (${TENANT}) WITH CHECK (${TENANT})`,
+      );
+    }
+    const { tenantTables, violations } = await database.audit();
+    expect(violations).toEqual([]);
+    expect(tenantTables).toHaveLength(4);
+  });
+});
+
+describe('red', () => {
+  it.each(RED)('$name', async ({ owner, superuser, expected }) => {
+    const first = typeof superuser === 'function' ? superuser(database.name) : superuser;
+    // A foreign server must exist before the owner uses it; the rest changes what the owner made.
+    const before = first === FOREIGN_SERVER;
+    if (first && before) await database.superuser.query(first);
+    if (owner) await database.owner.query(owner);
+    if (first && !before) await database.superuser.query(first);
+    const { violations } = await database.audit();
+    expect(pairs(violations), JSON.stringify(violations, null, 2)).toEqual(expectedPairs(expected));
+  });
+
+  it('fewer tenant tables than MIN_TENANT_TABLES', async () => {
+    expect((await database.audit(ALLOWLIST, 2)).violations).toEqual([]);
+    const { violations } = await database.audit(ALLOWLIST, 3);
+    expect(pairs(violations)).toEqual(['min-tenant-tables tenant tables']);
+  });
+
+  it('an application schema that is not there', async () => {
+    await database.owner.query('DROP SCHEMA app CASCADE');
+    const { violations } = await database.audit();
+    expect(pairs(violations)).toContain('empty-catalog app');
+  });
+
+  it.each(['pgcrypto', 'lo'])('the extension %s and its functions', async (extension) => {
+    await database.owner.query(`CREATE EXTENSION ${extension} SCHEMA app`);
+    const { violations } = await database.audit();
+    const found = pairs(violations);
+    expect(found).toContain(`extension ${extension}`);
+    const call = extension === 'pgcrypto' ? 'app.digest(text, text)' : 'app.lo_manage()';
+    expect(found).toContain(`extension-function ${call}`);
+    expect(found).toContain(`runtime-grants ${call}`);
+  });
+
+  // The image ships without libperl and libtcl, so neither extension can really be installed
+  // here: the catalog rows are written the way an image that has them would leave them.
+  it.each(['plperl', 'pltcl', 'plpython3u'])(
+    'the extension %s, even when allowlisted',
+    async (extension) => {
+      await database.owner.query('CREATE EXTENSION lo SCHEMA app');
+      await database.superuser.query(
+        `UPDATE pg_catalog.pg_extension SET extname = '${extension}' WHERE extname = 'lo';
+       CREATE TRUSTED LANGUAGE ${extension} HANDLER plpgsql_call_handler`,
+      );
+      const { violations } = await database.audit([
+        ...ALLOWLIST,
+        { object: extension, exempts: ['extension'], reason: 'test' },
+      ]);
+      expect(pairs(violations)).toEqual(
+        expect.arrayContaining([
+          `extension ${extension}`,
+          `language ${extension}`,
+          `stale-allowlist ${extension}`,
+        ]),
+      );
+    },
+  );
+
+  it('an allowlisted extension still may not open its functions', async () => {
+    await database.owner.query('CREATE EXTENSION pgcrypto SCHEMA app');
+    const { violations } = await database.audit([
+      ...ALLOWLIST,
+      { object: 'pgcrypto', exempts: ['extension'], reason: 'test' },
+    ]);
+    const found = pairs(violations);
+    expect(found).not.toContain('extension pgcrypto');
+    expect(violations.find((v) => v.rule === 'extension-function')?.detail).toContain(
+      'no extension with functions is supported yet',
+    );
+    expect(found).toContain('extension-function app.digest(text, text)');
+    expect(found).toContain('runtime-grants app.digest(text, text)');
+  });
+
+  it('a connection that is not the role it stands for', async () => {
+    const { app_runtime, app_auth } = database.roleClients;
+    const { violations } = await auditCatalog(database.owner, ALLOWLIST, {
+      roleClients: { app_runtime: app_auth, app_auth: app_runtime },
+      minTenantTables: 0,
+    });
+    expect(pairs(violations)).toEqual(['runtime-role app_auth', 'runtime-role app_runtime']);
+  });
+});
+
+/** The expression PostgreSQL prints for the policy of that name on the sample table. */
+async function printed(name: string): Promise<string[]> {
+  await database.owner.query('BEGIN; SET LOCAL search_path = pg_catalog, pg_temp');
+  const { rows } = await database.owner.query<{ using: string }>(
+    `SELECT pg_get_expr(polqual, polrelid) AS using FROM pg_policy
+     WHERE polname = $1 AND polrelid = '${SAMPLE}'::regclass`,
+    [name],
+  );
+  await database.owner.query('ROLLBACK');
+  return rows.map((row) => row.using);
+}
+
+/** What a new function of app_owner gives the application roles: nothing. */
+const NOBODY = { app_runtime: [], app_auth: [] };
+
+/** What the default privileges give on a table of schema app. */
+const DML = { app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], app_auth: [] };
+
+describe('the allowlist', () => {
+  const audit = async (...entries: AllowlistEntry[]) =>
+    pairs((await database.audit([...ALLOWLIST, ...entries])).violations);
+  const entry = (
+    object: string,
+    exempts: AllowlistEntry['exempts'],
+    more: Partial<AllowlistEntry> = {},
+  ): AllowlistEntry => ({ object, exempts, reason: 'test', ...more });
+
+  it.each<[string, AllowlistEntry]>([
+    ['an entry that matches nothing', entry('app.gone', ['rls-forced'])],
+    ['an entry whose rule finds nothing', entry(SAMPLE, ['rls-forced'])],
+    ['an entry without a reason', entry('app.gone', ['rls-forced'], { reason: ' ' })],
+    ['a wildcard entry', entry('app.*', ['rls-forced'])],
+    ['an entry that exempts no rule', entry(SAMPLE, [])],
+    ['an entry listed twice', entry('migrations', ['unknown-schema'])],
+  ])('rejects %s', async (_name, stale) => {
+    expect(await audit(stale)).toEqual([`stale-allowlist ${stale.object}`]);
+  });
+
+  it('rejects a replacement in an entry that does not exempt policy-exact', async () => {
+    const stray = entry(SAMPLE, ['rls-forced'], {
+      replacement: [
+        {
+          name: 'sign_in',
+          roles: ['app_auth'],
+          command: 'SELECT',
+          permissive: true,
+          using: 'true',
+          check: null,
+        },
+      ],
+    });
+    await database.owner.query(`ALTER TABLE ${SAMPLE} NO FORCE ROW LEVEL SECURITY`);
+    expect(await audit(stray)).toEqual([`rls-forced ${SAMPLE}`, `stale-allowlist ${SAMPLE}`]);
+  });
+
+  it('cannot exempt a grant: an entry that tries is rejected and suppresses nothing', async () => {
+    await database.owner.query(`GRANT TRUNCATE ON ${SAMPLE} TO app_runtime`);
+    const grants = { object: SAMPLE, exempts: ['runtime-grants'], reason: 'test' };
+    expect(await audit(grants as unknown as AllowlistEntry)).toEqual([
+      `runtime-grants ${SAMPLE}`,
+      'runtime-role app_runtime',
+      `stale-allowlist ${SAMPLE}`,
+    ]);
+  });
+
+  it('exempting policy-exact does not silence rls-forced on the same table', async () => {
+    await database.owner.query(
+      `ALTER TABLE ${SAMPLE} NO FORCE ROW LEVEL SECURITY;
+       ALTER TABLE ${SAMPLE} DISABLE ROW LEVEL SECURITY;
+       DROP POLICY tenant_isolation ON ${SAMPLE}`,
+    );
+    const open = entry(SAMPLE, ['policy-exact', 'rls-enabled'], { privileges: DML });
+    expect(await audit(open)).toEqual([`rls-forced ${SAMPLE}`]);
+  });
+
+  const GLOBAL_TABLE = `
+    CREATE TABLE app.plan (id uuid PRIMARY KEY, label text);
+    REVOKE INSERT, UPDATE, DELETE ON app.plan FROM app_runtime;
+    ALTER TABLE ${SAMPLE} ADD COLUMN plan_id uuid REFERENCES app.plan (id)`;
+  const GLOBAL_RULES: AllowlistEntry['exempts'] = [
+    'tenant-column',
+    'rls-enabled',
+    'rls-forced',
+    'policy-exact',
+    'tenant-index',
+    'tenant-primary-key',
+  ];
+  const READ_ONLY = { app_runtime: ['SELECT'], app_auth: [] };
+  const GLOBAL_ENTRIES = [
+    entry('app.plan', GLOBAL_RULES, { privileges: READ_ONLY }),
+    entry('app.plan.plan_pkey', ['tenant-unique']),
+  ];
+
+  it('accepts a single-column foreign key to an allowlisted global table', async () => {
+    await database.owner.query(GLOBAL_TABLE);
+    const { tenantTables, violations } = await database.audit([...ALLOWLIST, ...GLOBAL_ENTRIES]);
+    expect(violations).toEqual([]);
+    expect(tenantTables).toHaveLength(2);
+  });
+
+  it('rejects a foreign key from a global table into a tenant table', async () => {
+    await database.owner.query(
+      `${GLOBAL_TABLE};
+       ALTER TABLE ${SAMPLE} ADD CONSTRAINT by_id UNIQUE (id);
+       ALTER TABLE app.plan ADD COLUMN sample_id uuid CONSTRAINT back REFERENCES ${SAMPLE} (id)`,
+    );
+    expect(await audit(...GLOBAL_ENTRIES, entry(`${SAMPLE}.by_id`, ['tenant-unique']))).toEqual([
+      'composite-fk app.plan.back',
+    ]);
+  });
+
+  it.each([`SET search_path = ''`, 'SET search_path = pg_catalog, app, pg_temp'])(
+    'accepts an allowlisted SECURITY DEFINER function with %s',
+    async (options) => {
+      await database.owner.query(definer('app.allowed', options));
+      expect(
+        await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    '',
+    'SET search_path = public',
+    'SET search_path = app',
+    'SET search_path = pg_temp, app',
+    'SET search_path = "$user", pg_temp',
+  ])('rejects an allowlisted SECURITY DEFINER function with "%s"', async (options) => {
+    await database.owner.query(definer('app.allowed', options));
+    expect(
+      await audit(entry('app.allowed()', ['definer-function'], { privileges: NOBODY })),
+    ).toEqual(['definer-function app.allowed()']);
+  });
+
+  it('requires an allowlisted SECURITY DEFINER function to list who executes it', async () => {
+    await database.owner.query(
+      `${definer('app.allowed')}; GRANT EXECUTE ON FUNCTION app.allowed() TO app_runtime`,
+    );
+    const listed = (privileges: typeof DML) =>
+      entry('app.allowed()', ['definer-function'], { privileges });
+    // Not saying who may run it is not acceptable, whoever that is.
+    expect(await audit(entry('app.allowed()', ['definer-function']))).toEqual([
+      'definer-function app.allowed()',
+      'stale-allowlist app.allowed()',
+    ]);
+    expect(await audit(listed(NOBODY))).toEqual(['exact-privileges app.allowed()']);
+    expect(await audit(listed({ app_runtime: ['EXECUTE'], app_auth: [] }))).toEqual([]);
+  });
+
+  const OWN_ROWS = `(id = (SELECT nullif(current_setting('app.tenant_id'::text, true), ''::text))::uuid)`;
+  const ownRow = (using: string): ReplacementPolicy => ({
+    name: 'own_row',
+    roles: ['app_runtime'],
+    command: 'SELECT',
+    permissive: true,
+    using,
+    check: null,
+  });
+  const replaced = (using: string) =>
+    entry(SAMPLE, ['policy-exact'], { replacement: [ownRow(using)], privileges: DML });
+  const OWN_POLICY = `DROP POLICY tenant_isolation ON ${SAMPLE};
+    CREATE POLICY own_row ON ${SAMPLE} FOR SELECT TO app_runtime
+      USING (id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))`;
+
+  it('accepts exactly the replacement policy', async () => {
+    await database.owner.query(OWN_POLICY);
+    expect(await audit(replaced((await printed('own_row'))[0] ?? ''))).toEqual([]);
+  });
+
+  it.each([
+    ['another expression', OWN_ROWS.replace('id =', 'tenant_id =')],
+    ['true', 'true'],
+  ])('rejects a policy that differs from the replacement: %s', async (_name, using) => {
+    await database.owner.query(OWN_POLICY);
+    expect(await audit(replaced(using))).toEqual([`policy-exact ${SAMPLE}`]);
+  });
+
+  it('rejects the replacement plus a second policy', async () => {
+    await database.owner.query(
+      `${OWN_POLICY}; CREATE POLICY open ON ${SAMPLE} TO app_runtime USING (true)`,
+    );
+    expect(await audit(replaced((await printed('own_row'))[0] ?? ''))).toEqual([
+      `policy-exact ${SAMPLE}`,
+    ]);
+  });
+
+  it.each([
+    [
+      'calls an application function',
+      'CREATE FUNCTION app.visible(uuid) RETURNS boolean LANGUAGE sql RETURN true',
+      'app.visible(id)',
+    ],
+    [
+      'casts to an application domain',
+      'CREATE DOMAIN app.seen AS uuid CHECK (VALUE IS NOT NULL)',
+      '(id::app.seen) IS NOT NULL',
+    ],
+  ])('rejects a replacement policy that %s', async (_name, helper, using) => {
+    await database.owner.query(
+      `${helper};
+       DROP POLICY tenant_isolation ON ${SAMPLE};
+       CREATE POLICY own_row ON ${SAMPLE} FOR SELECT TO app_runtime USING (${using})`,
+    );
+    expect(await audit(replaced((await printed('own_row'))[0] ?? ''))).toEqual([
+      `policy-exact ${SAMPLE}`,
+    ]);
+  });
+
+  it.each<[string, string, AllowlistEntry]>([
+    [
+      'a materialized view',
+      `CREATE MATERIALIZED VIEW app.cache AS SELECT 1 AS one`,
+      entry('app.cache', ['view-invoker'], { privileges: DML }),
+    ],
+    [
+      'a trigger',
+      `CREATE FUNCTION app.keep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+       CREATE TRIGGER keep BEFORE UPDATE ON ${SAMPLE} FOR EACH ROW EXECUTE FUNCTION app.keep()`,
+      entry(`${SAMPLE}.keep`, ['table-trigger']),
+    ],
+    [
+      'a privilege of app_auth',
+      `GRANT SELECT ON ${SAMPLE} TO app_auth`,
+      entry(SAMPLE, ['auth-grants'], {
+        privileges: { ...DML, app_auth: ['SELECT'] },
+      }),
+    ],
+  ])('accepts %s it names', async (_name, sql, allowed) => {
+    await database.owner.query(sql);
+    expect(await audit(allowed)).toEqual([]);
+  });
+});
+
+/** A violation that needs a role of its own; roles are cluster-wide, so it is dropped again. */
+async function withRole(attributes: string, work: (role: string) => Promise<void>): Promise<void> {
+  const role = `leak_test_${randomBytes(6).toString('hex')}`;
+  await database.superuser.query(`CREATE ROLE ${role} ${attributes}`);
+  try {
+    await work(role);
+  } finally {
+    await database.superuser.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+  }
+}
+
+const found = async (...entries: AllowlistItem[]) =>
+  pairs((await database.audit([...ALLOWLIST, ...entries])).violations);
+
+describe('roles outside the three', () => {
+  it('a membership that opens the journal to both application roles', async () => {
+    await withRole('NOLOGIN', async (mid) => {
+      await database.owner.query(
+        `GRANT USAGE ON SCHEMA migrations TO ${mid};
+         GRANT SELECT, UPDATE ON migrations.file_hash TO ${mid}`,
+      );
+      await database.superuser.query(`GRANT ${mid} TO app_runtime, app_auth`);
+      // The violation is real: inherited by neither role, and reachable by both.
+      const { app_auth } = database.roleClients;
+      await app_auth.query(`SET ROLE ${mid}`);
+      await expect(app_auth.query('SELECT * FROM migrations.file_hash')).resolves.toBeDefined();
+      await app_auth.query('RESET ROLE');
+      expect(await found()).toEqual(
+        expect.arrayContaining([
+          'role-membership app_auth',
+          'role-membership app_runtime',
+          'unknown-grantee migrations',
+          'unknown-grantee migrations.file_hash',
+        ]),
+      );
+    });
+  });
+
+  it('a tenant table readable through another role', async () => {
+    await withRole('NOLOGIN', async (mid) => {
+      await database.owner.query(
+        `GRANT USAGE ON SCHEMA app TO ${mid}; GRANT SELECT ON ${SAMPLE} TO ${mid}`,
+      );
+      await database.superuser.query(`GRANT ${mid} TO app_auth`);
+      expect(await found()).toEqual(
+        expect.arrayContaining([
+          'role-membership app_auth',
+          'unknown-grantee app',
+          `unknown-grantee ${SAMPLE}`,
+        ]),
+      );
+    });
+  });
+
+  it('a new login role with BYPASSRLS and a grant on a tenant table', async () => {
+    await withRole('LOGIN BYPASSRLS', async (other) => {
+      await database.owner.query(`GRANT SELECT ON ${SAMPLE} TO ${other}`);
+      expect(await found()).toEqual([`unknown-grantee ${SAMPLE}`, `unknown-role ${other}`]);
+    });
+  });
+
+  it('a role that only owns something', async () => {
+    await withRole('NOLOGIN', async (other) => {
+      await database.superuser.query(
+        `CREATE TYPE app.mood AS ENUM (); ALTER TYPE app.mood OWNER TO ${other}`,
+      );
+      expect(await found()).toEqual([`unknown-role ${other}`]);
+    });
+  });
+
+  it('a default privilege for another role', async () => {
+    await withRole('NOLOGIN', async (other) => {
+      await database.owner.query(
+        `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app GRANT SELECT ON TABLES TO ${other}`,
+      );
+      expect(await found()).toEqual(['default-privileges app_owner']);
+    });
+  });
+
+  it.each(['pg_monitor', 'pg_read_all_stats'])('a grant to %s', async (predefined) => {
+    await database.owner.query(`GRANT SELECT ON ${SAMPLE} TO ${predefined}`);
+    expect(await found()).toEqual([`unknown-grantee ${SAMPLE}`]);
+  });
+});
+
+describe('app_owner', () => {
+  it.each([
+    ['CREATEROLE', 'ALTER ROLE app_owner CREATEROLE', 'ALTER ROLE app_owner NOCREATEROLE'],
+    [
+      'a predefined role',
+      'GRANT pg_write_all_data TO app_owner',
+      'REVOKE pg_write_all_data FROM app_owner',
+    ],
+  ])('must not have %s', async (_name, give, take) => {
+    await database.superuser.query(give);
+    try {
+      expect(await found()).toContain('runtime-role app_owner');
+    } finally {
+      await database.superuser.query(take);
+    }
+  });
+
+  // Changing app_owner itself would break every other test run: the role rows are rewritten.
+  const auditedWith = async (rewrite: (rows: Record<string, unknown>[]) => unknown[]) => {
+    const client = {
+      query: async (text: string, values?: unknown[]) => {
+        const { rows } = await database.owner.query<Record<string, unknown>>(text, values);
+        return { rows: text.includes('AS attributes') ? rewrite(rows) : rows };
+      },
+    };
+    const { violations } = await auditCatalog(client, ALLOWLIST, {
+      roleClients: database.roleClients,
+      minTenantTables: 0,
+    });
+    return violations;
+  };
+
+  it('must exist', async () => {
+    const violations = await auditedWith((rows) => rows.filter((r) => r['role'] !== 'app_owner'));
+    expect(violations).toEqual([
+      { rule: 'runtime-role', object: 'app_owner', detail: 'role not found' },
+    ]);
+  });
+
+  it.each(['SUPERUSER', 'BYPASSRLS'])('must not be %s', async (attribute) => {
+    const violations = await auditedWith((rows) =>
+      rows.map((r) => (r['role'] === 'app_owner' ? { ...r, attributes: [attribute] } : r)),
+    );
+    expect(violations).toEqual([
+      { rule: 'runtime-role', object: 'app_owner', detail: `has ${attribute}` },
+    ]);
+  });
+});
+
+describe('objects outside the schemas', () => {
+  it('a subscription', async () => {
+    await database.superuser.query(
+      `CREATE SUBSCRIPTION incoming CONNECTION 'dbname=nowhere' PUBLICATION p
+       WITH (connect = false)`,
+    );
+    try {
+      expect(await found()).toEqual(['subscription incoming']);
+      expect(
+        await found({ object: 'incoming', exempts: ['subscription'], reason: 'test' }),
+      ).toEqual([]);
+    } finally {
+      // A database with a subscription cannot be dropped.
+      await database.superuser.query('ALTER SUBSCRIPTION incoming SET (slot_name = NONE)');
+      await database.superuser.query('DROP SUBSCRIPTION incoming');
+    }
+  });
+
+  it('accepts a publication it names', async () => {
+    await database.owner.query(`CREATE PUBLICATION everything FOR TABLE ${SAMPLE}`);
+    expect(await found({ object: 'everything', exempts: ['publication'], reason: 'test' })).toEqual(
+      [],
+    );
+  });
+});
+
+describe('an allowlisted table', () => {
+  const lookup = (runtime: string[], auth: string[] = []): AllowlistEntry[] => [
+    {
+      object: 'app.lookup',
+      exempts: [
+        'tenant-column',
+        'rls-enabled',
+        'rls-forced',
+        'policy-exact',
+        'tenant-index',
+        'tenant-primary-key',
+      ],
+      reason: 'test',
+      privileges: { app_runtime: runtime, app_auth: auth },
+    },
+    { object: 'app.lookup.lookup_pkey', exempts: ['tenant-unique'], reason: 'test' },
+  ];
+  const LOOKUP = 'CREATE TABLE app.lookup (id uuid PRIMARY KEY, label text)';
+
+  it('is not writable by every tenant just because it is listed', async () => {
+    await database.owner.query(LOOKUP);
+    expect(await found(...lookup(['SELECT']))).toEqual(['exact-privileges app.lookup']);
+    await database.owner.query('REVOKE INSERT, UPDATE, DELETE ON app.lookup FROM app_runtime');
+    expect(await found(...lookup(['SELECT']))).toEqual([]);
+  });
+
+  it('may be written when the entry says so', async () => {
+    await database.owner.query(LOOKUP);
+    expect(await found(...lookup(DML.app_runtime))).toEqual([]);
+  });
+
+  it('must hold what the entry lists, not less', async () => {
+    await database.owner.query(`${LOOKUP}; REVOKE ALL ON app.lookup FROM app_runtime`);
+    expect(await found(...lookup(['SELECT']))).toEqual(['exact-privileges app.lookup']);
+  });
+
+  it('lists column privileges column by column', async () => {
+    await database.owner.query(
+      `${LOOKUP}; REVOKE ALL ON app.lookup FROM app_runtime;
+       GRANT SELECT (label, id), UPDATE (label) ON app.lookup TO app_runtime`,
+    );
+    expect(await found(...lookup(['SELECT(label, id)', 'UPDATE(label)']))).toEqual([]);
+    expect(await found(...lookup(['SELECT', 'UPDATE(label)']))).toEqual([
+      'exact-privileges app.lookup',
+    ]);
+  });
+
+  it('gives app_auth only the columns its auth-grants entry names', async () => {
+    const entry: AllowlistEntry = {
+      object: SAMPLE,
+      exempts: ['auth-grants'],
+      reason: 'reads id only',
+      privileges: { ...DML, app_auth: ['SELECT(id)'] },
+    };
+    await database.owner.query(`GRANT SELECT (id) ON ${SAMPLE} TO app_auth`);
+    expect(await found(entry)).toEqual([]);
+    await database.owner.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ${SAMPLE} TO app_auth`);
+    expect(await found(entry)).toEqual([`exact-privileges ${SAMPLE}`]);
+  });
+
+  it.each([
+    'tenant-column',
+    'policy-exact',
+    'rls-enabled',
+    'view-invoker',
+    'auth-grants',
+    'definer-function',
+  ] as const)('is rejected when it exempts %s without listing privileges', async (rule) => {
+    const exempts: AllowlistEntry['exempts'] =
+      rule === 'policy-exact' ? ['policy-exact', 'rls-enabled'] : [rule];
+    expect(await found({ object: 'app.gone', exempts, reason: 'test' })).toEqual([
+      'stale-allowlist app.gone',
+    ]);
+  });
+
+  it.each([
+    ['a privilege of one role left out', { app_runtime: [] }],
+    ['a privilege no entry can list', { app_runtime: ['TRUNCATE'], app_auth: [] }],
+  ])('is rejected with %s', async (_name, privileges) => {
+    const entry = { object: 'app.gone', exempts: ['auth-grants'], reason: 'test', privileges };
+    expect(await found(entry as unknown as AllowlistEntry)).toEqual(['stale-allowlist app.gone']);
+  });
+});
+
+describe('replacement policies', () => {
+  const tenantPolicy = async (): Promise<ReplacementPolicy> => {
+    const [using] = await printed('tenant_isolation');
+    return {
+      name: 'tenant_isolation',
+      roles: ['app_runtime'],
+      command: 'ALL',
+      permissive: true,
+      using: using ?? null,
+      check: using ?? null,
+    };
+  };
+  const signIn: ReplacementPolicy = {
+    name: 'sign_in',
+    roles: ['app_auth'],
+    command: 'SELECT',
+    permissive: true,
+    using: 'true',
+    check: null,
+  };
+  const entry = (replacement: ReplacementPolicy[]): AllowlistEntry => ({
+    object: SAMPLE,
+    exempts: ['policy-exact'],
+    reason: 'test',
+    replacement,
+    privileges: DML,
+  });
+  const SIGN_IN = `CREATE POLICY sign_in ON ${SAMPLE} FOR SELECT TO app_auth USING (true)`;
+
+  it('cannot be left out: a bare exemption does not open the table', async () => {
+    await database.owner.query(policy('TO app_runtime, app_auth USING (true) WITH CHECK (true)'));
+    const bare: AllowlistEntry = {
+      object: SAMPLE,
+      exempts: ['policy-exact'],
+      reason: 'test',
+      privileges: DML,
+    };
+    expect(await found(bare)).toEqual([`policy-exact ${SAMPLE}`, `stale-allowlist ${SAMPLE}`]);
+  });
+
+  it('accepts exactly the listed set of two', async () => {
+    await database.owner.query(SIGN_IN);
+    expect(await found(entry([await tenantPolicy(), signIn]))).toEqual([]);
+  });
+
+  it.each<[string, (tenant: ReplacementPolicy) => ReplacementPolicy[]]>([
+    ['one of the listed policies is missing', (tenant) => [tenant, signIn]],
+    ['a policy is not listed', () => [signIn]],
+  ])('rejects the table when %s', async (name, list) => {
+    if (name === 'a policy is not listed') await database.owner.query(SIGN_IN);
+    expect(await found(entry(list(await tenantPolicy())))).toEqual([`policy-exact ${SAMPLE}`]);
+  });
+
+  it('tells a restrictive policy from a permissive one', async () => {
+    await database.owner.query(SIGN_IN.replace('FOR SELECT', 'AS RESTRICTIVE FOR SELECT'));
+    const tenant = await tenantPolicy();
+    expect(await found(entry([tenant, signIn]))).toEqual([`policy-exact ${SAMPLE}`]);
+    expect(await found(entry([tenant, { ...signIn, permissive: false }]))).toEqual([]);
+  });
+
+  const VISIBLE = `
+    CREATE FUNCTION app.helper(uuid) RETURNS boolean LANGUAGE sql RETURN $1 IS NOT NULL;
+    CREATE FUNCTION app.visible(uuid) RETURNS boolean LANGUAGE sql RETURN app.helper($1);
+    DROP POLICY tenant_isolation ON ${SAMPLE};
+    CREATE POLICY own_row ON ${SAMPLE} FOR SELECT TO app_runtime USING (app.visible(id))`;
+
+  /** The identity and hash an entry pins, as the gate computes them. */
+  const pin = async (signature: string) => {
+    await database.owner.query('BEGIN; SET LOCAL search_path = pg_catalog, pg_temp');
+    const { rows } = await database.owner.query<{ sha256: string }>(
+      `SELECT encode(sha256(convert_to(pg_get_functiondef($1::regprocedure), 'UTF8')), 'hex')
+         AS sha256`,
+      [signature],
+    );
+    await database.owner.query('ROLLBACK');
+    return { object: `function ${signature}`, sha256: rows[0]?.sha256 ?? '' };
+  };
+  const pinned = async () =>
+    entry([
+      {
+        name: 'own_row',
+        roles: ['app_runtime'],
+        command: 'SELECT',
+        permissive: true,
+        using: 'app.visible(id)',
+        check: null,
+        code: [await pin('app.visible(uuid)'), await pin('app.helper(uuid)')],
+      },
+    ]);
+
+  it('accepts a function and its helper pinned by definition', async () => {
+    await database.owner.query(VISIBLE);
+    expect(await found(await pinned())).toEqual([]);
+  });
+
+  it.each(['visible', 'helper'])('rejects it once the body of %s changes', async (name) => {
+    await database.owner.query(VISIBLE);
+    const allowed = await pinned();
+    await database.owner.query(
+      `CREATE OR REPLACE FUNCTION app.${name}(uuid) RETURNS boolean LANGUAGE sql RETURN true`,
+    );
+    expect(await found(allowed)).toEqual([`policy-exact ${SAMPLE}`]);
+  });
+
+  it('rejects a function whose body hides what it calls', async () => {
+    await database.owner.query(VISIBLE.replace('RETURN app.helper($1)', "AS 'SELECT true'"));
+    const allowed = await pinned();
+    const [replacement] = allowed.replacement ?? [];
+    const code = [await pin('app.visible(uuid)')];
+    expect(replacement).toBeDefined();
+    if (!replacement) return;
+    expect(await found(entry([{ ...replacement, code }]))).toEqual([`policy-exact ${SAMPLE}`]);
+  });
+});
+
+describe('a library schema', () => {
+  const QUEUE = `
+    CREATE SCHEMA queue;
+    CREATE TABLE queue.job (id uuid, created date, PRIMARY KEY (id, created))
+      PARTITION BY RANGE (created);
+    CREATE TABLE queue.job_20261222 PARTITION OF queue.job
+      FOR VALUES FROM ('2026-12-22') TO ('2026-12-23');
+    CREATE TABLE queue.version (number int PRIMARY KEY);
+    CREATE SEQUENCE queue.ids;
+    CREATE VIEW queue.waiting AS SELECT id FROM queue.job;
+    CREATE FUNCTION queue.size() RETURNS bigint LANGUAGE sql RETURN 1;
+    GRANT USAGE ON SCHEMA queue TO app_runtime;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON queue.job, queue.version, queue.waiting TO app_runtime;
+    GRANT USAGE ON SEQUENCE queue.ids TO app_runtime`;
+  const library: LibrarySchemaEntry = {
+    kind: 'library-schema',
+    schema: 'queue',
+    reason: 'test',
+    tables: DML,
+    sequences: { app_runtime: ['USAGE'], app_auth: [] },
+  };
+
+  beforeEach(async () => {
+    await database.owner.query(QUEUE);
+  });
+
+  it('is an unknown schema without an entry', async () => {
+    expect(await found()).toContain('unknown-schema queue');
+  });
+
+  it('is accepted with exact privileges, date-named partition included', async () => {
+    const { tenantTables, violations } = await database.audit([...ALLOWLIST, library]);
+    expect(violations).toEqual([]);
+    expect(tenantTables).toHaveLength(2);
+  });
+
+  it.each<[string, string, string[]]>([
+    [
+      'a SECURITY DEFINER function',
+      definer('queue.escalate'),
+      ['definer-function queue.escalate()'],
+    ],
+    [
+      'a grant to PUBLIC',
+      'GRANT SELECT ON queue.version TO PUBLIC',
+      ['exact-privileges queue.version', 'runtime-grants queue.version'],
+    ],
+    [
+      'a privilege beyond the listed ones',
+      'GRANT SELECT ON queue.version TO app_auth',
+      ['exact-privileges queue.version'],
+    ],
+    [
+      'a listed privilege that is missing',
+      'REVOKE DELETE ON queue.version FROM app_runtime',
+      ['exact-privileges queue.version'],
+    ],
+    [
+      'more than listed on a partition',
+      'GRANT SELECT ON queue.job_20261222 TO app_auth',
+      ['exact-privileges queue.job_20261222'],
+    ],
+    [
+      'a sequence without the listed USAGE',
+      'REVOKE USAGE ON SEQUENCE queue.ids FROM app_runtime',
+      ['exact-privileges queue.ids'],
+    ],
+    [
+      'a view over another schema',
+      `CREATE VIEW queue.peek WITH (security_invoker = true) AS SELECT id FROM ${SAMPLE};
+       GRANT SELECT, INSERT, UPDATE, DELETE ON queue.peek TO app_runtime`,
+      ['library-schema queue.peek'],
+    ],
+    [
+      'a foreign key into a tenant table',
+      `ALTER TABLE queue.version ADD COLUMN tenant uuid, ADD COLUMN sample uuid,
+         ADD CONSTRAINT into_app FOREIGN KEY (tenant, sample) REFERENCES ${SAMPLE} (tenant_id, id)`,
+      ['library-schema queue.version.into_app'],
+    ],
+    [
+      'a foreign key from schema app into it',
+      `ALTER TABLE ${SAMPLE} ADD COLUMN job int,
+         ADD CONSTRAINT into_queue FOREIGN KEY (job) REFERENCES queue.version (number)`,
+      [`library-schema ${SAMPLE}.into_queue`],
+    ],
+    [
+      'a table with tenant_id',
+      `CREATE TABLE queue.customer (tenant_id uuid NOT NULL, id uuid NOT NULL);
+       GRANT SELECT, INSERT, UPDATE, DELETE ON queue.customer TO app_runtime`,
+      ['library-schema queue.customer'],
+    ],
+    [
+      'a composite type with tenant_id',
+      'CREATE TYPE queue.envelope AS (tenant_id uuid, body text)',
+      ['library-schema queue.envelope'],
+    ],
+  ])('rejects %s', async (_name, sql, expected) => {
+    await database.owner.query(sql);
+    expect(await found(library)).toEqual(expected);
+  });
+
+  const EVENTS = `
+    CREATE TABLE app.events (tenant_id uuid NOT NULL, id uuid NOT NULL,
+      PRIMARY KEY (tenant_id, id)) PARTITION BY HASH (tenant_id);
+    ALTER TABLE app.events ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE app.events FORCE ROW LEVEL SECURITY;
+    CREATE POLICY tenant_isolation ON app.events FOR ALL TO app_runtime
+      USING (${TENANT}) WITH CHECK (${TENANT});
+    CREATE TABLE queue.events_0 PARTITION OF app.events
+      FOR VALUES WITH (MODULUS 1, REMAINDER 0)`;
+
+  it('rejects a partition of a tenant table placed in it', async () => {
+    await database.owner.query(
+      `${EVENTS}; GRANT SELECT, INSERT, UPDATE, DELETE ON queue.events_0 TO app_runtime`,
+    );
+    // The violation is real: the parent hides the row without a tenant, the partition does not.
+    const runtime = database.roleClients.app_runtime;
+    await runtime.query(
+      `BEGIN;
+       SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-000000000001', true);
+       INSERT INTO app.events VALUES
+         ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002');
+       COMMIT`,
+    );
+    expect((await runtime.query('SELECT * FROM app.events')).rows).toHaveLength(0);
+    expect((await runtime.query('SELECT * FROM queue.events_0')).rows).toHaveLength(1);
+    expect(await found(library)).toEqual([
+      'library-schema queue.events_0',
+      'unknown-relation queue.events_0',
+    ]);
+  });
+
+  it('rejects a partitioned partition of a tenant table placed in it', async () => {
+    await database.owner.query(`${EVENTS} PARTITION BY HASH (id)`);
+    expect(await found(library)).toContain('unknown-relation queue.events_0');
+  });
+
+  it('rejects an object owned by another role', async () => {
+    await database.superuser.query('ALTER TABLE queue.version OWNER TO postgres');
+    expect(await found(library)).toEqual(['owner queue.version']);
+  });
+
+  it('does not weaken schema app', async () => {
+    await database.owner.query('CREATE TABLE app.bare (id uuid)');
+    expect(await found(library)).toContain('rls-enabled app.bare');
+  });
+
+  it.each(['app', 'public', 'migrations', 'pg_catalog', 'information_schema', 'que*'])(
+    'cannot be %s',
+    async (schema) => {
+      expect(await found(library, { ...library, schema })).toEqual([`stale-allowlist ${schema}`]);
+    },
+  );
+
+  it('is stale when the schema is not there', async () => {
+    expect(await found(library, { ...library, schema: 'gone' })).toEqual(['stale-allowlist gone']);
+  });
+});

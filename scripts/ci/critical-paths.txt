@@ -40,6 +40,12 @@ patches/**
 **/*.sql
 packages/db/**
 
+# The catalog leak gate: its rules, its allowlist, its sample schema and its self-tests
+packages/testing/src/leak-gate/**
+packages/testing/fixtures/migrations/**
+packages/testing/test/leak-gate/**
+packages/testing/vitest.leak.config.ts
+
 # Authorization, identity, tenancy, audit and the shared core
 packages/authz/**
 packages/identity/**

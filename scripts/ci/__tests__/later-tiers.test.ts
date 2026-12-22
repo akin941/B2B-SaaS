@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Selection } from '../select-targets.ts';
+import { DATABASE_SCRIPTS } from '../test-report.ts';
 import { ci, root, run } from './helpers.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'tiers-'));
@@ -173,7 +174,7 @@ process.exit(status === 'failed' || step === 'c' ? 1 : 0);
     const dir = mkdtempSync(join(scratch, 'run-'));
     writeFileSync(
       join(dir, 'package.json'),
-      JSON.stringify({ scripts: { 'test:db': 'first db && second db' } }),
+      JSON.stringify({ scripts: { 'test:db': 'first db && second db', 'test:leak': 'leak gate' } }),
     );
     const result = run(process.execPath, [join(ci, 'run-tests.ts'), ...args], {
       cwd: dir,
@@ -244,12 +245,20 @@ process.exit(status === 'failed' || step === 'c' ? 1 : 0);
     expect(result.stderr).not.toContain('unstable');
   });
 
-  it('runs each part of test:db with the reporter', () => {
-    const result = suites('ppp', ['--db']);
+  it('runs each part of the database scripts with the reporter', () => {
+    const result = suites('pppp', ['--db']);
     expect(result.status).toBe(0);
-    expect(result.calls).toHaveLength(3);
+    expect(result.calls).toHaveLength(4);
     expect(result.calls[1]).toMatch(/^exec sh -c first db --reporter=default --reporter=json /);
     expect(result.calls[2]).toMatch(/^exec sh -c second db --reporter=default /);
+    expect(result.calls[3]).toMatch(/^exec sh -c leak gate --reporter=default /);
+  });
+
+  it('repeats the database suites the gate runs, no fewer and no more', () => {
+    const gate = readFileSync(join(ci, 'gate.sh'), 'utf8');
+    const step = /^ {4}db\)\n([\s\S]*?);;/m.exec(gate)?.[1] ?? '';
+    const run = [...step.matchAll(/pnpm run (test[:\w-]*)/g)].map((match) => match[1]);
+    expect(run).toEqual([...DATABASE_SCRIPTS]);
   });
 
   it('cannot pass on a suite that wrote no report, even after one that did', () => {
@@ -264,11 +273,12 @@ process.exit(status === 'failed' || step === 'c' ? 1 : 0);
     expect(run(process.execPath, args, { cwd: scratch }).status).toBe(2);
   });
 
-  it('the root test:db script is a plain chain of commands', () => {
+  it.each(DATABASE_SCRIPTS)('the root %s script is a plain chain of commands', (name) => {
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       scripts: Record<string, string>;
     };
-    expect(scripts['test:db']).not.toMatch(/[;|]|(^|[^&])&($|[^&])/);
+    expect(scripts[name]).toBeDefined();
+    expect(scripts[name]).not.toMatch(/[;|]|(^|[^&])&($|[^&])/);
   });
 });
 

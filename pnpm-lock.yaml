@@ -268,7 +268,11 @@ importers:
 
   packages/registry: {}
 
-  packages/testing: {}
+  packages/testing:
+    dependencies:
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../db
 
 packages:
 

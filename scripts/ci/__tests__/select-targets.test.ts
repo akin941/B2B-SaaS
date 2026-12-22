@@ -90,6 +90,8 @@ describe('full-suite rules', () => {
     ['security-core', 'packages/config/src/x.ts', 'modules/crm/src/config.ts'],
     ['shared-core', 'packages/contracts/src/x.ts', 'modules/crm/src/contracts.ts'],
     ['shared-core', 'packages/testing/src/x.ts', 'modules/crm/src/testing.ts'],
+    ['shared-core', 'packages/testing/src/leak-gate/allowlist.ts', 'modules/crm/src/allowlist.ts'],
+    ['database', 'packages/testing/test/leak-gate/gate.db.test.ts', 'modules/crm/src/gate.ts'],
     ['shared-core', 'packages/events/src/x.ts', 'modules/crm/src/events.ts'],
     ['registry', 'packages/registry/src/x.ts', 'modules/crm/src/registry.ts'],
     ['registry', 'modules/crm/src/manifest.ts', 'apps/web/src/manifest.ts'],
@@ -426,7 +428,10 @@ describe('this repository', () => {
 
   it('has, in the graph of the selector, the dependents pnpm reports', () => {
     const listed = pnpmDependents(root);
-    const graph = workspaceAt('HEAD');
+    // pnpm reads the working tree: give the selector the same, as a commit of no branch.
+    // The command prints nothing for a clean tree, and fails in the middle of a merge.
+    const stash = run('git', ['stash', 'create'], { env: NEUTRAL });
+    const graph = workspaceAt((stash.status === 0 && stash.stdout.trim()) || 'HEAD');
     expect([...graph.values()].map((p) => p.name).sort()).toEqual([...listed.keys()].sort());
     expect([...graph.keys()].sort()).toEqual([...directories].sort());
     for (const [name, dependents] of listed) {
@@ -434,7 +439,7 @@ describe('this repository', () => {
     }
   });
 
-  // This repository has no edge between its packages yet, so the comparison is also made on a
+  // This repository has few edges between its packages, so the comparison is also made on a
   // real pnpm workspace with edges through several dependency fields.
   it('selects the dependents pnpm reports for a workspace with edges', () => {
     const { packageManager } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {

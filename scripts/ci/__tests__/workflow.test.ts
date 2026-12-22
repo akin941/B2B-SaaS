@@ -232,8 +232,9 @@ const JOB_TIMES = 'node scripts/ci/job-times.ts';
 const ESCAPE = (base: string, head: string) =>
   `node scripts/ci/select-targets.ts --base ${base} --head ${head} --out dist/selection.json\n` +
   'node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports\n';
-const database = (base: string, script: string): Expected => ({
-  runs: [`bash scripts/ci/db-integration.sh ${script}`],
+// The gate's `db` step is the one list of what a database job runs.
+const database = (base: string): Expected => ({
+  runs: ['bash scripts/ci/db-integration.sh'],
   env: { COMPOSE_PROJECT_NAME: 'aibos-ci', DB_CHECK_BASE: base },
   history: true,
 });
@@ -252,7 +253,7 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
         onFailure: 1,
         history: true,
       },
-      database: database('${{ github.event.before }}', 'test:leak'),
+      database: database('${{ github.event.before }}'),
       'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', 'database'] },
     },
   },
@@ -261,7 +262,7 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
     group: 'nightly-${{ github.run_id }}',
     jobs: {
       static: STATIC,
-      database: database('HEAD~1', 'test:leak'),
+      database: database('HEAD~1'),
       stability: {
         runs: [
           'bash scripts/ci/db-integration.sh --no-gate test:unstable',
@@ -1095,10 +1096,10 @@ describe('workflow structure', () => {
       'nightly.yml: triggers',
     ],
     [
-      'no leak suite after a merge',
+      'a database job that skips the gate step',
       POST_MERGE,
-      'db-integration.sh test:leak',
-      'db-integration.sh',
+      'run: bash scripts/ci/db-integration.sh',
+      'run: bash scripts/ci/db-integration.sh --no-gate',
       'database: commands',
     ],
     [

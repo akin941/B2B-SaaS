@@ -20,7 +20,7 @@ import {
 import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { failedTasks, SUMMARIES } from './failed-tasks.ts';
-import { OUTCOME, readReport, type SuiteOutcome } from './test-report.ts';
+import { DATABASE_SCRIPTS, OUTCOME, readReport, type SuiteOutcome } from './test-report.ts';
 
 /** Under dist/, which git ignores; every package writes its own. */
 const REPORT = 'dist/vitest-report.json';
@@ -44,7 +44,7 @@ function unaccountedFor(suite: string, exit: number | null, failures: number): s
   return failures === 0 ? [suite] : [];
 }
 
-/** The same tasks as `pnpm test`, and with --db the parts of the root `test:db` script. */
+/** The same tasks as `pnpm test`, and with --db the parts of the database scripts. */
 function commands(database: boolean): Command[] {
   const unit: Command = {
     suite: 'unit',
@@ -58,11 +58,14 @@ function commands(database: boolean): Command[] {
   const { scripts } = JSON.parse(readFileSync('package.json', 'utf8')) as {
     scripts?: Record<string, string>;
   };
-  const script = scripts?.['test:db'];
-  if (!script) throw new Error('package.json has no test:db script');
+  const parts = DATABASE_SCRIPTS.flatMap((name) => {
+    const script = scripts?.[name];
+    if (!script) throw new Error(`package.json has no ${name} script`);
+    return script.split(' && ');
+  });
   return [
     unit,
-    ...script.split(' && ').map((part, index) => ({
+    ...parts.map((part, index) => ({
       suite: `db${String(index + 1)}`,
       args: ['exec', 'sh', '-c', `${part} ${REPORTER.join(' ')}`],
     })),

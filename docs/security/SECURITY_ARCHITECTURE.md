@@ -236,13 +236,13 @@ stateDiagram-v2
     approved --> executing
     executing --> executed
     executing --> failed
-    executing --> unknown
+    executing --> outcome_unknown
 ```
 
 - `ProposedAction` bizim veritabanımızdadır: tenant, ajan, tool + sürüm, `args_hash`, önizleme/diff, risk, gerekli permission, son kullanma, idempotency key, onaylayan.
 - Onay **tek kullanımlıktır** ve tam argüman hash'ine ve hedef veri sürümüne bağlıdır; biri değişirse yeniden onay gerekir.
 - **"executed" durumunu yalnız backend executor yazar.** Model metni veya istemci history'si kanıt değildir. AI SDK approval sinyali HMAC'siz taklit edilebilir (N02) ve imza özelliği deneyseldir; asıl kaynak veritabanı kaydıdır ve ToolExecutor çalıştırmadan önce onayı orada doğrular.
-- `unknown`: yan etkinin gerçekleşip gerçekleşmediği bilinmiyor (bu doküman önerisi; dayanak [N04](../research/notes/04-durable-execution-and-jobs.md)). Sorgulanamayan ve idempotent olmayan tool otomatik retry edilmez, insana sorulur.
+- `outcome_unknown` (kanonik durum listesi [AI_ARCHITECTURE](../ai/AI_ARCHITECTURE.md) §5'tedir): yan etkinin gerçekleşip gerçekleşmediği bilinmiyor (bu doküman önerisi; dayanak [N04](../research/notes/04-durable-execution-and-jobs.md)). Sorgulanamayan ve idempotent olmayan tool otomatik retry edilmez, insana sorulur.
 - Onaylayan, eylem için kendisi yetkili olmalıdır; onay yetkiyi genişletmez.
 
 ### 6.3 Prompt injection dayanıklılığı mimaridir (D-091)

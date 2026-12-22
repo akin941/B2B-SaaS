@@ -1,6 +1,6 @@
 # Runtime Boundaries — AI Core, AgentRuntime, ModelPort, Model Gateway
 
-Durum: Proposed — Phase 0 revizyonu, 2026-12-22
+Durum: port sınırları D-040 ile kabul edildi (owner, 2026-12-22); arayüz ayrıntıları PoC-1 ile doğrulanır
 
 Bu doküman dört kavramın sorumluluğunu ve aralarındaki bağımlılık yönünü tanımlar. Amaç tek cümledir: **ürünün domain mantığı ve güvenlik kuralları hiçbir agent framework'üne bağımlı olmaz; framework değişirse yalnız bir bağdaştırıcı değişir.** Bu sınırlar, agent runtime kararı (D-040) hangi yönde çıkarsa çıksın geçerlidir; PoC-1'deki dört aday da bu sınırların arkasına takılır.
 

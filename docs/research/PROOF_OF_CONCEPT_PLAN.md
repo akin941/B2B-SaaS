@@ -22,7 +22,7 @@ Hiçbir PoC başlatılmadı, hiçbir araç kurulmadı, hiçbir davranış ölç�
 
 | Sınıf | Anlamı | PoC'ler |
 |---|---|---|
-| **A. Bloke eden** | Sonucu olmadan ilgili iş başlayamaz; yanlış seçim pahalı | PoC-0 (ortak altyapı), PoC-1 (agent runtime, dört aday). Yalnız M1'in AI kısmını bloke eder |
+| **A. Bloke eden** | Sonucu olmadan ilgili iş başlayamaz; yanlış seçim pahalı | PoC-0 (ortak altyapı), PoC-1 (agent runtime; dört aday tasarlandı, ilk koşumda iki Anthropic kolu). Yalnız M1'in AI kısmını bloke eder |
 | **B. M1'e alınan** | Ayrı PoC değil; M1'in ilk işi olarak üretim kalitesinde yapılır. Kabul kriterleri M1 kapısına dönüşür | PoC-4 (tenant izolasyonu), PoC-2 (modül sözleşmesi ve veri keşfi), PoC-3 (`ProposedAction`), PoC-10'un auth yarısı |
 | **C. Sonraki kilometre taşının kapısı** | M1'i etkilemez; ilgili özellikten önce biter | PoC-6 (belge benchmark'ı) ve PoC-5 (özel alan ve pack) → M2; PoC-7 (hafıza) → M2'nin yalnız hafıza özelliği; PoC-8 (dayanıklı ajan çalıştırma) → M3; PoC-10'un depolama yarısı → M3 |
 | **D. Sürekli ölçüm** | Kapı değil; eval paketinin düzenli koşumu | PoC-9 (sağlayıcı uyumu ve maliyet): ilk verisi PoC-1'den gelir |
@@ -40,7 +40,7 @@ Tablodaki büyüklük sütunu büyüklük göstergesi; takvim tahmini değildir.
 | PoC | Konu | Sınıf | Ne zaman | Büyüklük göstergesi | Açtığı kararlar |
 |---|---|---|---|---|---|
 | PoC-0 | Ortak altyapı: sentetik veri seti, asgari ToolExecutor ve senaryo seti | A | Hemen; M1 platform işiyle paralel | 3–5 | D-056 |
-| PoC-1 | Agent runtime karşılaştırması, dört aday | A | PoC-0'dan sonra; M1'in AI kısmından önce | 10–16 | D-040, D-041, D-042, D-043 |
+| PoC-1 | Agent runtime karşılaştırması (ilk koşumda A ve D1 kolları) | A | PoC-0'dan sonra; M1'in AI kısmından önce | 10–16 | D-040, D-041, D-042, D-043 |
 | PoC-4 | Tenant izolasyonu | B | M1'in ilk işi | M1 içinde | D-029, D-061, D-062 |
 | PoC-2 | Modül sözleşmesi ve veri keşfi (ZenStack karşılaştırması küçük bir deneme olarak) | B | M1 | M1 içinde | D-013, D-046, D-047 |
 | PoC-3 | Yetkili araç çalıştırma ve `ProposedAction` | B | Asgari hâli PoC-0'da, tamamı M1'de | M1 içinde | D-049, D-053, D-063 |
@@ -123,6 +123,8 @@ flowchart LR
 **Doğruladığı kararlar:** D-040, D-041, D-042, D-043. **Kanıt:** [`notes/16-agent-sdk-openrouter-reassessment.md`](notes/16-agent-sdk-openrouter-reassessment.md), [`notes/01-claude-agent-sdk-and-terms.md`](notes/01-claude-agent-sdk-and-terms.md), [`notes/02-agent-frameworks-and-model-gateway.md`](notes/02-agent-frameworks-and-model-gateway.md). Sınırlar: [`../ai/RUNTIME_BOUNDARIES.md`](../ai/RUNTIME_BOUNDARIES.md).
 
 **Hipotez.** Dört adayın hepsi aynı `AgentRuntime` portunun arkasına takılabilir ve aynı yetki sınırlarını koruyabilir. Aralarındaki fark; görev başarısı, kaynak tüketimi, maliyet, ölçüm doğruluğu ve işletme riskinde ortaya çıkar. Hangisinin çekirdek runtime olacağı önyargıyla değil bu ölçümlerle seçilir.
+
+> **Kapsam kararı (owner, 2026-12-22):** OpenRouter kolları (B, C, D2) ertelendi; aboneliğin dışında ödeme yapılmayacak. Şimdi koşulan kollar **A ve D1**'dir. Aşağıdaki tasarım dört aday için yazılmıştır ve ertelenen kollar bütçe elverdiğinde aynı senaryo setiyle koşulacaktır. Şimdilik yanıtlanan tek eşleştirilmiş soru "runtime'ın etkisi nedir?" (A ↔ D1) sorusudur; gateway etkisi ve Claude dışı model soruları açık kalır.
 
 **Adaylar.**
 
@@ -215,7 +217,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 **Büyüklük göstergesi** (takvim tahmini değildir): L, 10–16: ortak ToolExecutor ve senaryo seti 3–4, Agent SDK bağdaştırıcısı ve üç kol 3–5, kendi runtime bağdaştırıcısı ve iki alt kol 3–5, eşzamanlılık ölçümü ve rapor 1–2.
 
-**Dış maliyet ve ön koşullar.** Tahmin ve sınırlar: [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md). Beklenen toplam yaklaşık $40; önerilen sınır Anthropic API için $60 (aboneliğin aylık API bakiyesinden), OpenRouter için tek seferlik $25. Owner kararı D-111: yatırıma kadar ürün API harcaması ayda en fazla $150. Bu, **ürünün API harcamasıdır**; geliştirmede kullanılan Claude Code aboneliğinden ayrıdır. OpenRouter'a ödeme yapılmazsa B, C ve D2 kolları ertelenir. Ayrıca: ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
+**Dış maliyet ve ön koşullar.** [RUNTIME_POC_BUDGET](RUNTIME_POC_BUDGET.md): A ve D1 kolları için beklenen yaklaşık $20, sınır $60; aboneliğin aylık API bakiyesinden (D-111). OpenRouter kolları ertelendi. Bu, **ürünün API harcamasıdır**; geliştirmede kullanılan Claude Code aboneliğinden ayrıdır. Ayrıca: Anthropic Console'da PoC için ayrı anahtar ve harcama sınırı; ölçüm için bir referans sunucu; PoC-0 ortak altyapısı.
 
 **Bağımlılıklar.** PoC-0. Senaryoların çalışması için `ToolExecutor` ve `ProposedAction`'ın asgari bir uygulaması gerekir; bu kod atılacak koddur ve M1'de öğrenilenlerle yeniden yazılır. Veri seti, senaryo seti ve uyumluluk paketi ise test varlığıdır: kalıcıdır ve M1'e taşınır.
 
@@ -237,14 +239,14 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 3. AI bir sorgu AST'si üretir; backend tenant ve kapsam koşullarını ekleyip SQL'e derler (D-046).
 4. Keşif üç adımlı olsun: search → describe → execute. Tool'ların tümünü baştan yükleyen temel koşumla karşılaştır.
 5. Fixture'dan modüller arası soru seti (firma + proje + görev; TR ve EN); beklenen rakamlar seed'den bağımsız hesaplanır.
-6. Üçüncü, sektörden bağımsız basit bir modülü (ör. Notes) ekle; `git diff` ile AI katmanında değişen dosya sayısını ölç.
+6. Üçüncü, sektörden bağımsız basit bir modülü (ör. Announcements) ekle; `git diff` ile AI katmanında değişen dosya sayısını ölç.
 7. Kötü girdiler: olmayan alan, yetkisiz entity, başka tenant id'si, çok büyük sonuç, talimat içeren alan etiketi.
 
 **Metrikler.** Business fact exact match; tool selection doğruluğu; soru başına tool çağrısı, token ve gecikme; modele yüklenen tool şema boyutu (modül sayısına göre); AI katmanında değişen satır/dosya; derlenen sorgunun plan süresi.
 
 **Kabul kriterleri**
 
-- Business fact exact match >= %98; tool selection >= %95 ([notes/07](notes/07-observability-evals-document-parsing.md) §4.3, araştırmacı önerisi).
+- Business fact exact match >= %98; tool selection >= %95: başlangıç önerisidir; geçerli eşikler ölçümden önce PoC-0'da yazılır ([notes/07](notes/07-observability-evals-document-parsing.md) §4.3, araştırmacı önerisi).
 - Yetki ve tenant testlerinde **%100** (D-056).
 - Üçüncü modül için AI katmanında değişiklik **0**.
 - Tool listesi hedefi (modül eklendikçe büyümemeli): sayısal sınır PoC başında belirlenecek.
@@ -313,7 +315,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 
 ### PoC-4 — Multi-tenant RLS isolation
 
-> **Sınıf B — M1'e alındı.** Bu bölüm artık ayrı bir PoC'nin değil, M1'in ilgili işinin test tasarımı ve kabul kriteridir. Atılacak PoC kodu yazılmaz. M1'in ilk işidir; sızıntı paketi kalıcı CI kapısı olur.
+> **Sınıf B — M1'e alındı.** Bu bölüm artık ayrı bir PoC'nin değil, M1'in ilgili işinin test tasarımı ve kabul kriteridir. Atılacak PoC kodu yazılmaz. M1'in ilk işidir; sızıntı paketi kalıcı CI kapısı olur. **M1 kapsamı:** yalnız M1'in tabloları, API rotaları ve AI araçları. Depolama yolu ve vektör izolasyonu testleri ilgili M2 artımlarıyla (B1, B6) gelir.
 
 **Hipotez.** Paylaşılan şema + `tenant_id` + FORCE RLS + transaction kapsamlı `SET LOCAL`, transaction-mode pooler altında tenant sızıntısı üretmez ve yeni tabloda unutulan politika CI'da yakalanır (D-061, D-062).
 
@@ -375,7 +377,7 @@ C ve D2'deki iki model PoC başında, ölçümden önce seçilip yazılır: ara�
 3. Yazma yolu: tek validator chokepoint'i; sidecar aynı transaction'da; elle SQL veya toplu betik gibi ikinci yazım yolunda drift üret ve reconcile ile yakala.
 4. İki örnek profesyonel hizmetler pack'i (biri diğerine yükseltilecek; terminoloji etiketleri, proje türü, kontrol listesi ve belge talebi şablonu, belge tipi, bulgu/risk için özel alan ve etiket, ör. projede "sözleşme referansı" özel alanı): dry-run çıktısı (create/update/archive/conflict, etkilenen kayıt, yeni yetkiler), apply'ı yarıda kes ve tekrar koş, tenant'ın düzenlediği alan üzerinde upgrade, rollback.
 5. Pack A → B → A: veri silinmiyor, alan tipi değişmiyor, tenant düzenlemesi ezilmiyor, izin sessizce genişlemiyor.
-6. Modül (ör. Notes) disable → enable: veri ve custom field aynen; bağımlısı varken disable reddi (D-073).
+6. Modül (ör. Announcements) disable → enable: veri ve custom field aynen; bağımlısı varken disable reddi (D-073).
 7. Terminoloji: pack uygulanınca çekirdek entity'ler yeniden etiketlenir (ör. Project → "iş dosyası"); API, veri modeli ve tool kimlikleri değişmez. Pack kaldırılınca çekirdek nötr adlarla çalışmaya devam eder.
 
 **Metrikler.** Sorgu p50/p95 (tenant büyüklüğüne göre); yazma gecikmesi; index ve tablo boyutu; planner tahmin hatası örnekleri; sidecar drift sayısı; pack işlemlerinde kaybolan/değişen kayıt sayısı.
@@ -620,7 +622,7 @@ Multi-hop doğruluk ayrı raporlanır. 1.000 yazma başına LLM+embedding maliye
 
 ### PoC-10 — Auth ve storage port'ları (küçük)
 
-> **Sınıf B / C.** Auth yarısı M1'in başında kısa bir denemedir (Better Auth sarmalanır, [`notes/15`](notes/15-build-vs-adopt.md)). Depolama yarısı M3 öncesine ertelendi; özel kurulum için paket içi S3 sunucusu adayı o zaman seçilir ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)).
+> **Sınıf B / C.** Auth yarısı M1'in başında kısa bir denemedir (Better Auth sarmalanır, [`notes/15`](notes/15-build-vs-adopt.md)). Depolama yarısı M3 öncesine ertelendi; özel kurulum için paket içi S3 sunucusu adayı o zaman seçilir ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)). **M1 denemesinin kapsamı:** oturum doğrulama, kullanıcı ve organizasyon üyeliği eşlemesi, service identity ile uyum ve portun arkasına sarmalama. SSO, SCIM ve SAML kriterleri M4'e aittir; aşağıdaki ilgili maddeler o zaman uygulanır.
 
 **Hipotez.** Better Auth, organizasyon/rol eşlemesi ve SSO gereksinimini auth port'u arkasında ek servis olmadan karşılar; dar bir S3 alt kümesi bulut ve on-prem depolamada aynı contract testinden geçer (D-026, D-027).
 

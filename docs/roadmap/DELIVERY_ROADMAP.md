@@ -59,7 +59,7 @@ flowchart LR
 | Faz | Amaç | Büyüklük | Önkoşul |
 |---|---|---|---|
 | Phase 0 | Araştırma, karar matrisi, planlar | Tamamlandı; kararlar tek tek değerlendiriliyor | — |
-| Runtime PoC'si | Dört adaylı runtime karşılaştırması (küçültülmüş tasarım, beklenen yaklaşık $40) | Orta; M1'in platform artımlarıyla paralel | Sağlayıcı hesapları; API bütçesi D-111 ile belirlendi |
+| Runtime PoC'si | Runtime karşılaştırması: Agent SDK ile kendi runtime'ımız, Anthropic API üzerinden. OpenRouter kolları ertelendi | Orta; M1'in platform artımlarıyla paralel | Anthropic Console anahtarı ve harcama sınırı (D-111) |
 | M1 | İnce dikey dilim | 6 artım | Teknoloji kararları verildi; AI artımları için PoC-1 ve API bütçesi |
 | M2 | İlk satılabilir akış | 6 artım | M1 kapıları; PoC-5 ve PoC-6; hafıza için PoC-7 |
 | M3 | V1'in tamamlanması ve pilot testi | 6 artım ve pilot testi | M2 kapıları; PoC-8; pilot testi için hukuki hazırlık |
@@ -92,7 +92,7 @@ Her yeni gereksinim şu sorudan geçmeye devam eder: **başka bir şirket de, ba
 
 Kapsam ve öncelik: [PROOF_OF_CONCEPT_PLAN](../research/PROOF_OF_CONCEPT_PLAN.md). **M1'in başlamasını bloke eden PoC yoktur.**
 
-- **Bloke eden tek konu:** agent runtime seçimi (PoC-1, dört aday) ve ortak altyapısı (PoC-0). Yalnız M1'in AI artımlarını bekletir.
+- **Bloke eden tek konu:** agent runtime seçimi (PoC-1) ve ortak altyapısı (PoC-0). İlk koşumda iki aday karşılaştırılır, ikisi de Anthropic API ile: Claude Agent SDK ve Vercel AI SDK üstünde kendi runtime'ımız. OpenRouter kolları ertelendi (D-111). Yalnız M1'in AI artımlarını bekletir.
 - **M1'e alınanlar:** tenant izolasyonu, modül sözleşmesi ve veri keşfi, `ProposedAction` ve auth denemesi M1'in artımlarıdır; kabul kriterleri M1 kapısıdır.
 - **Sonraki kapılar:** PoC-5 ve PoC-6 M2'yi, PoC-7 yalnız M2'nin hafıza özelliğini, PoC-8 M3'ü kapılar. PoC-9 sürekli ölçümdür.
 
@@ -119,7 +119,7 @@ Hızın ilk ölçümü A1–A3 sonunda yapılır (§8).
 
 **Kabul kapıları:**
 - Sızıntı paketi: her tablo, her API rotası ve her AI aracı için iki-tenant testi; geçme oranı %100. Kapının kendisi bilerek bozularak kırmızıya döndüğü gösterilmiş.
-- Eval paketi: yetki doğruluğu, tenant izolasyonu ve yinelenen işlem önleme %100; araç seçimi ve iş verisi doğruluğu için PoC-1'de belirlenen eşikler.
+- Eval paketi: yetki doğruluğu, tenant izolasyonu ve yinelenen işlem önleme %100; araç seçimi ve iş verisi doğruluğu için ölçümden önce, PoC-0'da yazılan eşikler (başlangıç önerileri PoC planındadır).
 - Üçüncü bir örnek modül, AI koduna dokunulmadan asistan tarafından kullanılabiliyor.
 - Görev başına maliyet ve gecikme ölçülüyor.
 - Akış yanıtları Cloudflare Tunnel arkasında çalışıyor ([DEPLOYMENT_PLAN](../architecture/DEPLOYMENT_PLAN.md)).

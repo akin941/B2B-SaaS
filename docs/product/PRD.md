@@ -25,7 +25,7 @@ Owner'ın öncelikli saydığı dört sorun (hepsi eşit derecede önemli):
 
 | Konu | Karar |
 |---|---|
-| Agent runtime | Ön seçim yok; dört adaylı PoC karar verir (D-040). Gereksinimler runtime'dan bağımsızdır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)) |
+| Agent runtime | Ön seçim yok; runtime PoC'si karar verir (D-040). İlk koşumda iki aday karşılaştırılır, ikisi de Anthropic API ile; OpenRouter kolları ertelendi (D-111). Gereksinimler runtime'dan bağımsızdır ([RUNTIME_BOUNDARIES](../ai/RUNTIME_BOUNDARIES.md)) |
 | Veri platformu | Düz PostgreSQL (D-025) |
 | Backend | Fastify + Zod (D-021) |
 | Uygulama arayüzü | Vite SPA + React (D-023) |
@@ -271,7 +271,7 @@ Geç geri bildirim riski (D-110): gerçek kullanıcı geri bildirimi V1 sonuna k
 
 | PoC | Konu | Neyi kapılar |
 |---|---|---|
-| PoC-0, PoC-1 | Ortak altyapı; dört adaylı runtime | Yalnız A5–A6 |
+| PoC-0, PoC-1 | Ortak altyapı; runtime karşılaştırması (ilk koşumda iki Anthropic kolu) | Yalnız A5–A6 |
 | PoC-5 | Özel alan ve pack | B5 |
 | PoC-6 | Belge zekâsı benchmark'ı | B3 |
 | PoC-7 | Hafıza retrieval | B6'nın yalnız hafıza kısmı |

@@ -23,7 +23,7 @@ Aşağıdaki tablo ilk 16 kararı ve sonradan eklenen üç kararı (O-17, O-18, 
 | O-09 | Model sağlayıcı yolu | **Karar verildi:** A — OpenRouter birincil aday; doğrudan sağlayıcı alternatifleri korunur | ✔ D-043 |
 | O-10 | Entegrasyon başvuruları | **A** M2'de başlat: büyüme paketi onay beklemez; şirket doğrulaması ve olası denetim ücreti<br>**B** M6'ya kadar bekle: şimdi yük yok; büyüme paketi aylarca gecikebilir | **A** (yalnız hedeflenen platformlar) |
 | O-11 | Finans modülünün derinliği | **Karar verildi:** V1'de zaman kaydı, hizmet faturası ve e-belge entegrasyonu yok; pilot geri bildirimine göre sonraya planlanır | ✔ D-085, D-110 |
-| O-12 | Ekip, takvim, bütçe | **Karar verildi:** tek insan geliştirici + Claude Code ajanları + ChatGPT bağımsız inceleme; pilot tarihi yok; ürün API harcaması yatırıma kadar ayda en fazla $150. Açık kalan: OpenRouter için küçük kredi alımı, hukuk bütçesi, benchmark belgeleri | ✔ D-108, D-111 |
+| O-12 | Ekip, takvim, bütçe | **Karar verildi:** tek insan geliştirici + Claude Code ajanları + ChatGPT bağımsız inceleme; pilot tarihi yok; ürün API harcaması yatırıma kadar ayda en fazla $150. OpenRouter kolları ertelendi. Açık kalan: hukuk bütçesi, benchmark belgeleri | ✔ D-108, D-111 |
 | O-13 | Otonomi varsayılanı | **A** Yeni tenant'ta bütün yazma işlemleri onaylı başlar: güvenli ilk izlenim; ilk değer daha yavaş<br>**B** Düşük riskli işlemler baştan otomatik: hızlı değer; hata riski müşteride | **A** |
 | O-14 | Yedekleme hedefleri | Kabul edilebilir veri kaybı ve kesinti süresi altyapı maliyetini belirler; SaaS ve özel kurulum için ayrı hedef olabilir | M3 öncesi belirlensin |
 | O-15 | Audit içeriği | **A** İş kaydı değişiklikleri alan düzeyinde, AI içeriği yalnız referansla: silme hakkıyla uyumlu<br>**B** AI içeriği de audit'e kopyalanır: tam iz; veri minimizasyonuyla çatışır | **A** |
@@ -173,9 +173,11 @@ Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11
 
 **Kayıt:** Karar D-108 olarak işlendi. Yol haritasındaki insan-hafta tahminleri kaldırıldı.
 
-**Bütçe kararı (owner, 2026-12-22; D-111):** proje yatırım alana kadar ürün API harcaması ayda en fazla $150 ve Claude aboneliğinin aylık API bakiyesinden karşılanır. Runtime PoC'si buna göre yeniden tasarlandı: beklenen yaklaşık $40 ([RUNTIME_POC_BUDGET](../research/RUNTIME_POC_BUDGET.md)).
+**Bütçe kararı (owner, 2026-12-22; D-111):** proje yatırım alana kadar ürün API harcaması ayda en fazla $150 ve Claude aboneliğinin aylık API bakiyesinden karşılanır. Runtime PoC'si buna göre küçültüldü ([RUNTIME_POC_BUDGET](../research/RUNTIME_POC_BUDGET.md)).
 
-**Hâlâ açık olanlar:** OpenRouter kolları için aboneliğin dışında tek seferlik yaklaşık $25'lık kredi alımı (yapılmazsa o kollar ertelenir); hukuk danışmanlığı bütçesi; **belge benchmark'ı (PoC-6) için belge kaynağı**: yalnız sentetik belgeler mi, yoksa owner'ın onaylayacağı anonimleştirilmiş gerçek örnekler de mi. Yalnız sentetik belgeyle benchmark gerçek belgelerdeki doğruluğu kanıtlamaz ve OCR kararı pilot testine kadar geçici kalır; gerçek örnekler eklenirse gönderimin hukuki dayanağı önceden netleşmelidir.
+**OpenRouter kolları ertelendi (owner, 2026-12-22):** aboneliğin dışında ödeme yapılmayacak; runtime PoC'si iki Anthropic koluyla koşar (beklenen yaklaşık $20, sınır $60).
+
+**Hâlâ açık olanlar:** hukuk danışmanlığı bütçesi; **belge benchmark'ı (PoC-6) için belge kaynağı**: yalnız sentetik belgeler mi, yoksa owner'ın onaylayacağı anonimleştirilmiş gerçek örnekler de mi. Yalnız sentetik belgeyle benchmark gerçek belgelerdeki doğruluğu kanıtlamaz ve OCR kararı pilot testine kadar geçici kalır; gerçek örnekler eklenirse gönderimin hukuki dayanağı önceden netleşmelidir.
 
 ## O-13 — Otonomi varsayılanları
 

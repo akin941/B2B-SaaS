@@ -1,6 +1,6 @@
 # Runtime PoC — API Kullanım Maliyeti (küçültülmüş tasarım)
 
-Durum: owner'ın bütçe sınırına göre yeniden tasarlandı — 2026-12-22
+Durum: Accepted (owner, 2026-12-22) — yalnız Anthropic API kolları; OpenRouter kolları ertelendi
 
 **Owner kararı (D-111):** proje yatırım alana kadar ürün API harcaması ayda en fazla **$150**'dır ve Claude aboneliğinin her ay verdiği API bakiyesinden karşılanır. İlk sürümde önerdiğim $2.000'lık tavan bu koşulda geçersizdir; aşağıdaki tasarım onun yerini alır.
 
@@ -52,17 +52,30 @@ Kaybedilen: ölçüm güveni bir miktar düşer ve Sonnet'te uzun konuşma davra
 
 Varsayımlar ilk sürümle aynıdır: çağrı başına sabit istem kendi runtime'ımızda 12.000, Agent SDK'da 24.000 token (ölçülmedi, en belirsiz varsayım); çağrı başına çıkış Claude'da 1.500 token. Fiyatlar: Haiku 5.5 $0,10 / $0,50, Sonnet 5.6 $2 / $10 (milyon token, giriş / çıkış); OpenRouter kredi alımında %5,5 ücret.
 
-## Önerilen sınırlar
+## Kabul edilen kapsam ve sınır
 
-| | Sınır | Kaynak |
+**Owner kararı (2026-12-22): OpenRouter kolları ertelendi.** Aboneliğin dışında ödeme yapılmayacak. PoC şimdi iki adayı karşılaştırır; ikisi de Anthropic API ile ve aboneliğin aylık API bakiyesinden:
+
+| Kol | Runtime | Durum |
 |---|---|---|
-| Anthropic API | **$60** | Aboneliğin aylık API bakiyesi |
-| OpenRouter | **$25**, tek seferlik kredi alımı | Aboneliğin dışında, ayrı ödeme |
-| Toplam | **$85**; aylık $150 sınırının içinde | |
+| A | Claude Agent SDK + Anthropic API | Koşulur |
+| D1 | Vercel AI SDK + kendi runtime'ımız + Anthropic API | Koşulur |
+| B | Claude Agent SDK + OpenRouter + Claude | Ertelendi |
+| C | Claude Agent SDK + OpenRouter + Claude dışı model | Ertelendi |
+| D2 | Kendi runtime'ımız + OpenRouter + Claude dışı model | Ertelendi |
 
-Tahminin üç katına yakın pay bırakıldı, çünkü Agent SDK'nın sabit istem boyutu ölçülmedi. Harcama sağlayıcı tarafında sınırlanır: Anthropic'te PoC için ayrı anahtar ve harcama sınırı, OpenRouter'da yalnız yüklenen kredi kadar. Sınır dolarsa koşum durur; kendiliğinden yükseltilmez.
+| | Tutar |
+|---|---|
+| Beklenen harcama (A ve D1; Haiku tam set, Sonnet kalite alt kümesi, geliştirme koşumları) | yaklaşık $20 |
+| **Sınır** | **$60**, PoC için ayrı anahtar ve sağlayıcı tarafında harcama sınırıyla |
 
-OpenRouter'a ayrıca ödeme yapılmak istenmezse OpenRouter kolları (B, C, D2) ertelenir ve PoC yalnız Anthropic API ile iki kolu karşılaştırır (A ve D1). Bu durumda OpenRouter'ın birincil sağlayıcı adayı olması (D-043) doğrulanmamış kalır.
+Sınır dolarsa koşum durur; kendiliğinden yükseltilmez. Tahminin üç katı pay bırakıldı, çünkü Agent SDK'nın sabit istem boyutu ölçülmedi.
+
+**Ertelemenin sonucu.** PoC şu soruyu yanıtlar: aynı modelle hangi runtime daha uygun? Şunları yanıtlamaz: araya OpenRouter girince ne değişiyor; Claude dışı modelde ne bozuluyor. Bu yüzden:
+
+- OpenRouter'ın birincil sağlayıcı adayı olması (D-043) **kabul edilmiş ama doğrulanmamış** kalır. M1 doğrudan Anthropic API ile başlar; OpenRouter bağdaştırıcısı `ModelPort` arkasında sonradan eklenir.
+- Sağlayıcı bağımsızlığı (D-042) sözleşmede durur, ölçülmemiştir.
+- Ertelenen kollar, bütçe elverdiğinde aynı senaryo setiyle koşulur; set kalıcı olduğu için ek tasarım gerekmez. Tahmini maliyetleri yaklaşık $19'dır.
 
 ## Abonelikle koşmak mümkün mü
 

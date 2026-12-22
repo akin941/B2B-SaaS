@@ -70,7 +70,7 @@ Owner, 70 kararın toplu onayını vermedi ve sekiz konunun yeniden değerlendir
 
 ## Owner kararları (2026-12-22)
 
-Kabul edilen kararların tam listesi [DECISION_REVIEW](architecture/DECISION_REVIEW.md) başındadır. Özet:
+Kabul edilen kararların tam listesi [DECISION_REVIEW](architecture/DECISION_REVIEW.md) başındadır; her biri için kısa bir ADR vardır: [decisions/adr](decisions/adr/README.md). Özet:
 
 - **Kapsam (D-107, D-110):** ürün mevcut iç sistemin yeniden tasarımı değildir. Ortak çekirdek sektörden bağımsızdır: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon, audit. İlk Industry Pack profesyonel hizmet şirketleri içindir; sektör dili pack'te etiket olarak yaşar.
 - **Ekip (D-108):** tek insan geliştirici ve ürün sahibi, Claude Code ajanları, ChatGPT bağımsız inceleme; takvim ölçülen hızdan üretilir.
@@ -79,7 +79,7 @@ Kabul edilen kararların tam listesi [DECISION_REVIEW](architecture/DECISION_REV
 
 [PRD](product/PRD.md) ve [domain modeli](data/DOMAIN_MODEL.md) owner'ın keşif cevaplarıyla kesinleşti.
 
-**Bütçe (D-111):** yatırıma kadar ürün API harcaması ayda en fazla $150; runtime PoC'si buna göre küçültüldü ([RUNTIME_POC_BUDGET](research/RUNTIME_POC_BUDGET.md)).
+**Bütçe (D-111):** yatırıma kadar ürün API harcaması ayda en fazla $150; runtime PoC'si küçültüldü ve OpenRouter kolları ertelendi: iki Anthropic kolu, beklenen yaklaşık $20 ([RUNTIME_POC_BUDGET](research/RUNTIME_POC_BUDGET.md)).
 
 ## Karar durumları
 

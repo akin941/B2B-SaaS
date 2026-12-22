@@ -42,17 +42,19 @@ flowchart TB
 
 | Karar | Gerekçe |
 |---|---|
-| Geliştirme ve pilot döneminde **tek sunucu**; ilk ücretli müşteriyle birlikte uygulama ve veritabanı ayrılır | Müşterisiz dönemde ikinci sunucu gereksiz. Ayrım, bağımsız yeniden başlatma ve veritabanına ayrılmış CPU sağlar |
+| Geliştirme döneminde **tek küçük sunucu** vardır ve o staging'dir (yalnız sentetik veri). Üretim sunucusu pilot testinden önce kurulur; ilk ücretli müşteriyle birlikte uygulama ve veritabanı ayrılır | Gerçek veri V1 sonrasına kadar yok (D-110); müşterisiz dönemde ikinci sunucu gereksiz |
 | Lokasyon Almanya (Nürnberg veya Falkenstein) | Hetzner'in Türkiye'de veya yakınında lokasyonu yok; en yakınları Almanya ve Finlandiya. Gecikme ölçülmedi |
 | Girişte **Cloudflare Tunnel** | Sunucuda dışarıya açık port kalmaz |
 | Yedek iki ayrı depoya, biri Hetzner dışında | Tek sağlayıcı ve hesap kilitlenmesi riski. Yedekler istemci tarafında şifrelenir |
 | Uygulama dosyaları da ikinci bir sağlayıcıya günlük eşitlenir | Nesne depolama tek veri merkezindedir |
-| Ayrı, küçük bir staging sunucusu; yalnız sentetik veri | Canlıya çıkmadan önce aynı image'ın denenmesi |
+| Üretim kurulduktan sonra staging ayrı kalır | Canlıya çıkmadan önce aynı image'ın denenmesi |
 | Altyapı ilk günden kod olarak (OpenTofu) | AWS'ye taşınmanın ve felaket kurtarmanın ön koşulu |
 
 Tahmini aylık maliyet: önerilen iki sunuculu kurulum için yaklaşık 110–120 € ve Cloudflare Pro için 25 $. Karşılaştırılabilir bir AWS kurulumu için kaba tahmin 220–450 $. İkisi de varsayıma dayalı tahmindir.
 
 ## 3. Docker Compose ile üretim
+
+**Bağlantı havuzlayıcı [Öneri].** V1 topolojisinde ayrı bir havuzlayıcı yoktur; uygulama kendi bağlantı havuzunu kullanır. Yine de tenant bağlamı transaction kapsamında kurulur ve CI'da transaction-mode havuzlayıcı arkasında test edilir; böylece ileride bir havuzlayıcı veya yönetilen veritabanı vekili eklemek kod değişikliği gerektirmez. Kesin karar M1'in ilk görevindeki ADR ile verilir.
 
 Compose yeniden başlatma politikası, sağlık kontrolü ve kaynak sınırı verir; kesintisiz dağıtım, otomatik geri alma ve sır yönetimi vermez. Bunlar küçük betiklerle tamamlanır:
 
@@ -117,14 +119,16 @@ Yine de farklı kalacaklar: kimlik ve yetki modeli (IAM), ağ yapısı, yönetil
 
 **Özel kurulumda varsayılmayacaklar:** Cloudflare; Hetzner'e özgü servisler; yapılandırılan LLM ve API uç noktaları dışında internet erişimi; bizim sunucuya erişimimiz; herkese açık alan adı. Cloudflare yokken kaybolan her işlevin uygulama içinde karşılığı bulunur: hız sınırı uygulamada, TLS ters vekilde, istemci IP'si yapılandırılabilir güvenilir vekil listesinden okunur; domain kodu Cloudflare başlıklarını okumaz.
 
-## 7. İlk günden yapılacaklar
+## 7. Gerçek veriden önce yapılacaklar
+
+Geliştirme boyunca sistemde yalnız sentetik veri bulunur (D-110); bu yüzden aşağıdakiler ilk günün değil, pilot testinden önceki dönemin işleridir (yol haritasında C6 artımı ve pilot testi kapıları). Staging'de otomatik deploy ve rollback ise ilk artımdan itibaren vardır.
 
 | Alan | Yapılacak |
 |---|---|
 | Yedek | Sürekli WAL arşivi; "son başarılı yedeğin yaşı" alarmı; Hetzner dışı kopya |
 | Geri yükleme provası | Boş sunucuya anlık geri dönüş ve duman testi; süre kaydedilir (gerçek RTO budur). M3 kabul kapısıdır |
 | İzleme | Dışarıdan erişilebilirlik ve yapay akış testi; disk, bellek, kuyruk yaşı, 5xx oranı; zamanlanmış işlerin çalıştığını doğrulayan ölü adam anahtarı |
-| Erişim | Bütün hesaplarda MFA; SSH yalnız Tunnel/Access üzerinden; ikinci bir erişim sahibi |
+| Erişim | Bütün hesaplarda MFA; SSH yalnız Tunnel/Access üzerinden. Pilotta ikinci erişim sahibi yoktur; yerine güvenli kip, bildirim ve kurtarma mekanizmaları vardır (D-109). İkinci erişim sahibi kararı M4 öncesi yeniden açılır |
 | Olay kılavuzu | Sunucu çöktü, veritabanı bozuldu, yanlış silme, disk doldu, Cloudflare kesintisi, Hetzner hesabı kilitlendi, sır sızdı |
 | Uyum | Hetzner, Cloudflare ve LLM sağlayıcılarıyla veri işleme sözleşmeleri; alt işleyen listesi |
 
@@ -135,10 +139,10 @@ Yine de farklı kalacaklar: kimlik ve yetki modeli (IAM), ağ yapısı, yönetil
 | Veritabanı sunucusu | Akış replikasyonlu yedek sunucu | Bir saatin altında kesinti taahhüdü veya ilk kritik müşteri |
 | Uygulama sunucusu | İkinci uygulama sunucusu | 15 dakikanın altında taahhüt veya sürekli yüksek CPU |
 | Tek lokasyon | Başka lokasyonda kodla ayağa kaldırılabilen ortam | Sözleşmede felaket kurtarma maddesi |
-| Nesne depolama | İkinci sağlayıcıya eşitleme | İlk günden |
+| Nesne depolama | İkinci sağlayıcıya eşitleme | Pilot testinden önce |
 | Hetzner hesabı | Hetzner dışı yedek ve AWS'de prova edilmiş altyapı kodu | Yedek ilk günden |
-| Cloudflare | Yalnız DNS'e dönüş kılavuzu | İlk günden |
-| Tek kişi (D-108 gereği kalıcı durum) | Yazılı kılavuzlar; ikinci bir erişim sahibi; ajanları durdurup yazmayı kapatan tek "güvenli kip" komutu; otomatik yedek doğrulaması | İlk günden |
+| Cloudflare | Yalnız DNS'e dönüş kılavuzu | Pilot testinden önce |
+| Tek kişi (D-108 gereği kalıcı durum) | Güvenli kip (ajanları durdurur, yazmayı kapatır), bildirim ve kurtarma mekanizmaları (D-109); yazılı kılavuzlar; otomatik yedek doğrulaması | Pilot testinden önce; ikinci erişim sahibi M4 öncesi yeniden ele alınır |
 | LLM sağlayıcısı | İkinci sağlayıcı (`ModelPort`) | Müşteriye hizmet taahhüdü verildiğinde |
 
 ## 9. Büyüme yolu

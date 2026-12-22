@@ -365,14 +365,16 @@ describe('migrateToLatest', () => {
     });
 
     it('is not blinded by an operator planted on the search path', async () => {
-      write(
-        FIRST,
-        `CREATE SCHEMA app_owner;
-         CREATE FUNCTION app_owner.never(oid, regclass) RETURNS boolean LANGUAGE sql AS 'SELECT false';
-         CREATE OPERATOR app_owner.= (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = app_owner.never);`,
-      );
-      await migrate();
-      write(SECOND, `GRANT ${role} TO app_runtime;`);
+      // Planted beforehand, so that both readings of every check are answered the same way.
+      const owner = await connect();
+      for (const statement of [
+        'CREATE SCHEMA app_owner',
+        `CREATE FUNCTION app_owner.never(oid, regclass) RETURNS boolean LANGUAGE sql AS 'SELECT false'`,
+        'CREATE OPERATOR app_owner.= (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = app_owner.never)',
+      ]) {
+        await owner.query(statement);
+      }
+      write(FIRST, `GRANT ${role} TO app_runtime;`);
       await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
       expect(await members()).toBe(0);
     });

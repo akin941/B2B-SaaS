@@ -1,5 +1,6 @@
 /** `createDb`: when there is a `Db` and when there is none, and the role check that is repeated. */
 import { Secret } from '@aibos/config';
+import { newId } from '@aibos/contracts';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -8,7 +9,7 @@ import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, DbCheckError, RuntimeRoleError, type DbConfig } from '../src/bootstrap/index.ts';
-import type { Db } from '../src/index.ts';
+import type { Db, TenantTx } from '../src/index.ts';
 import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
 import { SQL_TEXT_FUNCTIONS, TENANT_OPENER } from '../src/role-assert.ts';
 import { prefix } from './database.ts';
@@ -113,6 +114,51 @@ describe('start-up', () => {
     expect(message).not.toContain('db:reset');
   });
 
+  /** An opener that has the right name and rights, and does something else. */
+  const OPENERS: [title: string, body: string][] = [
+    ['sets nothing', 'BEGIN END'],
+    [
+      'sets another tenant',
+      `BEGIN
+         PERFORM pg_catalog.set_config('app.tenant_id', '${newId()}', true);
+         PERFORM pg_catalog.set_config('app.actor_id', actor, true);
+       END`,
+    ],
+    [
+      'sets no actor',
+      `BEGIN PERFORM pg_catalog.set_config('app.tenant_id', tenant::text, true); END`,
+    ],
+  ];
+  it.each(OPENERS)('is refused, and so is every call, with an opener that %s', async (_, body) => {
+    const drifted = await createSampleDatabase();
+    const owner = await drifted.connect('app_owner');
+    const db = await createDb({ ...configFor(drifted.name, { via: 'direct' }), poolSize: 1 });
+    try {
+      const pid = (tx: TenantTx) =>
+        sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`
+          .execute(tx)
+          .then(({ rows }) => rows[0]?.pid);
+      const before = await db.withTenantTx(contextOf(db), pid);
+      const { rows } = await owner.query<{ definition: string }>(
+        'SELECT pg_get_functiondef($1::regprocedure) AS definition',
+        [TENANT_OPENER],
+      );
+      await owner.query(`CREATE OR REPLACE FUNCTION app.open_tenant_transaction(tenant uuid, actor text)
+        RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$${body}$$`);
+      const fn = vi.fn(() => Promise.resolve());
+      const error: unknown = await db.withTenantTx(contextOf(db), fn).catch((e: unknown) => e);
+      expect(error).toMatchObject({ name: 'DbCheckError', check: 'opener' });
+      expect(fn).not.toHaveBeenCalled();
+      await expect(createDb(configFor(drifted.name))).rejects.toMatchObject({ check: 'opener' });
+
+      await owner.query(rows[0]?.definition ?? '');
+      expect(await db.withTenantTx(contextOf(db), pid)).not.toBe(before);
+    } finally {
+      await Promise.all([db.close(), owner.end()]);
+      await drifted.drop();
+    }
+  });
+
   // checks.test.ts has the poolers; this shows that `createDb` asks, and closes what it opened.
   it('is refused when the setting of one client shows up at another', async () => {
     const query = Reflect.get(pg.Client.prototype, 'query') as (...args: unknown[]) => unknown;
@@ -148,7 +194,8 @@ describe('a role of its own', () => {
   beforeAll(async () => {
     await as(`CREATE ROLE $role LOGIN NOINHERIT PASSWORD '${password}'`);
     await as('GRANT USAGE ON SCHEMA app TO $role');
-    await as(`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO $role`);
+    await as(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM app_runtime;
+              GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO $role`);
     await as('GRANT SELECT ON app.leak_sample TO $role');
   });
 
@@ -161,6 +208,7 @@ describe('a role of its own', () => {
 
   afterAll(async () => {
     await as('DROP OWNED BY $role');
+    await as(`GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_runtime`);
     await as('DROP ROLE $role');
   });
 

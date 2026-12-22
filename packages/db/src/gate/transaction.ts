@@ -220,6 +220,22 @@ export function connectionClosed(cause: unknown): TenantTxAbortedError {
   );
 }
 
+/**
+ * Our own error where a limit or a lost connection ended a statement; else the driver's. `cause` is
+ * why the connection was lost, if that is known already.
+ */
+export function described(error: unknown, cause: unknown = error): unknown {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  const text = typeof message === 'string' ? message : '';
+  if (code === QUERY_CANCELED) {
+    const why = BY_TIMEOUT.test(text) ? ': it ran for longer than statementTimeoutMs' : '';
+    return new TenantTxAbortedError(`A statement was cancelled${why}`, { cause: error });
+  }
+  if (typeof code === 'string' && code in SESSION_ENDED) return connectionClosed(error);
+  if (CONNECTION_GONE.test(text)) return connectionClosed(cause);
+  return error;
+}
+
 const COUNTED = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
 
 /** One open transaction on one connection, from after its context is set until it settles. */
@@ -232,6 +248,7 @@ export class Session {
   #failure: { readonly error: unknown } | undefined;
   #lost: { readonly cause: unknown } | undefined;
   #refusedAfterEnd = false;
+  #committed = false;
   #running = 0;
   #idleSince = performance.now();
 
@@ -266,9 +283,17 @@ export class Session {
     this.#lost ??= { cause };
   }
 
-  /** Something the callback started was failed by the gate or the server. */
+  committed(): void {
+    this.#committed = true;
+  }
+
+  /**
+   * Something the callback started was failed by the gate or the server. Not a query sent after the
+   * COMMIT: that is a mistake of its own, and must not excuse others that come after it.
+   */
   get hasFailed(): boolean {
-    return this.#failure !== undefined || this.#lost !== undefined || this.#refusedAfterEnd;
+    const outrun = this.#refusedAfterEnd && !this.#committed;
+    return this.#failure !== undefined || this.#lost !== undefined || outrun;
   }
 
   /** For how long no statement has been running, in milliseconds. */
@@ -303,24 +328,11 @@ export class Session {
       return COUNTED.has(command) ? { rows, numAffectedRows: BigInt(rowCount ?? 0) } : { rows };
     } catch (error) {
       this.#failure ??= { error };
-      throw observed(this.#described(error));
+      throw observed(described(error, this.#lost?.cause));
     } finally {
       this.#running--;
       this.#idleSince = performance.now();
     }
-  }
-
-  /** Our own error where a limit or a lost connection ended the statement; else the driver's. */
-  #described(error: unknown): unknown {
-    const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-    const text = typeof message === 'string' ? message : '';
-    if (code === QUERY_CANCELED) {
-      const why = BY_TIMEOUT.test(text) ? ': it ran for longer than statementTimeoutMs' : '';
-      return new TenantTxAbortedError(`A statement was cancelled${why}`, { cause: error });
-    }
-    if (typeof code === 'string' && code in SESSION_ENDED) return connectionClosed(error);
-    if (CONNECTION_GONE.test(text)) return connectionClosed(this.#lost?.cause ?? error);
-    return error;
   }
 
   /** Nothing is sent from here on. Waits for a query that was, and tells if there was one. */

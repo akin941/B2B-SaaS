@@ -4,7 +4,8 @@ import {
   AllowedRoleSettingsError,
   assertRuntimeRole,
   RuntimeRoleError,
-  type RoleViolationProperty,
+  TENANT_OPENER,
+  type RoleViolation,
 } from '../role-assert.ts';
 
 export type DbCheck =
@@ -17,7 +18,9 @@ export type DbCheck =
   /** The role could get around row-level security. `cause` is the `RuntimeRoleError`. */
   | 'role'
   /** A setting of one client's session is visible to another, or that could not be ruled out. */
-  | 'session-isolation';
+  | 'session-isolation'
+  /** The database did not open a transaction for the tenant and the actor it was asked for. */
+  | 'opener';
 
 /**
  * A check failed: at start-up there is no `Db`, later no transaction. The message holds no secret,
@@ -51,17 +54,33 @@ const STATE = `SELECT pg_catalog.current_setting('server_version_num')::int AS v
   pg_catalog.current_setting('app.tenant_id', true) AS tenant,
   pg_catalog.current_setting('app.actor_id', true) AS actor`;
 
-/** What the bootstrap file of the database sets up, and nothing else does. */
-const FROM_BOOTSTRAP: readonly RoleViolationProperty[] = [
-  'set-config-function',
-  'sql-text-function',
-  'settings-update',
-  'missing-function',
-];
+/** The roles whose privileges the bootstrap file resets, PUBLIC among them. */
+const RESET = ['app_runtime', 'app_auth', 'PUBLIC'];
 
-/** A database made before the bootstrap file was changed, or without it. */
+/** Running the bootstrap file again cures this one. Tested case by case: say no more than it does. */
+function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
+  switch (property) {
+    case 'schema-owner':
+      return true;
+    case 'set-config-function':
+    case 'sql-text-function':
+    case 'settings-update':
+      return RESET.includes(role);
+    case 'missing-function':
+    case 'function-grant-option':
+      return role === 'app_runtime' && detail === TENANT_OPENER;
+    case 'shared-function':
+      return RESET.some((other) => detail === `${TENANT_OPENER} to ${other}`);
+    case 'shared-set-config':
+      return RESET.some((other) => detail?.endsWith(` to ${other}`));
+    default:
+      return false;
+  }
+}
+
+/** A database made before the bootstrap file was changed, or without it, or changed by hand. */
 const remedy = ({ violations }: RuntimeRoleError): string =>
-  violations.every(({ property }) => FROM_BOOTSTRAP.includes(property))
+  violations.every(curedByBootstrap)
     ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
       'or run `pnpm db:reset` for a local one.'
     : '';

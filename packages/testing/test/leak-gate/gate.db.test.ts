@@ -430,7 +430,11 @@ const RED: Red[] = [
   {
     name: 'a schema owned by another role',
     superuser: 'ALTER SCHEMA app OWNER TO postgres',
-    expected: only('owner', 'app'),
+    expected: [
+      ['owner', 'app'],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'a new schema',
@@ -563,6 +567,7 @@ const RED: Red[] = [
       ['auth-grants', OPENER],
       ['exact-privileges', OPENER],
       ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
     ],
   },
   {

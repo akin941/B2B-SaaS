@@ -51,6 +51,19 @@ const outrun = () =>
     return Promise.reject(new Error('of the callback'));
   });
 
+/** Committed; then the closed handle is used, and something unrelated goes wrong beside it. */
+const misused = () =>
+  db.withTenantTx(ctx, (tx) => {
+    void (async () => {
+      await sleep(50);
+      await insert.execute(tx).catch((error: unknown) => {
+        console.log((error as Error).name);
+      });
+      throw new Error('a bug of its own');
+    })();
+    return Promise.resolve();
+  });
+
 const report = (call: Promise<unknown>) =>
   call.then(
     () => 'resolved',
@@ -66,6 +79,8 @@ if (process.env['OTHER_LISTENER'] !== undefined) {
 
 if (what === 'translated' || what === 'hidden') {
   console.log(await report(translated()));
+} else if (what === 'misused') {
+  console.log(await report(misused()));
 } else if (what === 'outrun') {
   console.log(await report(outrun()));
 } else if (what === 'other') {

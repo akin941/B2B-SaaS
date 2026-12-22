@@ -19,7 +19,7 @@ export interface Db {
    *   the transaction stays open for too long; `cause` is what the driver said;
    * - `TenantTxRefusedError`: a statement or a use of `tx` that is not allowed, from `fn`;
    * - `DbCheckError` (`@aibos/db/bootstrap`): no connection within 10 seconds, a failed check of the
-   *   role, or a closed `Db`. A module lets it propagate; only the composition root handles it;
+   *   role, a transaction that the database opened for another tenant, or a closed `Db`. A module lets it propagate; only the composition root handles it;
    * - the driver's own error, with its SQLSTATE in `code`, when the server fails a statement or the
    *   COMMIT. Nothing is committed in any of these cases, unless the connection is lost during the
    *   COMMIT itself: then nobody knows.

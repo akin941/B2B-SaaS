@@ -1,8 +1,9 @@
 /** `withTenantTx`: the one way to tenant data. */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Secret } from '@aibos/config';
-import type { TenantContext } from '@aibos/contracts';
+import { newId, type TenantContext } from '@aibos/contracts';
 import type pg from 'pg';
+import { DbCheckError } from './checks.ts';
 import { Connections } from './connections.ts';
 import { actorId, assertIssued, registerDb } from './context.ts';
 import type { Db } from './contract.ts';
@@ -12,7 +13,7 @@ import {
   TenantTxClosedError,
   TenantTxRefusedError,
 } from './errors.ts';
-import { connectionClosed, send, Session, type TenantTx } from './transaction.ts';
+import { connectionClosed, described, send, Session, type TenantTx } from './transaction.ts';
 import { handOver, watchUnawaited } from './unawaited.ts';
 
 export interface DbConfig {
@@ -120,7 +121,23 @@ const begin = (limits: Limits): string =>
  * nothing else that app_runtime can run in a SELECT sets either.
  */
 const OPEN = `SELECT app.open_tenant_transaction($1::pg_catalog.uuid, $2::pg_catalog.text),
+  pg_catalog.current_setting('app.tenant_id', true) AS tenant,
+  pg_catalog.current_setting('app.actor_id', true) AS actor,
   pg_catalog.current_setting('search_path') AS path`;
+
+/** Two messages. What the database says it set must be what it was asked for. */
+async function open(client: pg.PoolClient, limits: Limits, tenant: string, actor: string) {
+  let row: Record<string, unknown> | undefined;
+  try {
+    await client.query(begin(limits));
+    [row] = (await send(client, OPEN, [tenant, actor])).rows;
+  } catch (error) {
+    throw described(error);
+  }
+  if (row?.['tenant'] !== tenant || row['actor'] !== actor || row['path'] !== SEARCH_PATH) {
+    throw new DbCheckError('opener', 'the transaction has another tenant, actor or search_path');
+  }
+}
 
 async function rolledBack(client: pg.PoolClient): Promise<boolean> {
   try {
@@ -189,9 +206,7 @@ class TenantDb implements Db {
     // Destroyed unless the server has confirmed that the transaction is over.
     let reusable = false;
     try {
-      await client.query(begin(this.#limits));
-      const { rows } = await send(client, OPEN, [ctx.tenantId, actorId(ctx.actor)]);
-      if (rows[0]?.['path'] !== SEARCH_PATH) throw new Error('The search_path was not set');
+      await open(client, this.#limits, ctx.tenantId, actorId(ctx.actor));
       const session = new Session(client);
       const lost = abandoned(client, session, this.#limits.idleInTransactionTimeoutMs);
       let result: T;
@@ -226,6 +241,7 @@ class TenantDb implements Db {
       reusable = true;
       // How PostgreSQL answers a COMMIT in a transaction that has failed without our noticing.
       if (command !== 'COMMIT') throw new TenantTxAbortedError('Nothing was committed');
+      session.committed();
       return result;
     } finally {
       this.#connections.release(client, reusable);
@@ -242,14 +258,27 @@ class TenantDb implements Db {
   }
 }
 
+/** A tenant that does not exist, and no statement: only whether the database opens as asked. */
+async function tryOpening(connections: Connections, limits: Limits): Promise<void> {
+  const client = await connections.acquire();
+  let reusable = false;
+  try {
+    await open(client, limits, newId(), 'system:start-up');
+    reusable = await rolledBack(client);
+  } finally {
+    connections.release(client, reusable);
+  }
+}
+
 /**
  * Opens the pool and checks, on connections made the way the application's are: PostgreSQL 18, a
- * role that cannot get around row-level security, no tenant already set, and no session setting
- * passing from one client to another. If one fails there is no `Db`. No check can be left out, and
+ * role that cannot get around row-level security, no tenant already set, no session setting
+ * passing from one client to another, and a transaction that opens for the tenant it is asked for. If one fails there is no `Db`. No check can be left out, and
  * the role is checked again on every new connection and after every `recheckIntervalMs`. The
  * first call in a process adds an `unhandledRejection` listener (unawaited.ts).
  *
- * @throws DbConfigError, AllowedRoleSettingsError, DbCheckError
+ * @throws DbConfigError, AllowedRoleSettingsError, DbCheckError, and TenantTxAbortedError where a
+ * time limit is too short even for the trial opening
  */
 export async function createDb(config: DbConfig): Promise<Db> {
   const { connection, limits } = checkedConfig(config);
@@ -257,6 +286,7 @@ export async function createDb(config: DbConfig): Promise<Db> {
   watchUnawaited(() => current.getStore()?.session.hasFailed === true);
   try {
     await connections.start();
+    await tryOpening(connections, limits);
   } catch (error) {
     await connections.end();
     throw error;

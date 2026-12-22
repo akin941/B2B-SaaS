@@ -875,6 +875,32 @@ describe('time limits', () => {
     },
   );
 
+  it.each(['direct', 'pooler'] as const)(
+    'give their own error also while the transaction is being opened: %s',
+    async (via) => {
+      const limited = await openDb(scratch, { via, poolSize: 1, transactionTimeoutMs: 100 });
+      const query = Reflect.get(pg.Client.prototype, 'query') as (...args: unknown[]) => unknown;
+      const slow: unknown = function (this: pg.Client, ...args: unknown[]) {
+        const text = (args[0] as { text?: string }).text ?? '';
+        if (!text.includes('open_tenant_transaction')) return query.apply(this, args);
+        return query.call(this, 'SELECT pg_sleep(30)');
+      };
+      try {
+        vi.spyOn(pg.Client.prototype, 'query').mockImplementation(slow as never);
+        const fn = vi.fn(() => Promise.resolve());
+        await expect(limited.withTenantTx(contextOf(limited, a.tenantId), fn)).rejects.toThrow(
+          TenantTxAbortedError,
+        );
+        expect(fn).not.toHaveBeenCalled();
+        vi.restoreAllMocks();
+        await limited.withTenantTx(contextOf(limited, a.tenantId), visibleTenants);
+      } finally {
+        vi.restoreAllMocks();
+        await limited.close();
+      }
+    },
+  );
+
   it('is no success either when the callback ignores that its connection is gone', async () => {
     const code = newId();
     const call = single.withTenantTx(contextOf(single, a.tenantId), async (tx) => {

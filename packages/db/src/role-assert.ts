@@ -1,6 +1,7 @@
 /** Proof that the connected role cannot get around row-level security. */
 
 const APP_SCHEMA = 'app';
+const OWNER = 'app_owner';
 
 /** Opens a tenant transaction (infra/compose/initdb/per-database/database.sql). */
 export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
@@ -50,6 +51,10 @@ export type RoleViolationProperty =
   | 'settings-update'
   | 'missing-function'
   | 'application-function'
+  | 'function-grant-option'
+  | 'shared-function'
+  | 'shared-set-config'
+  | 'schema-owner'
   | 'predefined-role'
   | 'assumed-role'
   | 'schema-missing';
@@ -61,7 +66,10 @@ export interface RoleViolation {
    * `assumed-role`, the role that logged in.
    */
   role: string;
-  /** The name of the stored setting (never its value) or of the function. */
+  /**
+   * The name of the stored setting (never its value) or of the function, with ` to <role>` where
+   * another role than `role` holds it; for `schema-owner`, the owner.
+   */
   detail?: string;
 }
 
@@ -211,8 +219,10 @@ settings(property, role, detail) AS (
       WHERE allowed.entry OPERATOR(pg_catalog.=) c.entry
     )
 ),
-functions(oid, schema, name) AS (
-  SELECT p.oid, n.nspname, pg_catalog.format(
+functions(oid, schema, owner, acl, name) AS (
+  SELECT p.oid, n.nspname, p.proowner,
+         -- Without an ACL the built-in default holds, which includes PUBLIC.
+         coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner)), pg_catalog.format(
            '%s%s(%s)',
            CASE WHEN n.nspname OPERATOR(pg_catalog.=) 'pg_catalog' THEN ''
                 ELSE pg_catalog.quote_ident(n.nspname) OPERATOR(pg_catalog.||) '.' END,
@@ -223,6 +233,12 @@ functions(oid, schema, name) AS (
      OR n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'
      OR p.proname OPERATOR(pg_catalog.=) ANY (ARRAY['query_to_xml', 'query_to_xmlschema',
           'query_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite'])
+),
+grantees(oid, grantee) AS (
+  SELECT f.oid, CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC'
+                     ELSE pg_catalog.pg_get_userbyid(a.grantee)::pg_catalog.text END
+  FROM functions f CROSS JOIN LATERAL pg_catalog.aclexplode(f.acl) a
+  WHERE a.grantee OPERATOR(pg_catalog.<>) f.owner
 ),
 -- Whoever changes a setting from a SELECT changes the tenant. By effective privilege, because a
 -- database that did not run our bootstrap still has PostgreSQL's grants to PUBLIC.
@@ -255,6 +271,29 @@ calls(property, role, detail) AS (
   WHERE NOT EXISTS (
     SELECT FROM functions f WHERE f.name OPERATOR(pg_catalog.=) wanted.name
       AND pg_catalog.has_function_privilege(me.oid, f.oid, 'EXECUTE'))
+  -- What other roles hold matters too: they are kept from a tenant only by not having it.
+  UNION ALL
+  SELECT 'function-grant-option', me.rolname, f.name
+  FROM me CROSS JOIN functions f
+  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[])
+    AND pg_catalog.has_function_privilege(me.oid, f.oid, 'EXECUTE WITH GRANT OPTION')
+  UNION ALL
+  SELECT DISTINCT 'shared-function', me.rolname,
+         f.name OPERATOR(pg_catalog.||) ' to ' OPERATOR(pg_catalog.||) g.grantee
+  FROM me CROSS JOIN functions f JOIN grantees g ON g.oid OPERATOR(pg_catalog.=) f.oid
+  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[])
+    AND g.grantee OPERATOR(pg_catalog.<>) me.rolname
+  UNION ALL
+  SELECT DISTINCT 'shared-set-config', me.rolname,
+         f.name OPERATOR(pg_catalog.||) ' to ' OPERATOR(pg_catalog.||) g.grantee
+  FROM me CROSS JOIN functions f JOIN grantees g ON g.oid OPERATOR(pg_catalog.=) f.oid
+  WHERE f.schema OPERATOR(pg_catalog.=) 'pg_catalog'
+    AND f.name OPERATOR(pg_catalog.=) 'set_config(text, text, boolean)'
+    AND g.grantee OPERATOR(pg_catalog.<>) ALL (ARRAY[me.rolname::pg_catalog.text, $5])
+  UNION ALL
+  SELECT 'schema-owner', me.rolname, pg_catalog.pg_get_userbyid(s.nspowner)
+  FROM me CROSS JOIN app_schema s
+  WHERE pg_catalog.pg_get_userbyid(s.nspowner) OPERATOR(pg_catalog.<>) $5
 ),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
@@ -320,7 +359,8 @@ interface Row {
  * `local_preload_libraries` can never be listed (`AllowedRoleSettingsError`).
  *
  * `functions` lists every function outside `pg_catalog` that the role executes, as
- * `schema.name(types)`: each of them, and no other. For `app_runtime` that is the opener alone.
+ * `schema.name(types)`: each of them, without grant option, and no other; and no role but it and
+ * the owner executes them. For `app_runtime` that is the opener alone.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
@@ -333,6 +373,7 @@ export async function assertRuntimeRole(
     allowed,
     [...functions],
     [...SQL_TEXT_FUNCTIONS],
+    OWNER,
   ]);
   const rows = result as Row[];
   const [first] = rows;

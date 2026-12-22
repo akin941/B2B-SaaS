@@ -53,6 +53,9 @@ export interface Relation {
   invoker: boolean;
   tenantType: string | null;
   tenantNotNull: boolean;
+  /** The default (or generation) expression of `tenant_id`, and whether it runs application code. */
+  tenantDefault: string | null;
+  tenantDefaultCode: boolean;
 }
 
 export interface Policy {
@@ -93,6 +96,8 @@ export interface ForeignKey {
   paired: boolean;
   enforced: boolean;
   validated: boolean;
+  /** `ON DELETE` or `ON UPDATE` sets `tenant_id` to its default or to NULL. */
+  setsTenant: boolean;
 }
 
 export interface Routine {
@@ -169,10 +174,16 @@ const QUERIES = {
            coalesce(a.attnotnull AND NOT EXISTS (
              -- A NOT VALID constraint leaves the old NULLs where they are.
              SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n'
-               AND k.conkey = ARRAY[a.attnum] AND NOT k.convalidated), false) AS "tenantNotNull"
+               AND k.conkey = ARRAY[a.attnum] AND NOT k.convalidated), false) AS "tenantNotNull",
+           pg_get_expr(d.adbin, d.adrelid) AS "tenantDefault",
+           -- NULLIF prints without its operator. What PostgreSQL ships is not recorded here.
+           EXISTS (SELECT FROM pg_depend e WHERE e.classid = 'pg_attrdef'::regclass
+                     AND e.objid = d.oid AND e.refclassid <> 'pg_class'::regclass)
+             AS "tenantDefaultCode"
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_roles r ON r.oid = c.relowner
     LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
     WHERE ${USER_SCHEMA}`,
   policies: `
     SELECT p.oid::text AS id, ${RELATION} AS relation, p.polname::text AS name,
@@ -223,6 +234,12 @@ const QUERIES = {
            format('%I.%I', tn.nspname, t.relname) AS target,
            format('%I.%I.%I', n.nspname, c.relname, k.conname) AS key,
            k.conenforced AS enforced, k.convalidated AS validated,
+           -- Without a column list the action sets every referencing column; ON UPDATE has no list.
+           coalesce(
+             (k.confdeltype IN ('n', 'd') AND ${TENANT_ATTRIBUTE('c.oid')}
+                = ANY (coalesce(nullif(k.confdelsetcols, '{}'), k.conkey)))
+             OR (k.confupdtype IN ('n', 'd') AND ${TENANT_ATTRIBUTE('c.oid')} = ANY (k.conkey)),
+             false) AS "setsTenant",
            EXISTS (SELECT FROM unnest(k.conkey, k.confkey) u(source, target)
                    WHERE u.source = ${TENANT_ATTRIBUTE('c.oid')}
                      AND u.target = ${TENANT_ATTRIBUTE('t.oid')}) AS paired
@@ -392,22 +409,32 @@ const QUERIES = {
 };
 
 /**
- * The tenant policy expression as this server prints it: a throwaway table in the same database,
+ * The tenant policy expression, and the only default `tenant_id` may have, as this server prints them: a throwaway table in the same database,
  * with the same `search_path`, so nothing about PostgreSQL's formatting is assumed.
  */
-async function canonicalExpression(client: CatalogClient): Promise<string> {
-  const expression = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
-  await client.query('CREATE TEMPORARY TABLE leak_gate_reference (tenant_id uuid)');
+async function canonicalExpressions(
+  client: CatalogClient,
+): Promise<{ canonical: string; canonicalDefault: string }> {
+  const setting = `nullif(current_setting('app.tenant_id', true), '')::uuid`;
+  const expression = `tenant_id = (SELECT ${setting})`;
+  await client.query(
+    `CREATE TEMPORARY TABLE leak_gate_reference (tenant_id uuid DEFAULT ${setting})`,
+  );
   await client.query(
     `CREATE POLICY reference ON leak_gate_reference USING (${expression}) WITH CHECK (${expression})`,
   );
   const { rows } = await client.query(
-    `SELECT pg_get_expr(polqual, polrelid) AS using FROM pg_policy
+    `SELECT pg_get_expr(polqual, polrelid) AS canonical,
+            (SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = polrelid)
+              AS "canonicalDefault"
+     FROM pg_policy
      WHERE polrelid = 'pg_temp.leak_gate_reference'::regclass`,
   );
-  const [row] = rows as { using: string | null }[];
-  if (!row?.using) throw new Error('Leak gate: the reference policy could not be read back');
-  return row.using;
+  const [row] = rows as { canonical: string | null; canonicalDefault: string | null }[];
+  if (!row?.canonical || !row.canonicalDefault) {
+    throw new Error('Leak gate: the reference expressions could not be read back');
+  }
+  return { canonical: row.canonical, canonicalDefault: row.canonicalDefault };
 }
 
 async function readCatalog(client: CatalogClient) {
@@ -417,7 +444,7 @@ async function readCatalog(client: CatalogClient) {
   const knownRoles = [[...KNOWN_ROLES]];
   const names = (query: string) => read<{ name: string }>(query);
   return {
-    canonical: await canonicalExpression(client),
+    ...(await canonicalExpressions(client)),
     roles: await read<Role>(QUERIES.roles, knownRoles),
     memberships: await read<{ member: string; role: string }>(QUERIES.memberships, knownRoles),
     unknownRoles: await read<{ role: string; why: string[] }>(QUERIES.unknownRoles, knownRoles),

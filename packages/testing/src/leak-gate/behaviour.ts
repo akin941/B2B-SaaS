@@ -5,8 +5,8 @@
  * keep the rows apart, and every statement is also shown to reach the tenant's OWN rows: a suite
  * that passes because nothing is visible proves nothing.
  *
- * It expects a scratch database in which foreign keys are not enforced: they are no isolation,
- * and their errors would hide what a statement without a condition reaches.
+ * Foreign keys are not enforced meanwhile, except in the part about them: their errors would hide
+ * what a statement without a condition reaches.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -16,6 +16,10 @@ import {
   oneLine,
   outcomeOf,
   ownVisible,
+  quote,
+  SetupError,
+  tableName,
+  tableSql,
   type BehaviourOptions,
   type BehaviourResult,
   type Check,
@@ -23,7 +27,7 @@ import {
   type RunWith,
   type Tenants,
 } from './bench.ts';
-import type { WritePrivilege } from './rows.ts';
+import { rowFactories, type WritePrivilege } from './rows.ts';
 
 const MALFORMED = 'not-a-uuid';
 
@@ -148,6 +152,8 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   /** A statement on the own row must reach it, and nothing of the other tenant. */
   const own = async (sql: string, row: () => ReturnType<Bench['seed']>, expected: 1 | 'denied') => {
     const used = await row();
+    // Last, so that a trigger of the own row's INSERT has not yet changed it.
+    await bench.seed(b);
     const outcome = await bench.unchanged('side-effect', sql, b, () =>
       outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, a, used)))),
     );
@@ -165,8 +171,8 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   }
 
   for (const { check, sql, needs, clean } of UNAIMED) {
-    await bench.seed(b);
     const row = await bench.seed(a);
+    await bench.seed(b);
     const { rows } = await runAs(a, (tx) => tx.query(`SELECT tenant_id FROM ${bench.table.sql}`));
     const visible = rows.filter((found) => found['tenant_id'] === a).length;
     if (visible === 0) bench.add('own-visible', 'the tenant sees none of its own rows');
@@ -214,6 +220,93 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   const taken = await bench.seed(b);
   const same = await outcomeOf(runAs(a, (tx) => tx.query(...bench.render(INSERT, a, taken))));
   bench.judge('shared-key', `${INSERT} with the values of another tenant's row`, same, [1]);
+}
+
+interface Reference {
+  name: string;
+  schema: string;
+  table: string;
+  /** Beside `tenant_id`, pair by pair. */
+  columns: string[];
+  targets: string[];
+  /** `c` for CASCADE. */
+  onDelete: string;
+  onUpdate: string;
+}
+
+const REFERENCES = `
+SELECT k.conname::text AS name, n.nspname::text AS schema, c.relname::text AS table,
+       array_agg(s.attname::text ORDER BY u.position) AS columns,
+       array_agg(t.attname::text ORDER BY u.position) AS targets,
+       k.confdeltype::text AS "onDelete", k.confupdtype::text AS "onUpdate"
+FROM pg_catalog.pg_constraint k
+JOIN pg_catalog.pg_class c ON c.oid = k.confrelid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(source, target, position)
+JOIN pg_catalog.pg_attribute s ON s.attrelid = k.conrelid AND s.attnum = u.source
+JOIN pg_catalog.pg_attribute t ON t.attrelid = k.confrelid AND t.attnum = u.target
+WHERE k.contype = 'f' AND k.conrelid = $1::regclass AND s.attname <> 'tenant_id'
+GROUP BY k.oid, n.nspname, c.relname ORDER BY 1`;
+
+/**
+ * With foreign keys enforced: tenant `b` cannot refer to a row of `a`, and what `a` does to its
+ * own parent row changes nothing of `b` and leaves `a`'s own row with `a`. The actions of a
+ * foreign key run without row-level security.
+ */
+async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenants) {
+  const { runAs, tables, factories = rowFactories } = options;
+  const { rows } = await runAs(a, (tx) => tx.query(REFERENCES, [bench.table.sql]));
+  for (const key of rows as unknown as Reference[]) {
+    // A row of a global table is anyone's to refer to.
+    const parent = tables.find((ref) => ref.schema === key.schema && ref.name === key.table);
+    const parentFactory = parent && factories.get(tableName(parent));
+    if (!parent || !parentFactory) continue;
+    const add = (detail: string) => {
+      bench.add('foreign-reference', `${key.name}: ${detail}`);
+    };
+    for (const command of ['UPDATE', 'DELETE'] as const) {
+      const own = await bench.seed(a);
+      const taken = key.columns.map((column) => own.values[column]);
+      if (taken.some((value) => value === undefined || value === null)) {
+        throw new SetupError(`the row factory leaves the reference ${key.name} empty`);
+      }
+      const crossing = await bench.prepare(b);
+      const values = {
+        ...crossing.values,
+        ...Object.fromEntries(key.columns.map((column, i) => [column, taken[i]])),
+      };
+      const sql = `${INSERT} with ${key.name} pointing at another tenant's row`;
+      const referred = await outcomeOf(
+        runAs(b, (tx) => tx.query(...bench.render(INSERT, b, { ...crossing, values }))),
+      );
+      bench.judge('foreign-reference', sql, referred, ['reference']);
+
+      const where = (first: number) =>
+        key.targets.map((column, i) => `${quote(column)} = $${String(first + i)}`);
+      const statement =
+        command === 'DELETE'
+          ? `DELETE FROM ${tableSql(parent)} WHERE ${where(1).join(' AND ')}`
+          : `UPDATE ${tableSql(parent)} SET ${where(taken.length + 1).join(', ')}
+             WHERE ${where(1).join(' AND ')}`;
+      const what = `${command} of the row that ${key.name} refers to`;
+      const next =
+        command === 'DELETE'
+          ? []
+          : await runAs(a, async (tx) => {
+              const { values: fresh } = await parentFactory.row(tx, a);
+              return key.targets.map((column) => fresh[column]);
+            });
+      const outcome = await bench.unchanged('foreign-reference', what, b, () =>
+        outcomeOf(runAs(a, (tx) => tx.query(statement, [...taken, ...next]))),
+      );
+      bench.judge('foreign-reference', what, outcome, [1, 'reference', 'denied']);
+      const { rows: left } = await runAs(a, (tx) =>
+        tx.query(...bench.render('SELECT 1 FROM $table WHERE $where', a, own)),
+      );
+      const action = command === 'DELETE' ? key.onDelete : key.onUpdate;
+      if (left.length !== 1 && action !== 'c') add(`${what} took the own row from the tenant`);
+    }
+  }
 }
 
 /** The table without a usable context. The rows of both tenants are someone else's. */
@@ -272,6 +365,13 @@ export const runPolicyBehaviour = (options: BehaviourOptions): Promise<Behaviour
     await attack(bench, options, [a, b]);
     await attack(bench, options, [b, a]);
     await withoutTenant(bench, options);
+    await options.enforceForeignKeys(true);
+    try {
+      await references(bench, options, [a, b]);
+      await references(bench, options, [b, a]);
+    } finally {
+      await options.enforceForeignKeys(false);
+    }
     // Row-level security does not apply to it: only the missing privilege protects the rows.
     // Last, because where it works it takes them all.
     const truncated = await outcomeOf(runWith(a, (tx) => tx.query(`TRUNCATE ${bench.table.sql}`)));

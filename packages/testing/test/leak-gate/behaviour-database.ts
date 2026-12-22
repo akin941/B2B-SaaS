@@ -14,6 +14,7 @@ import {
 import { runPolicyBehaviour, runRoleBehaviour } from '../../src/leak-gate/behaviour.ts';
 import { runIndirectAccess } from '../../src/leak-gate/indirect.ts';
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
+import { rowFactories, type RowFactories } from '../../src/leak-gate/rows.ts';
 import { sampleRoot, type Client } from './database.ts';
 import './row-factories.ts';
 
@@ -61,19 +62,20 @@ export const transactions =
   };
 
 /**
- * Stops the enforcement of foreign keys, which are no isolation: a statement without a condition
- * would otherwise fail on the tenant's own references before it shows what it reaches. Triggers
- * of the application stay on, and the catalog gate judges the constraints themselves.
+ * Turns the internal triggers of foreign keys on or off; those of the application stay on. While
+ * they are off, a statement without a condition does not fail on the tenant's own references
+ * before it shows what it reaches.
  */
-const WITHOUT_FOREIGN_KEYS = `
+const foreignKeyTriggers = (command: 'ENABLE' | 'DISABLE') => `
 DO $$
 DECLARE t record;
 BEGIN
   FOR t IN SELECT g.tgrelid::regclass AS relation, g.tgname
            FROM pg_trigger g JOIN pg_constraint c ON c.oid = g.tgconstraint
            WHERE g.tgisinternal AND c.contype = 'f'
+             AND g.tgenabled = '${command === 'ENABLE' ? 'D' : 'O'}'
   LOOP
-    EXECUTE format('ALTER TABLE %s DISABLE TRIGGER %I', t.relation, t.tgname);
+    EXECUTE format('ALTER TABLE %s ${command} TRIGGER %I', t.relation, t.tgname);
   END LOOP;
 END $$`;
 
@@ -120,15 +122,26 @@ export async function openCopy(template: ScratchDb) {
     /** Every tenant table of the catalog; `only` one of them is judged. */
     const asRuntime = executors(runtime, 'app_runtime');
     const asAuth = executors(auth, 'app_auth');
-    const options = async (only?: string): Promise<BehaviourOptions> => ({
+    const options = async (
+      only?: string,
+      factories: RowFactories = rowFactories,
+    ): Promise<BehaviourOptions> => ({
+      factories,
       ...asRuntime,
+      enforceForeignKeys: async (on) => {
+        await superuser.query(foreignKeyTriggers(on ? 'ENABLE' : 'DISABLE'));
+      },
       tables: (await audit()).tenantTables,
       tenants,
       ...(only !== undefined && { only }),
     });
-    const indirect = async (only?: string, globalResults?: readonly GlobalResult[]) =>
+    const indirect = async (
+      only?: string,
+      globalResults?: readonly GlobalResult[],
+      factories?: RowFactories,
+    ) =>
       runIndirectAccess({
-        ...(await options(only)),
+        ...(await options(only, factories)),
         roles: [
           { role: 'app_runtime', runWith: asRuntime.runWith },
           { role: 'app_auth', runWith: asAuth.runWith },
@@ -136,8 +149,8 @@ export async function openCopy(template: ScratchDb) {
         ...(globalResults !== undefined && { globalResults }),
       });
     /** The whole behaviour suite, by part. */
-    const behaviour = async (only?: string) => {
-      const base = await options(only);
+    const behaviour = async (only?: string, factories?: RowFactories) => {
+      const base = await options(only, factories);
       const roles = [
         { ...base, role: 'app_owner', runRole: transactions(owner) },
         { ...base, role: 'app_auth', runRole: transactions(auth) },
@@ -146,10 +159,9 @@ export async function openCopy(template: ScratchDb) {
         runtime: await runPolicyBehaviour(base),
         owner: await runRoleBehaviour(roles[0]),
         auth: await runRoleBehaviour(roles[1]),
-        indirect: await indirect(only),
+        indirect: await indirect(only, undefined, factories),
       };
     };
-    await superuser.query(WITHOUT_FOREIGN_KEYS);
     const problems = await populate(await options());
     if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
     return {

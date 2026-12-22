@@ -15,7 +15,8 @@ import {
 import { auditCatalog, type Violation } from '../../src/leak-gate/catalog.ts';
 import { migratedDatabase, sampleRoot, type Database } from './database.ts';
 
-const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
+const SETTING = `nullif(current_setting('app.tenant_id', true), '')::uuid`;
+const TENANT = `tenant_id = (SELECT ${SETTING})`;
 const SAMPLE = 'app.leak_sample';
 const CHILD = 'app.leak_sample_child';
 
@@ -252,6 +253,53 @@ const RED: Red[] = [
     owner: `ALTER TABLE ${CHILD} ADD CONSTRAINT late FOREIGN KEY (tenant_id, parent_id)
               REFERENCES ${SAMPLE} (tenant_id, id) NOT VALID`,
     expected: only('composite-fk', `${CHILD}.late`),
+  },
+  // Referential actions run without row-level security: a deleted parent would hand the row over.
+  ...[
+    ['a fixed tenant', `'00000000-0000-4000-8000-000000000001'`],
+    ['another setting', `current_setting('app.other', true)::uuid`],
+  ].map(([source = '', value = '']): Red => ({
+    name: `SET DEFAULT with ${source}`,
+    owner: `ALTER TABLE ${CHILD} ALTER tenant_id SET DEFAULT ${value},
+              ADD CONSTRAINT moving FOREIGN KEY (tenant_id, parent_id)
+              REFERENCES ${SAMPLE} (tenant_id, id) ON DELETE SET DEFAULT`,
+    expected: [
+      ['fk-action', `${CHILD}.moving`],
+      ['tenant-column', CHILD],
+    ],
+  })),
+  ...[
+    'ON DELETE SET DEFAULT',
+    'ON DELETE SET NULL',
+    'ON DELETE SET NULL (tenant_id, parent_id)',
+    'ON UPDATE SET NULL',
+    'ON UPDATE SET DEFAULT',
+  ].map((action): Red => ({
+    name: `tenant_id written ${action}`,
+    owner: `ALTER TABLE ${CHILD} ADD CONSTRAINT moving FOREIGN KEY (tenant_id, parent_id)
+              REFERENCES ${SAMPLE} (tenant_id, id) ${action}`,
+    expected: only('fk-action', `${CHILD}.moving`),
+  })),
+  {
+    name: 'a tenant_id default to a fixed tenant',
+    owner: `ALTER TABLE ${SAMPLE} ALTER tenant_id
+              SET DEFAULT '00000000-0000-4000-8000-000000000001'`,
+    expected: only('tenant-column', SAMPLE),
+  },
+  {
+    name: 'a tenant_id default without NULLIF',
+    owner: `ALTER TABLE ${SAMPLE} ALTER tenant_id
+              SET DEFAULT current_setting('app.tenant_id', true)::uuid`,
+    expected: only('tenant-column', SAMPLE),
+  },
+  {
+    name: 'a tenant_id default with a custom operator',
+    owner: `CREATE FUNCTION app.never(text, text) RETURNS boolean LANGUAGE sql RETURN false;
+            CREATE OPERATOR app.= (LEFTARG = text, RIGHTARG = text, FUNCTION = app.never);
+            SET search_path = app, pg_catalog;
+            ALTER TABLE ${SAMPLE} ALTER tenant_id SET DEFAULT ${SETTING};
+            RESET search_path`,
+    expected: only('tenant-column', SAMPLE),
   },
   {
     name: 'a custom operator hidden inside the printed policy',
@@ -622,6 +670,48 @@ describe('the sample schema', () => {
     const { tenantTables, violations } = await database.audit();
     expect(violations).toEqual([]);
     expect(tenantTables).toHaveLength(4);
+  });
+});
+
+describe('green: tenant_id and foreign keys', () => {
+  it('the canonical default, spelled in any way', async () => {
+    await database.owner.query(`
+      ALTER TABLE ${SAMPLE} ALTER tenant_id SET DEFAULT ${SETTING};
+      ALTER TABLE ${CHILD} ALTER tenant_id
+        SET DEFAULT CAST(NULLIF(pg_catalog.current_setting('app.tenant_id', TRUE), '') AS uuid)`);
+    expect((await database.audit()).violations).toEqual([]);
+  });
+
+  it.each([
+    'ON DELETE SET NULL (parent_id)',
+    'ON DELETE SET DEFAULT (parent_id)',
+    'ON DELETE CASCADE',
+    'ON DELETE CASCADE ON UPDATE CASCADE',
+    'ON DELETE RESTRICT ON UPDATE RESTRICT',
+  ])('a composite key with %s', async (action) => {
+    await database.owner.query(
+      `ALTER TABLE ${CHILD} ADD CONSTRAINT good FOREIGN KEY (tenant_id, parent_id)
+         REFERENCES ${SAMPLE} (tenant_id, id) ${action}`,
+    );
+    expect((await database.audit()).violations).toEqual([]);
+  });
+
+  it('no entry exempts a default or an action', async () => {
+    await database.owner.query(`
+      ALTER TABLE ${CHILD} ALTER tenant_id SET DEFAULT gen_random_uuid(),
+        ADD CONSTRAINT moving FOREIGN KEY (tenant_id, parent_id)
+          REFERENCES ${SAMPLE} (tenant_id, id) ON DELETE SET DEFAULT`);
+    const privileges = {
+      app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      app_auth: [],
+    };
+    const { violations } = await database.audit([
+      ...ALLOWLIST,
+      { object: CHILD, exempts: ['tenant-column'], reason: 'x', privileges },
+    ]);
+    expect(pairs(violations)).toEqual(
+      expect.arrayContaining([`fk-action ${CHILD}.moving`, `tenant-column ${CHILD}`]),
+    );
   });
 });
 

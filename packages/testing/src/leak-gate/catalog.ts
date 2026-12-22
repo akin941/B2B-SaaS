@@ -396,6 +396,13 @@ function judgeTable(
   else if (relation.tenantType !== 'uuid') {
     add('tenant-column', key, `tenant_id is ${relation.tenantType}, not uuid`);
   } else if (!relation.tenantNotNull) add('tenant-column', key, 'tenant_id is not NOT NULL');
+  // Referential actions write the default without row-level security, and so may an INSERT
+  // through a policy that is not the tenant's: any other value is a way into another tenant.
+  const { tenantDefault, tenantDefaultCode } = relation;
+  if (tenantDefault !== null && (tenantDefault !== catalog.canonicalDefault || tenantDefaultCode)) {
+    const why = tenantDefaultCode ? ', with code of the application' : '';
+    add('tenant-column', key, `tenant_id has the default ${tenantDefault}${why}`, true);
+  }
   if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
   if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
 
@@ -505,6 +512,15 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
 
   // A table is global only when an entry says so.
   for (const key of catalog.foreignKeys) {
+    // Whatever it refers to: the action runs without row-level security.
+    if (key.setsTenant) {
+      add(
+        'fk-action',
+        key.key,
+        'ON DELETE or ON UPDATE sets tenant_id to its default or NULL',
+        true,
+      );
+    }
     if (inLibrary(key.schema) || inLibrary(key.targetSchema)) {
       // A library's schema and the rest of the database never reference each other.
       if (key.schema !== key.targetSchema) {

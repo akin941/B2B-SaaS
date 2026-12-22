@@ -16,6 +16,7 @@ import {
   type Check,
   type Finding,
 } from '../../src/leak-gate/bench.ts';
+import { rowFactories, type RowFactories } from '../../src/leak-gate/rows.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
 
 const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
@@ -50,6 +51,8 @@ interface Mutation {
   mutate: (table: string, more: Subject) => string;
   revert: (table: string, more: Subject) => string;
   superuser?: true;
+  /** Adds the column `elsewhere`: the row factory must fill it with a row of the other table. */
+  refers?: true;
   /** The catalog rule that reports the table (or, for code, the object), or null if none does. */
   catalog: RuleId | null;
   /** Exactly the checks of the behaviour suite that report it. A part not named stays green. */
@@ -139,17 +142,6 @@ const LIMITS: readonly Mutation[] = [
        USING (tenant_id = coalesce(nullif(current_setting('app.tenant_id', true), '')::uuid,
                                    '00000000-0000-4000-8000-000000000001'))`,
     ),
-    behaviour: {},
-  },
-  {
-    name: 'limit: foreign key without tenant_id, which tells whether a row exists',
-    mutate: (table, { other, otherKey }) =>
-      `ALTER TABLE ${other} ADD CONSTRAINT global_key UNIQUE (${otherKey});
-       ALTER TABLE ${table} ADD COLUMN elsewhere uuid REFERENCES ${other} (${otherKey})`,
-    revert: (table, { other }) =>
-      `ALTER TABLE ${table} DROP COLUMN elsewhere;
-       ALTER TABLE ${other} DROP CONSTRAINT global_key`,
-    catalog: 'composite-fk',
     behaviour: {},
   },
 ];
@@ -337,20 +329,75 @@ const MUTATIONS: readonly Mutation[] = [
     grant: 'GRANT SELECT ON app.everything TO app_runtime',
     kind: 'MATERIALIZED VIEW app.everything',
   }),
+  // Fired by a tenant's own statement, with the rights of the function's owner. The same value each
+  // time: once a row has it, a second run shows nothing.
+  ...(['INSERT', 'UPDATE', 'DELETE'] as const).map((command): Mutation => {
+    const row = command === 'DELETE' ? 'OLD' : 'NEW';
+    return {
+      name: `trigger after ${command} that changes rows of other tenants`,
+      superuser: true,
+      mutate: (table) => `
+        ALTER TABLE ${table} ADD COLUMN touched boolean;
+        CREATE FUNCTION app.meddle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+          SET search_path = '' AS $$BEGIN
+            IF pg_catalog.pg_trigger_depth() = 1 THEN
+              UPDATE ${table} SET touched = true WHERE tenant_id <> ${row}.tenant_id;
+            END IF;
+            RETURN NULL;
+          END$$;
+        REVOKE EXECUTE ON FUNCTION app.meddle() FROM PUBLIC;
+        CREATE TRIGGER meddle AFTER ${command} ON ${table}
+          FOR EACH ROW EXECUTE FUNCTION app.meddle()`,
+      revert: (table) => `DROP FUNCTION app.meddle() CASCADE;
+                          ALTER TABLE ${table} DROP COLUMN touched`,
+      catalog: 'table-trigger',
+      behaviour: {
+        runtime:
+          command === 'INSERT'
+            ? ['side-effect']
+            : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
+      },
+    };
+  }),
+  // The key alone is not the tenant's: a row of one tenant can refer to a row of another, and the
+  // action of the key then runs on it, without row-level security.
+  ...['', 'ON DELETE CASCADE', 'ON DELETE SET NULL', 'ON UPDATE CASCADE'].map(
+    (action): Mutation => ({
+      name: `foreign key without tenant_id ${action}`.trim(),
+      refers: true,
+      mutate: (table, { other, otherKey }) =>
+        `ALTER TABLE ${other} ADD CONSTRAINT global_key UNIQUE (${otherKey});
+         ALTER TABLE ${table} ADD COLUMN elsewhere uuid REFERENCES ${other} (${otherKey}) ${action}`,
+      revert: (table, { other }) =>
+        `ALTER TABLE ${table} DROP COLUMN elsewhere;
+         ALTER TABLE ${other} DROP CONSTRAINT global_key`,
+      catalog: 'composite-fk',
+      behaviour: { runtime: ['foreign-reference'] },
+    }),
+  ),
   {
-    // Fired by a tenant's own UPDATE, with the rights of the function's owner.
-    name: 'trigger that changes rows of other tenants',
-    superuser: true,
-    mutate: (table) => `
-      CREATE FUNCTION app.meddle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
-        SET search_path = '' AS $$BEGIN
-          DELETE FROM ${table} WHERE tenant_id <> NEW.tenant_id; RETURN NEW;
-        END$$;
-      REVOKE EXECUTE ON FUNCTION app.meddle() FROM PUBLIC;
-      CREATE TRIGGER meddle AFTER UPDATE ON ${table} FOR EACH ROW EXECUTE FUNCTION app.meddle()`,
-    revert: () => 'DROP FUNCTION app.meddle() CASCADE',
-    catalog: 'table-trigger',
-    behaviour: { runtime: ['side-effect', 'foreign-update'] },
+    // Another tenant cannot refer to the row, but its own tenant loses it when the parent goes.
+    // The table's own references are dropped, and stay so: one that the default tenant cannot
+    // satisfy would refuse the action by luck.
+    name: 'foreign key that gives rows away',
+    refers: true,
+    mutate: (table, { other, otherKey }) =>
+      `DO $$
+       DECLARE k record;
+       BEGIN
+         FOR k IN SELECT conname FROM pg_constraint
+                  WHERE contype = 'f' AND conrelid = '${table}'::regclass
+         LOOP
+           EXECUTE format('ALTER TABLE ${table} DROP CONSTRAINT %I', k.conname);
+         END LOOP;
+       END $$;
+       ALTER TABLE ${table} ALTER tenant_id SET DEFAULT '00000000-0000-4000-8000-000000000001',
+         ADD COLUMN elsewhere uuid,
+         ADD FOREIGN KEY (tenant_id, elsewhere) REFERENCES ${other} (tenant_id, ${otherKey})
+           ON DELETE SET DEFAULT`,
+    revert: (table) => `ALTER TABLE ${table} ALTER tenant_id DROP DEFAULT, DROP COLUMN elsewhere`,
+    catalog: 'fk-action',
+    behaviour: { runtime: ['foreign-reference'] },
   },
   {
     // The error on a value that is in use tells one tenant about another's rows.
@@ -446,15 +493,42 @@ function caught(name: string, table: string, detector: string, findings: readonl
 }
 
 // The databases are separate and no case changes a role, so the cases do not disturb each other.
+/** The row factories, with that of the table filling `elsewhere` as well. */
+function referring(table: string, { other, otherKey }: Subject): RowFactories {
+  const [factory, target] = [rowFactories.get(table), rowFactories.get(other)];
+  if (!factory || !target) throw new Error('no row factory');
+  return new Map([
+    ...rowFactories,
+    [
+      table,
+      {
+        ...factory,
+        row: async (tx, tenantId) => {
+          const { values, change } = await factory.row(tx, tenantId);
+          const parent = (await target.row(tx, tenantId)).values;
+          const columns = ['tenant_id', ...Object.keys(parent)].map(quote).join(', ');
+          const places = Object.keys(parent).map((_, i) => `, $${String(i + 2)}`);
+          await tx.query(`INSERT INTO ${other} (${columns}) VALUES ($1${places.join('')})`, [
+            tenantId,
+            ...Object.values(parent),
+          ]);
+          return { values: { ...values, elsewhere: parent[otherKey.replaceAll('"', '')] }, change };
+        },
+      },
+    ],
+  ]);
+}
+
 describe.concurrent('a break of isolation', () => {
   it.each(CASES)('$name: $table', async (one) => {
-    const { name, mutate, revert, superuser, catalog, behaviour, table, subject } = one;
+    const { name, mutate, revert, superuser, refers, catalog, behaviour, table, subject } = one;
     await withCopy(async (copy) => {
       const client = superuser ? copy.superuser : copy.owner;
 
       await client.query(mutate(table, subject));
       const { violations } = await copy.audit();
-      const broken = await copy.behaviour(table);
+      const factories = refers && referring(table, subject);
+      const broken = await copy.behaviour(table, factories);
       for (const part of PARTS) {
         const { findings } = broken[part];
         caught(name, table, part, findings);
@@ -529,6 +603,30 @@ describe.concurrent('a break of isolation', () => {
       });
     },
   );
+
+  it.each(
+    tables.flatMap(({ table }) =>
+      ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map(
+        (action) => ({ table, action }),
+      ),
+    ),
+  )('is not reported for a correct foreign key $action: $table', async ({ table, action }) => {
+    await withCopy(async (copy) => {
+      const subject = CASES.find((one) => one.table === table)?.subject;
+      if (!subject) throw new Error('no case for the table');
+      await copy.owner.query(
+        `ALTER TABLE ${table} ADD COLUMN elsewhere uuid,
+           ADD FOREIGN KEY (tenant_id, elsewhere)
+             REFERENCES ${subject.other} (tenant_id, ${subject.otherKey}) ${action}`,
+      );
+      expect((await copy.audit()).violations).toEqual([]);
+      const { runtime } = await copy.behaviour(table, referring(table, subject));
+      expect(runtime.findings).toEqual([]);
+      // A factory that leaves the reference empty would prove nothing about it.
+      const empty = await runPolicyBehaviour(await copy.options(table));
+      expect(checksOf(empty.findings)).toEqual(['invalid-factory']);
+    });
+  });
 
   it('a new table without a policy and without a row factory', async () => {
     await withCopy(async (copy) => {

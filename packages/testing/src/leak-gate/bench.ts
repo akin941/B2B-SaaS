@@ -40,6 +40,7 @@ export const CHECKS = [
   // An own statement that reaches or reveals them on the side.
   'side-effect',
   'shared-key',
+  'foreign-reference',
   // No usable context.
   'no-context-select',
   'no-context-update',
@@ -76,6 +77,8 @@ export interface BehaviourOptions {
   runWith: RunWith;
   /** As `app_runtime`, without a context, on a session that has served tenants before. */
   runUnset: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
+  /** Turns the enforcement of every foreign key in this scratch database on or off. */
+  enforceForeignKeys: (on: boolean) => Promise<void>;
   /** Every one from `auditCatalog`, never written by hand. */
   tables: readonly TableRef[];
   /**
@@ -164,6 +167,7 @@ export type Refusal =
   | 'target' // MERGE met a row that the policy does not let it change
   | 'denied' // no privilege
   | 'malformed' // the setting is no UUID
+  | 'reference' // a foreign key does not find the row
   | 'copy-refused'; // COPY FROM is not possible where row-level security applies
 
 export type Outcome = { rows: number } | { refused: Refusal | 'other'; text: string };
@@ -174,6 +178,7 @@ const REFUSALS: readonly [Refusal, string, RegExp][] = [
   ['target', '42501', /^target row violates row-level security policy/],
   ['denied', '42501', /^permission denied for /],
   ['malformed', '22P02', /^invalid input syntax for type uuid/],
+  ['reference', '23503', /violates (foreign key|RESTRICT setting of foreign key) constraint/],
   ['copy-refused', '0A000', /^COPY FROM not supported with row-level security/],
 ];
 
@@ -377,6 +382,7 @@ export async function eachTable(
   for (const name of factories.keys()) {
     if (!names.includes(name)) add('stale-factory', name, 'a row factory for no tenant table');
   }
+  await options.enforceForeignKeys(false);
   // Those of the tables to judge come up again below.
   for (const [name, problem] of await populate(options)) {
     if (!judged.some((ref) => tableName(ref) === name)) add('invalid-factory', name, problem);

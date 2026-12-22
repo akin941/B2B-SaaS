@@ -42,6 +42,7 @@ export type RuleId =
   | 'unknown-role'
   | 'unknown-grantee'
   | 'exact-privileges'
+  | 'fk-action'
   | 'library-schema'
   | 'language'
   | 'unknown-relation'

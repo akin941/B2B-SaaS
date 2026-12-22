@@ -29,7 +29,7 @@ Tablo sahibi ve süper kullanıcı RLS'i atlayabildiği için uygulama bu kimlik
 - `app_owner`'ın `app` şemasındaki tablo varsayılanı **view ve materialized view**'ları da kapsar; bunlarda RLS tanımlanamaz. İlk uygulama nesnesinden önce katalog kapısı (H-09) kurulmuş olmalıdır; migration kayıt tablosuna (H-07) `app_runtime` erişememelidir.
 - `app_owner`'ın açtığı fonksiyonlar açıkça `GRANT` edilmeden çalıştırılamaz.
 - Uygulama rolleri large object oluşturamaz ve yazamaz; `postgres` ve `template1` veritabanlarına bağlanamaz.
-- `assertRuntimeRole` yetkileri, sahiplikleri ve kayıtlı rol/veritabanı ayarlarını da denetler; beklenen ayarlar `allowedRoleSettings` ile `ad=değer` olarak verilir.
+- `assertRuntimeRole` yetkileri, sahiplikleri ve kayıtlı rol/veritabanı ayarlarını da denetler; beklenen ayarlar `allowedRoleSettings` ile `ad=değer` olarak verilir. `app.*`, `row_security`, `role`, `session_authorization` ve `search_path` hiçbir zaman izin listesine alınamaz.
 - `app_runtime` kendi üzerinde bazı ayarları (`search_path`, `statement_timeout` …) kalıcı yapabilir ve parolasını değiştirebilir (PostgreSQL davranışı); `app.*` varsayılanı ise reddedilir.
 
 ### Pooler neyi garanti eder

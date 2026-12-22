@@ -60,32 +60,40 @@ export class RuntimeRoleError extends Error {
   }
 }
 
+// The caller's search_path must not be able to redirect anything here, so every relation, function,
+// type and operator names pg_catalog (keywords such as current_user cannot be redirected).
 // Memberships are followed whatever their INHERIT or SET options: an admin option could widen them.
 const QUERY = `
 WITH RECURSIVE reachable(oid) AS (
-  SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+  SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname OPERATOR(pg_catalog.=) current_user
   UNION
-  SELECT m.roleid FROM pg_catalog.pg_auth_members m JOIN reachable x ON m.member = x.oid
+  SELECT m.roleid FROM pg_catalog.pg_auth_members m JOIN reachable x
+    ON m.member OPERATOR(pg_catalog.=) x.oid
 ),
 roles AS (
-  SELECT r.* FROM pg_catalog.pg_roles r JOIN reachable x ON x.oid = r.oid
+  SELECT r.* FROM pg_catalog.pg_roles r JOIN reachable x ON x.oid OPERATOR(pg_catalog.=) r.oid
 ),
 me AS (
-  SELECT r.oid, r.rolname FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
+  SELECT r.oid, r.rolname FROM pg_catalog.pg_roles r
+  WHERE r.rolname OPERATOR(pg_catalog.=) current_user
 ),
 db AS (
-  SELECT d.oid, d.datdba FROM pg_catalog.pg_database d WHERE d.datname = current_database()
+  SELECT d.oid, d.datdba FROM pg_catalog.pg_database d
+  WHERE d.datname OPERATOR(pg_catalog.=) pg_catalog.current_database()
 ),
 app_schema AS (
-  SELECT n.oid, n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname = $1
+  SELECT n.oid, n.nspowner FROM pg_catalog.pg_namespace n WHERE n.nspname OPERATOR(pg_catalog.=) $1
 ),
 logins(name) AS (
-  SELECT session_user::text
+  SELECT session_user::pg_catalog.text
   -- SET SESSION AUTHORIZATION changes session_user; the two below keep the original login.
-  UNION SELECT a.usename::text FROM pg_catalog.pg_stat_activity a WHERE a.pid = pg_backend_pid()
+  UNION SELECT a.usename::pg_catalog.text FROM pg_catalog.pg_stat_activity a
+    WHERE a.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()
   -- With password authentication the identity is the role name; other methods may map it.
-  UNION SELECT substr(system_user, strpos(system_user, ':') + 1)
-    WHERE split_part(system_user, ':', 1) IN ('scram-sha-256', 'md5', 'password')
+  UNION SELECT pg_catalog.substr(system_user,
+    pg_catalog.strpos(system_user, ':') OPERATOR(pg_catalog.+) 1)
+    WHERE pg_catalog.split_part(system_user, ':', 1) OPERATOR(pg_catalog.=)
+      ANY (ARRAY['scram-sha-256', 'md5', 'password'])
 ),
 violations(property, role) AS (
   SELECT 'superuser', rolname FROM roles WHERE rolsuper
@@ -95,93 +103,130 @@ violations(property, role) AS (
   UNION ALL SELECT 'replication', rolname FROM roles WHERE rolreplication
   UNION ALL
   SELECT 'owns-schema', rolname FROM roles
-    WHERE EXISTS (SELECT FROM app_schema s WHERE s.nspowner = roles.oid)
+    WHERE EXISTS (SELECT FROM app_schema s WHERE s.nspowner OPERATOR(pg_catalog.=) roles.oid)
   UNION ALL
   SELECT 'owns-relation', rolname FROM roles
-    WHERE EXISTS (SELECT FROM pg_catalog.pg_class c JOIN app_schema s ON c.relnamespace = s.oid
-                  WHERE c.relowner = roles.oid)
+    WHERE EXISTS (SELECT FROM pg_catalog.pg_class c JOIN app_schema s
+                  ON c.relnamespace OPERATOR(pg_catalog.=) s.oid
+                  WHERE c.relowner OPERATOR(pg_catalog.=) roles.oid)
   UNION ALL
   SELECT 'owns-function', rolname FROM roles
-    WHERE EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN app_schema s ON p.pronamespace = s.oid
-                  WHERE p.proowner = roles.oid)
+    WHERE EXISTS (SELECT FROM pg_catalog.pg_proc p JOIN app_schema s
+                  ON p.pronamespace OPERATOR(pg_catalog.=) s.oid
+                  WHERE p.proowner OPERATOR(pg_catalog.=) roles.oid)
   UNION ALL
-  SELECT 'owns-database', rolname FROM roles JOIN db ON db.datdba = roles.oid
+  SELECT 'owns-database', rolname FROM roles JOIN db ON db.datdba OPERATOR(pg_catalog.=) roles.oid
   -- Anything owned anywhere in the cluster, whatever its kind.
   UNION ALL
   SELECT 'owns-object', rolname FROM roles
     WHERE EXISTS (SELECT FROM pg_catalog.pg_shdepend d
-                  WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass
-                    AND d.refobjid = roles.oid AND d.deptype = 'o')
+                  WHERE d.refclassid OPERATOR(pg_catalog.=) 'pg_catalog.pg_authid'::pg_catalog.regclass
+                    AND d.refobjid OPERATOR(pg_catalog.=) roles.oid
+                    AND d.deptype OPERATOR(pg_catalog.=) 'o')
   -- Row-level security does not restrict TRUNCATE or foreign-key checks. Effective privileges,
   -- so PUBLIC and inherited grants count.
   UNION ALL
-  SELECT DISTINCT lower(p.name) || '-privilege', roles.rolname
+  SELECT DISTINCT pg_catalog.lower(p.name) OPERATOR(pg_catalog.||) '-privilege', roles.rolname
     FROM roles
     CROSS JOIN app_schema s
     JOIN pg_catalog.pg_class c
-      ON c.relnamespace = s.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      ON c.relnamespace OPERATOR(pg_catalog.=) s.oid
+     AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_catalog."char"[])
     CROSS JOIN (VALUES ('TRUNCATE'), ('TRIGGER'), ('REFERENCES'), ('MAINTAIN')) AS p(name)
-    WHERE CASE p.name
+    WHERE CASE
             -- Also granted column by column.
-            WHEN 'REFERENCES' THEN has_any_column_privilege(roles.oid, c.oid, p.name)
-            ELSE has_table_privilege(roles.oid, c.oid, p.name)
+            WHEN p.name OPERATOR(pg_catalog.=) 'REFERENCES'
+              THEN pg_catalog.has_any_column_privilege(roles.oid, c.oid, p.name)
+            ELSE pg_catalog.has_table_privilege(roles.oid, c.oid, p.name)
           END
   UNION ALL
-  SELECT 'create-in-' || n.nspname, roles.rolname
-    FROM roles JOIN pg_catalog.pg_namespace n ON n.nspname IN ($1, 'public')
-    WHERE has_schema_privilege(roles.oid, n.oid, 'CREATE')
+  SELECT 'create-in-' OPERATOR(pg_catalog.||) n.nspname, roles.rolname
+    FROM roles JOIN pg_catalog.pg_namespace n ON n.nspname OPERATOR(pg_catalog.=) ANY (ARRAY[$1, 'public'])
+    WHERE pg_catalog.has_schema_privilege(roles.oid, n.oid, 'CREATE')
   UNION ALL
   SELECT 'create-in-database', rolname FROM roles JOIN db
-    ON has_database_privilege(roles.oid, db.oid, 'CREATE')
+    ON pg_catalog.has_database_privilege(roles.oid, db.oid, 'CREATE')
   -- No parameter is granted by default, so any entry is a deliberate widening.
   UNION ALL
   SELECT DISTINCT 'parameter-privilege', roles.rolname
     FROM pg_catalog.pg_parameter_acl p
-    CROSS JOIN LATERAL aclexplode(p.paracl) a
-    JOIN roles ON a.grantee = roles.oid
+    CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
+    JOIN roles ON a.grantee OPERATOR(pg_catalog.=) roles.oid
   UNION ALL
   SELECT DISTINCT 'parameter-privilege', current_user
     FROM pg_catalog.pg_parameter_acl p
-    CROSS JOIN LATERAL aclexplode(p.paracl) a
-    WHERE a.grantee = 0
+    CROSS JOIN LATERAL pg_catalog.aclexplode(p.paracl) a
+    WHERE a.grantee OPERATOR(pg_catalog.=) 0
   UNION ALL
   SELECT DISTINCT 'server-file-function', roles.rolname
     FROM roles
     JOIN pg_catalog.pg_proc f
-      ON f.pronamespace = 'pg_catalog'::regnamespace
-     AND f.proname IN ('pg_read_file', 'pg_read_binary_file', 'pg_ls_dir', 'pg_stat_file',
-                       'lo_import', 'lo_export')
-    WHERE has_function_privilege(roles.oid, f.oid, 'EXECUTE')
+      ON f.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace
+     AND f.proname OPERATOR(pg_catalog.=) ANY (ARRAY['pg_read_file', 'pg_read_binary_file', 'pg_ls_dir',
+                               'pg_stat_file', 'lo_import', 'lo_export'])
+    WHERE pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
   UNION ALL
   SELECT 'authid-read', rolname FROM roles
-    WHERE has_any_column_privilege(roles.oid, 'pg_catalog.pg_authid'::regclass, 'SELECT')
+    WHERE pg_catalog.has_any_column_privilege(roles.oid, 'pg_catalog.pg_authid'::pg_catalog.regclass, 'SELECT')
   -- Predefined roles carry powers (server programs and files, all data) that no attribute shows.
-  UNION ALL SELECT 'predefined-role', rolname FROM roles WHERE starts_with(rolname, 'pg_')
+  UNION ALL SELECT 'predefined-role', rolname FROM roles WHERE pg_catalog.starts_with(rolname, 'pg_')
   -- After SET ROLE or SET SESSION AUTHORIZATION the session can go back to the login role.
-  UNION ALL SELECT 'assumed-role', name FROM logins WHERE name <> current_user
+  UNION ALL SELECT 'assumed-role', name FROM logins WHERE name OPERATOR(pg_catalog.<>) current_user
   -- Without the schema the ownership checks would pass by finding nothing.
   UNION ALL SELECT 'schema-missing', current_user WHERE NOT EXISTS (SELECT FROM app_schema)
-)
-,
+),
 -- Stored defaults that apply to this role or in this database: a planted one outlives the
 -- session and is what a connection reset restores.
 settings(property, role, detail) AS (
-  SELECT DISTINCT 'role-setting', current_user::text, split_part(c.entry, '=', 1)
+  SELECT DISTINCT 'role-setting', current_user::pg_catalog.text, pg_catalog.split_part(c.entry, '=', 1)
   FROM pg_catalog.pg_db_role_setting s
   CROSS JOIN me
   CROSS JOIN db
-  CROSS JOIN LATERAL unnest(s.setconfig) AS c(entry)
-  WHERE (s.setrole = me.oid OR (s.setrole = 0 AND s.setdatabase = 0) OR s.setdatabase = db.oid)
-    AND c.entry <> ALL ($2::text[])
+  CROSS JOIN LATERAL pg_catalog.unnest(s.setconfig) AS c(entry)
+  WHERE (s.setrole OPERATOR(pg_catalog.=) 0 OR s.setrole OPERATOR(pg_catalog.=) me.oid)
+    AND (s.setdatabase OPERATOR(pg_catalog.=) 0 OR s.setdatabase OPERATOR(pg_catalog.=) db.oid)
+    AND NOT EXISTS (
+      SELECT FROM pg_catalog.unnest($2::pg_catalog.text[]) AS allowed(entry)
+      WHERE allowed.entry OPERATOR(pg_catalog.=) c.entry
+    )
 ),
 failed(property, role, detail) AS (
-  SELECT property, role::text, NULL::text FROM violations
+  SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
   UNION ALL SELECT property, role, detail FROM settings
 )
 SELECT current_user AS current_role, f.property, f.role, f.detail
 FROM (SELECT) AS one LEFT JOIN failed f ON true
 ORDER BY f.property, f.role, f.detail
 `;
+
+/** `allowedRoleSettings` is malformed or lists a setting that may never be allowed. */
+export class AllowedRoleSettingsError extends Error {
+  override readonly name = 'AllowedRoleSettingsError';
+}
+
+/** Settings that decide which tenant or role a query runs as, or what its names resolve to. */
+const NEVER_ALLOWED = ['row_security', 'role', 'session_authorization', 'search_path'];
+const SETTING = /^([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*)=/;
+
+/** A copy of the option, or a throw. Messages carry names only, never values. */
+function checkedSettings(option: unknown): string[] {
+  if (!Array.isArray(option)) {
+    throw new AllowedRoleSettingsError('allowedRoleSettings must be an array');
+  }
+  // `Array.from` turns holes into `undefined`; `every` and `map` would skip them.
+  return Array.from(option as unknown[], (entry, index) => {
+    const name = typeof entry === 'string' ? SETTING.exec(entry)?.[1]?.toLowerCase() : undefined;
+    if (name === undefined) {
+      throw new AllowedRoleSettingsError(
+        `allowedRoleSettings[${String(index)}] must be a "name=value" string`,
+      );
+    }
+    if (name.startsWith('app.') || NEVER_ALLOWED.includes(name)) {
+      throw new AllowedRoleSettingsError(`Setting "${name}" may never be allowed`);
+    }
+    return entry as string;
+  });
+}
 
 interface Row {
   current_role: string;
@@ -193,13 +238,15 @@ interface Row {
 /**
  * Throws `RuntimeRoleError`, naming every failed property, unless the current role is safe.
  * `allowedRoleSettings` lists the stored settings the deployment expects, each as the exact
- * `name=value` entry of `pg_db_role_setting`.
+ * `name=value` entry of `pg_db_role_setting`. `app.*`, `row_security`, `role`,
+ * `session_authorization` and `search_path` can never be listed (`AllowedRoleSettingsError`).
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
   allowedRoleSettings: readonly string[] = [],
 ): Promise<void> {
-  const { rows: result } = await client.query(QUERY, [APP_SCHEMA, allowedRoleSettings]);
+  const allowed = checkedSettings(allowedRoleSettings);
+  const { rows: result } = await client.query(QUERY, [APP_SCHEMA, allowed]);
   const rows = result as Row[];
   const [first] = rows;
   // No row at all means the catalog was not really queried: fail closed.

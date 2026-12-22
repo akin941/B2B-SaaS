@@ -1,7 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { assertRuntimeRole, RuntimeRoleError, type RoleViolation } from '../src/index.ts';
+import {
+  AllowedRoleSettingsError,
+  assertRuntimeRole,
+  RuntimeRoleError,
+  type RoleViolation,
+} from '../src/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
@@ -85,6 +90,22 @@ describe('assertRuntimeRole passes', () => {
     } finally {
       await client.end();
     }
+  });
+});
+
+describe('assertRuntimeRole ignores settings that never apply to the session', () => {
+  it('of another role in this database', async () => {
+    const other = await temporaryRole('other_role');
+    const role = await temporaryRole('bystander');
+    await admin.query(`ALTER ROLE ${other} IN DATABASE aibos SET lock_timeout = '5000'`);
+    expect(await violationsOfLogin(role)).toEqual([]);
+  });
+
+  it('of this role in another database', async () => {
+    const role = await temporaryRole('elsewhere');
+    const database = await temporaryDatabase('elsewhere_db');
+    await admin.query(`ALTER ROLE ${role} IN DATABASE ${database} SET lock_timeout = '5000'`);
+    expect(await violationsOfLogin(role)).toEqual([]);
   });
 });
 
@@ -266,15 +287,48 @@ describe('assertRuntimeRole fails', () => {
 
   it('for a setting stored on the role, unless the caller allows that exact value', async () => {
     const role = await temporaryRole('setting');
-    await admin.query(`ALTER ROLE ${role} SET app.tenant_id = 'planted'`);
-    const violation = { property: 'role-setting', role, detail: 'app.tenant_id' };
+    await admin.query(`ALTER ROLE ${role} SET lock_timeout = '5000'`);
+    const violation = { property: 'role-setting', role, detail: 'lock_timeout' };
     expect(await violationsOfLogin(role)).toEqual([violation]);
-    expect(await violationsOfLogin(role, { allowedRoleSettings: ['app.tenant_id=other'] })).toEqual(
-      [violation],
+    expect(await violationsOfLogin(role, { allowedRoleSettings: ['lock_timeout=1'] })).toEqual([
+      violation,
+    ]);
+    expect(await violationsOfLogin(role, { allowedRoleSettings: ['lock_timeout=5000'] })).toEqual(
+      [],
     );
-    expect(
-      await violationsOfLogin(role, { allowedRoleSettings: ['app.tenant_id=planted'] }),
-    ).toEqual([]);
+  });
+
+  it.each([
+    ['[null]', [null]],
+    ['null', null],
+    ['[undefined]', [undefined]],
+    ["['x', undefined]", ['x', undefined]],
+    ["['app.tenant_id=B']", ['app.tenant_id=B']],
+    ["['row_security=off']", ['row_security=off']],
+  ])('for a planted setting when allowedRoleSettings is %s', async (_name, allowed) => {
+    const role = await temporaryRole(`option${String(cleanups.length)}`);
+    await admin.query(`ALTER ROLE ${role} SET app.tenant_id = 'B'`);
+    await admin.query(`ALTER ROLE ${role} SET row_security = 'off'`);
+    const client = await connectAs({ user: role, password: secret });
+    try {
+      await expect(assertRuntimeRole(client, allowed as unknown as string[])).rejects.toThrow(
+        AllowedRoleSettingsError,
+      );
+    } finally {
+      await client.end();
+    }
+  });
+
+  it('for a setting stored for all roles', async () => {
+    const role = await temporaryRole('all_roles');
+    await admin.query("ALTER ROLE ALL SET lock_timeout = '5000'");
+    try {
+      expect(await violationsOfLogin(role)).toEqual([
+        { property: 'role-setting', role, detail: 'lock_timeout' },
+      ]);
+    } finally {
+      await admin.query('ALTER ROLE ALL RESET lock_timeout');
+    }
   });
 
   it('for a setting stored on the current database', async () => {
@@ -286,6 +340,36 @@ describe('assertRuntimeRole fails', () => {
       ]);
     } finally {
       await admin.query(`ALTER DATABASE aibos RESET app.${run}`);
+    }
+  });
+
+  it('even when search_path puts planted functions and operators first', async () => {
+    const role = await temporaryRole('shadowed');
+    const table = `app.${run}_shadowed`;
+    const schema = `${run}_evil`;
+    cleanups.push(`DROP TABLE IF EXISTS ${table}`, `DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.query(`CREATE TABLE ${table} (id int)`);
+    await admin.query(`GRANT TRUNCATE ON ${table} TO ${role}`);
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);
+    await admin.query(
+      `CREATE FUNCTION ${schema}.has_table_privilege(oid, oid, text) RETURNS boolean
+       LANGUAGE sql RETURN false`,
+    );
+    for (const type of ['name', 'oid']) {
+      await admin.query(
+        `CREATE FUNCTION ${schema}.never(${type}, ${type}) RETURNS boolean LANGUAGE sql RETURN false`,
+      );
+      await admin.query(
+        `CREATE OPERATOR ${schema}.= (LEFTARG = ${type}, RIGHTARG = ${type}, FUNCTION = ${schema}.never)`,
+      );
+    }
+    const client = await connectAs({ user: role, password: secret });
+    try {
+      await client.query(`SET search_path = ${schema}, pg_catalog`);
+      expect(await violationsOf(client)).toEqual([{ property: 'truncate-privilege', role }]);
+    } finally {
+      await client.end();
     }
   });
 

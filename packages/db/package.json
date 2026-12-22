@@ -13,6 +13,7 @@
     "test:db": "vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "kysely": "0.29.10",
     "pg": "8.23.1"
   },
   "devDependencies": {

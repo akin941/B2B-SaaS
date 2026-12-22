@@ -35,6 +35,7 @@ Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt �
 
 - `app_owner`: `app` şemasının sahibi; yalnız migration çalıştırır, pooler üzerinden bağlanamaz. Migration'ların yeni şema (`migrations` kayıt şeması dahil) açabilmesi için veritabanında `CREATE` yetkisi vardır.
 - `app_runtime`: uygulamanın bağlandığı rol. Hiçbir nesnenin sahibi ve hiçbir rolün üyesi değildir, RLS'i atlayamaz. `app_owner`'ın `app` şemasında açtığı tablolarda yalnız `SELECT, INSERT, UPDATE, DELETE` alır.
+- Hiçbir uygulama rolü `set_config`'i çalıştıramaz: tenant bir ayardır ve `SELECT` içinden ayar değiştirmenin tek yolu odur. Tenant transaction'ını `app.open_tenant_transaction` açar ([packages/db/README.md](../packages/db/README.md)); fonksiyon migration'da değil `database.sql`'dedir, çünkü yanındaki `REVOKE` superuser ister ve ikisi birlikte anlamlıdır. `SET LOCAL` utility deyimi ham bağlantıda herkese açıktır.
 - `app_auth`: tenant seçilmeden önceki giriş rolü. Şimdilik `app` şemasında hiçbir yetkisi yoktur.
 
 Tablo sahibi ve süper kullanıcı RLS'i atlayabildiği için uygulama bu kimliklerle çalışmaz; `packages/db` içindeki `assertRuntimeRole` bunu denetler. Bootstrap süper kullanıcısı yalnız ilk kurulum içindir (testler red durumlarını kurmak için kullanır).

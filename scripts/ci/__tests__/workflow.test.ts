@@ -215,10 +215,17 @@ function problems(files: Files): string[] {
   if (guardSteps[0]?.with?.['fetch-depth'] !== 0) found.push('promotion-guard: history');
   // Nothing of the pull request may be installed or run before the base copy of the guard.
   const tools = guardSteps[3];
+  const needed = [
+    'ref="$BASE_SHA"',
+    'show "$ref:pnpm-lock.yaml"',
+    'npm pack "typescript@$version" --ignore-scripts',
+    'openssl dgst -sha512 -binary "$archive"',
+    '"$actual" != "$expected"',
+    'touch tamper-tools/typescript-from-head',
+  ];
   if (
-    !tools?.run?.includes('ref="$BASE_SHA"') ||
-    !tools.run.includes('npm install --ignore-scripts') ||
-    !tools.run.includes('"typescript@$version"') ||
+    needed.some((text) => !tools?.run?.includes(text)) ||
+    /\b(npm (install|ci)|pnpm (install|i)\b|corepack)/.test(tools?.run ?? '') ||
     guardSteps.some((step) => step.uses?.startsWith('./')) ||
     check?.env?.['TAMPER_TYPESCRIPT_FROM'] !== '${{ runner.temp }}/tamper-tools'
   ) {
@@ -405,8 +412,29 @@ describe('workflow structure', () => {
     [
       'an install of the pull request in the guard',
       CI,
-      'npm install --ignore-scripts',
+      'npm pack "typescript@$version" --ignore-scripts --silent',
       'pnpm install',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a TypeScript archive that is not compared with the lockfile',
+      CI,
+      '"$actual" != "$expected"',
+      '"$actual" != "$actual"',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a hash from the checkout instead of the named commit',
+      CI,
+      'show "$ref:pnpm-lock.yaml"',
+      'show "HEAD:pnpm-lock.yaml"',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a head version that is not flagged',
+      CI,
+      'touch tamper-tools/typescript-from-head',
+      'true',
       'promotion-guard: typescript',
     ],
     [

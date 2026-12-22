@@ -249,12 +249,38 @@ describe('promotion-guard with test-tamper findings', () => {
     expect((await guard(harmless, {}, [needsOwner])).status).toBe(1);
   });
 
+  it('needs the approval when no result is given, as a runner from before the check does', async () => {
+    const { status, stderr } = await guard(harmless, unapproved, []);
+    expect(status).toBe(1);
+    expect(stderr).toContain('No test-tamper result was given');
+    const approved = await guard(harmless, {}, []);
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  it('shows what was weakened before the changed gate files, with level and counts', async () => {
+    const gate = Array.from({ length: 30 }, (_, i) => ({
+      rule: 'gate-file',
+      path: `a/${String(i)}`,
+      detail: 'changed',
+    }));
+    const lost = { rule: 'test-file-removed', path: 'z.test.ts', detail: 'deleted' };
+    const off = { rule: 'test-switched-off', path: 'zz.test.ts', detail: 'skip' };
+    const result = JSON.stringify({ hard: [off], needsOwner: [...gate, lost] });
+    const { stderr } = await guard(harmless, unapproved, [result]);
+    const listed = stderr.split('\n').filter((line) => line.startsWith('  - '));
+    expect(listed[0]).toContain('- hard test-switched-off "zz.test.ts"');
+    expect(listed[1]).toContain('- needs-owner test-file-removed "z.test.ts"');
+    expect(listed[2]).toContain('- needs-owner gate-file');
+    expect(stderr).toContain('needs-owner gate-file: 30');
+    expect(stderr).toContain('hard test-switched-off: 1');
+    expect(stderr).toContain('and 12 more');
+  });
+
   it('passes a change that is not critical and has no finding', async () => {
     expect((await guard(harmless, unapproved, [untouched, untouched])).status).toBe(0);
   });
 
   it.each<[string, (string | null)[]]>([
-    ['no result at all', []],
     ['a result file that is not there', [null]],
     ['an empty file', ['']],
     ['text that is not JSON', ['{']],
@@ -552,6 +578,80 @@ describe('the promotion guard steps of ci.yml', { timeout: 60_000 }, () => {
     );
     expect((await pr.unlabelled()).status).toBe(1);
     const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  /** The runner of the first version: it judged with the scripts of the checkout. */
+  const OLD_RUNNER = [
+    'set -euo pipefail',
+    'here="$(git rev-parse --show-toplevel)/scripts/ci"',
+    'work="$(mktemp -d)"',
+    'git diff --name-only "$BASE_SHA...$HEAD_SHA" |',
+    '  node "$here/classify-critical.ts" "$here/critical-paths.txt" > "$work/result.json"',
+    'node "$here/promotion-guard.ts" "$work/result.json"',
+    '',
+  ].join('\n');
+
+  it('can be approved although the runner of the base knows nothing of test-tamper', async () => {
+    const pr = change(
+      (repo) => {
+        repo.addScripts();
+        repo.write('scripts/ci/another.sh', 'true\n');
+      },
+      (repo) => {
+        repo.addScripts();
+        repo.write('scripts/ci/run-promotion-guard.sh', OLD_RUNNER);
+        rmSync(join(repo.dir, 'scripts/ci/test-tamper.ts'));
+      },
+    );
+    expect((await pr.unlabelled()).status).toBe(1);
+    const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  it.each([
+    ['classify-critical.ts', 'classify.ts'],
+    ['promotion-guard.ts', 'decide.ts'],
+  ])('can be approved in one step when %s is renamed', async (from, to) => {
+    const pr = change((repo) => {
+      const at = (name: string) => join(repo.dir, 'scripts/ci', name);
+      const runner = readFileSync(at('run-promotion-guard.sh'), 'utf8');
+      repo.write('scripts/ci/run-promotion-guard.sh', runner.replaceAll(from, to));
+      repo.write(`scripts/ci/${to}`, readFileSync(at(from), 'utf8'));
+      rmSync(at(from));
+    });
+    expect((await pr.unlabelled()).status).toBe(1);
+    const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  it('keeps the token from the test-tamper check', async () => {
+    const pr = change((repo) => {
+      repo.write(
+        'scripts/ci/test-tamper.ts',
+        [
+          "import { writeFileSync } from 'node:fs';",
+          "const at = process.argv.indexOf('--json');",
+          'const seen = process.env["GITHUB_TOKEN"] !== undefined;',
+          'const clean = JSON.stringify({ hard: [], needsOwner: [] });',
+          "writeFileSync(process.argv[at + 1] ?? '', seen ? '{}' : clean);",
+          '',
+        ].join('\n'),
+      );
+    });
+    const approved = await pr.approved();
+    expect(approved.status, approved.stderr).toBe(0);
+  });
+
+  it('needs the approval when TypeScript was not named by the base commit', async () => {
+    const tools = mkdtempSync(join(scratch, 'tools-'));
+    writeFileSync(join(tools, 'typescript-from-head'), '');
+    const pr = change(editModule);
+    const env = { TAMPER_TYPESCRIPT_FROM: tools };
+    const { status, stderr } = await pr.unlabelled(env);
+    expect(status).toBe(1);
+    expect(stderr).toContain('no TypeScript version on the base commit');
+    const approved = await pr.approved(env);
     expect(approved.status, approved.stderr).toBe(0);
   });
 

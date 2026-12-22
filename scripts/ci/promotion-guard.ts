@@ -1,7 +1,8 @@
 /**
  * Decides whether a change may be promoted to `main`.
  * argv[2]: file holding the JSON printed by classify-critical.
- * argv[3..]: files holding the JSON written by test-tamper, at least one.
+ * argv[3..]: files holding the JSON written by test-tamper. Without any, what test-tamper would
+ * find is unknown and the approval is needed: a runner from before that check calls this way.
  *
  * A change that is not critical and has no test-tamper finding passes. Any other change passes only
  * in the run that the approval itself triggered (`labeled` with `owner-approved`), so that an approval never covers
@@ -23,6 +24,7 @@ interface Classification {
 }
 
 interface Finding {
+  level: 'hard' | 'needs-owner';
   rule: string;
   path: string;
   detail: string;
@@ -106,8 +108,7 @@ function readClassification(file: string): Classification {
 
 /** The findings of all files; a missing or malformed one is an error, never "no finding". */
 function readFindings(files: string[]): Finding[] {
-  if (files.length === 0) throw new Error('no test-tamper result was given');
-  const isFinding = (value: unknown): value is Finding => {
+  const isFinding = (value: unknown): value is Omit<Finding, 'level'> => {
     const finding = value as Partial<Finding> | null;
     return [finding?.rule, finding?.path, finding?.detail].every(
       (text) => typeof text === 'string',
@@ -115,15 +116,37 @@ function readFindings(files: string[]): Finding[] {
   };
   const all = files.flatMap((file) => {
     const value = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown> | null;
-    return [value?.['hard'], value?.['needsOwner']].flatMap((list) => {
+    const lists = [
+      ['hard', value?.['hard']],
+      ['needs-owner', value?.['needsOwner']],
+    ] as const;
+    return lists.flatMap(([level, list]) => {
       if (!Array.isArray(list) || !list.every(isFinding)) {
         throw new Error('a test-tamper result is malformed');
       }
-      return list;
+      return list.map(({ rule, path, detail }): Finding => ({ level, rule, path, detail }));
     });
   });
   // The pull request and the merge are compared separately: most findings come twice.
-  return [...new Map(all.map((f) => [JSON.stringify([f.rule, f.path, f.detail]), f])).values()];
+  const unique = new Map(all.map((f) => [JSON.stringify([f.level, f.rule, f.path, f.detail]), f]));
+  return [...unique.values()].sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path));
+}
+
+/** What the owner must not miss comes first; the many changed gate files last. */
+function rank({ level, rule }: Finding): number {
+  if (level === 'hard') return 0;
+  const weakened = ['test-file-removed', 'fewer-tests', 'fewer-assertions', 'conditional-test'];
+  if (weakened.includes(rule)) return 1;
+  return rule === 'gate-file' ? 3 : 2;
+}
+
+function perRule(findings: Finding[]): string {
+  const counts = new Map<string, number>();
+  for (const { level, rule } of findings) {
+    const name = `${level} ${rule}`;
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  }
+  return [...counts].map(([name, count]) => `${name}: ${String(count)}`).join(', ');
 }
 
 function readEvent(): Event {
@@ -141,9 +164,11 @@ function readEvent(): Event {
 
 try {
   const { critical, matches } = readClassification(process.argv[2] ?? '');
-  const findings = readFindings(process.argv.slice(3));
+  const results = process.argv.slice(3);
+  const findings = readFindings(results);
   const event = readEvent();
-  const needsApproval = critical || findings.length > 0;
+  const unchecked = results.length === 0;
+  const needsApproval = critical || unchecked || findings.length > 0;
   let refusal: string | undefined;
   if (needsApproval) {
     refusal = eventRefusal(event);
@@ -161,7 +186,7 @@ try {
       'promotion-guard: PASSED, no critical path is touched and there is no test-tamper finding',
     );
   } else if (refusal === undefined) {
-    const what = critical ? 'critical change' : 'test-tamper findings';
+    const what = critical ? 'critical change' : 'test-tamper findings or their absence';
     console.log(`promotion-guard: PASSED, ${what} approved by ${APPROVAL_LABEL}`);
   } else {
     console.error(
@@ -173,13 +198,15 @@ try {
               ...listed(matches, ({ path, pattern }) => `  - ${path} (${pattern})`),
             ]
           : []),
+        ...(unchecked ? ['No test-tamper result was given: only the owner can accept that.'] : []),
         ...(findings.length > 0
           ? [
               'This change has test-tamper findings that the owner has to accept:',
+              `  ${perRule(findings)}`,
               ...listed(
                 findings,
-                ({ rule, path, detail }) =>
-                  `  - ${rule} ${JSON.stringify(path)} ${JSON.stringify(detail)}`,
+                ({ level, rule, path, detail }) =>
+                  `  - ${level} ${rule} ${JSON.stringify(path)} ${JSON.stringify(detail)}`,
               ),
             ]
           : []),

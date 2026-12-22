@@ -29,8 +29,25 @@ CREATE ROLE app_auth LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOB
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 -- A temporary table is an object its creator owns; only the migration role gets to make one.
-REVOKE TEMPORARY ON DATABASE :"DBNAME", postgres, template1 FROM PUBLIC;
+REVOKE TEMPORARY ON DATABASE :"DBNAME" FROM PUBLIC;
+REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;
 GRANT TEMPORARY ON DATABASE :"DBNAME" TO app_owner;
+
+-- Large objects have no row-level security: a blob one tenant's request writes can be read by the
+-- next. Nobody but a superuser creates or writes one.
+REVOKE EXECUTE ON FUNCTION
+  lo_creat(integer),
+  lo_create(oid),
+  lo_from_bytea(oid, bytea),
+  lo_put(oid, bigint, bytea),
+  lowrite(integer, bytea),
+  lo_truncate(integer, integer),
+  lo_truncate64(integer, bigint)
+FROM PUBLIC;
+
+-- Functions are executable by PUBLIC when created, and a SECURITY DEFINER one runs as app_owner.
+-- Not per schema: a default granted globally cannot be revoked IN SCHEMA.
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
 CREATE SCHEMA app AUTHORIZATION app_owner;
 GRANT USAGE ON SCHEMA app TO app_runtime;

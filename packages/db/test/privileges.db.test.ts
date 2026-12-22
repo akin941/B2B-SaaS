@@ -1,5 +1,6 @@
 import type pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { assertRuntimeRole } from '../src/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
@@ -86,6 +87,95 @@ describe('app_runtime', () => {
       [table, `${table}_id_seq`],
     );
     expect(rows).toEqual([{ table_extra: false, sequence_extra: false }]);
+  });
+});
+
+describe.each(['app_runtime', 'app_auth'] as const)('%s has no foothold outside RLS', (role) => {
+  const client = (): pg.Client => (role === 'app_runtime' ? runtime : auth);
+
+  it.each(['postgres', 'template1'])('cannot connect to %s', async (database) => {
+    await expect(
+      connectAs({ user: role, password: password(role), database }),
+    ).rejects.toMatchObject(DENIED);
+  });
+
+  it.each([
+    'lo_creat(-1)',
+    'lo_create(0)',
+    `lo_from_bytea(0, 'x')`,
+    `lo_put(1, 0, 'x')`,
+    `lowrite(0, 'x')`,
+    'lo_truncate(0, 0)',
+    'lo_truncate64(0, 0)',
+  ])('cannot call %s', async (call) => {
+    // Rolled back, so that a failing run leaves no large object behind.
+    await client().query('BEGIN');
+    try {
+      await expect(client().query(`SELECT ${call}`)).rejects.toMatchObject(DENIED);
+    } finally {
+      await client().query('ROLLBACK');
+    }
+  });
+});
+
+describe('functions app_owner creates', () => {
+  const definer = `app.${run}_definer`;
+
+  beforeAll(async () => {
+    await owner.query(
+      `CREATE FUNCTION ${definer}() RETURNS text LANGUAGE sql SECURITY DEFINER
+       SET search_path = '' RETURN current_user`,
+    );
+  });
+
+  afterAll(async () => {
+    await owner.query(`DROP FUNCTION IF EXISTS ${definer}()`);
+  });
+
+  it('are not executable until granted', async () => {
+    for (const role of ['app_runtime', 'app_auth']) {
+      const { rows } = await owner.query(
+        `SELECT has_function_privilege($1, $2, 'EXECUTE') AS execute`,
+        [role, `${definer}()`],
+      );
+      expect(rows).toEqual([{ execute: false }]);
+    }
+    await expect(runtime.query(`SELECT ${definer}()`)).rejects.toMatchObject(DENIED);
+    await owner.query(`GRANT EXECUTE ON FUNCTION ${definer}() TO app_runtime`);
+    expect((await runtime.query(`SELECT ${definer}() AS who`)).rows).toEqual([
+      { who: 'app_owner' },
+    ]);
+  });
+});
+
+describe('app_runtime changing itself', () => {
+  // ALTER ROLE is transactional: each case is rolled back.
+  beforeEach(async () => {
+    await runtime.query('BEGIN');
+  });
+
+  afterEach(async () => {
+    await runtime.query('ROLLBACK');
+  });
+
+  it.each([
+    ['search_path', 'public'],
+    ['statement_timeout', '0'],
+  ])('can persist %s, which the role assertion then rejects', async (setting, value) => {
+    await runtime.query(`ALTER ROLE current_user SET ${setting} = '${value}'`);
+    await expect(assertRuntimeRole(runtime)).rejects.toThrow(`role-setting [${setting}]`);
+  });
+
+  it('cannot persist an app.* setting', async () => {
+    await expect(
+      runtime.query(`ALTER ROLE current_user SET app.tenant_id = 'planted'`),
+    ).rejects.toMatchObject(DENIED);
+  });
+
+  it('can change its own password', async () => {
+    await expect(
+      runtime.query(`ALTER ROLE current_user PASSWORD 'rolled-back'`),
+    ).resolves.toMatchObject({ command: 'ALTER' });
   });
 });
 

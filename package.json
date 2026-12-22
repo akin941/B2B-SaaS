@@ -21,7 +21,8 @@
     "test:root": "vitest run --dir scripts",
     "db:up": "scripts/dev/db up",
     "db:down": "scripts/dev/db down",
-    "db:reset": "scripts/dev/db reset"
+    "db:reset": "scripts/dev/db reset",
+    "test:db": "pnpm --filter @aibos/db test:db"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

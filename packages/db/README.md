@@ -32,7 +32,7 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 - **Eşzamanlı sorgu veya servis çağrıları `Promise.all` ile çalıştırılır.** İkisini başlatıp sırayla `await` etmek yasaktır: birincisi hata verince ikincisini kimse dinlemez.
 - **Deyim hatası yutulmaz.** Başarısız olan herhangi bir deyimden sonra (sunucuya hiç gidemeyen, ör. serileştirilemeyen parametre dahil) `fn` başarıyla dönse de hiçbir şey commit edilmez: `TenantTxAbortedError` (`cause`: ilk hata). Çakışma beklenen eklemede `ON CONFLICT` kullanın.
 - **Değer her zaman parametredir:** ``sql`… ${value}` `` veya sorgu kurucusu. `sql.raw`, `sql.lit`, elle yazılmış sorgu nesnesi ve `executeQuery` lint'te; `sql.raw` ve elle yazılmış sorgu ayrıca çalışma anında reddedilir. Metne yazılan değeri başka tenant'ın oturumu `pg_stat_activity` içinde okuyabilir.
-- **Dinamik ad** (sütun, tablo) dışarıdan gelen metinden kurulmaz: büyük harfle adlandırılmış sabit bir eşlemeden okunur, ör. `sql.ref(COLUMNS[key])`. **Fonksiyon adı** da öyle: `eb.fn('lower', …)` veya `eb.fn(FUNCTIONS[key], …)`; `fn` başka ada verilmez. Lint bunu biçiminden tanır ve atlatılabilir; tenant'ı koruyan, veritabanındaki denetimdir ve bu kurala bağlı değildir.
+- **Dinamik ad** (sütun, tablo) dışarıdan gelen metinden kurulmaz: büyük harfle adlandırılmış sabit bir eşlemeden okunur, ör. `sql.ref(COLUMNS[key])`. **Fonksiyon adı** da öyle: `eb.fn('lower', …)` veya `eb.fn(FUNCTIONS[key], …)`; `fn` başka ada verilmez. Lint bunu biçiminden tanır. **Kaçırdıkları:** ikinci veya sonraki parametreden parçalanan `fn`, `[tx.fn].map((g) => g(name, []))`, `tx.fn.agg.call(…)`. **Yanlış kırmızıları:** `obj.fn(value)` ve kendi callback'inin adı `fn` olan bir seçenek nesnesi; adı değiştirin. **Tenant izolasyonu bu kurala bağlı değildir:** onu veritabanındaki denetim korur.
 - **`MERGE … ON true` yazılmaz;** her zaman anahtar üzerinden birleştirilir. Koşulsuz `MERGE`, başka tenant'ın satırı olduğunu ele verir (`WHEN NOT MATCHED THEN INSERT` hatasız biçimde hiçbir şey eklemez). Bu paketin hiçbir yardımcısı `MERGE` üretmez.
 - Transaction yalnız `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `WITH`, `VALUES` çalıştırır; deyim yorumla başlayamaz, tek deyimdir; ayar değiştiren (`set_config`, `pg_settings`) ve metin olarak verilen sorguyu çalıştıran yerleşik fonksiyonları (`query_to_xml` ailesi, `ts_stat`, `ts_rewrite`) içeremez. `COPY`, `TRUNCATE`, `EXPLAIN`, `SET`, `COMMIT`, `DO`, `CALL`, akış (stream) ve abort sinyali reddedilir (`TenantTxRefusedError`). Yeniden deneme, salt okunur ve isolation seçeneği şimdilik yoktur.
 - Kullanıcıya veya modele keyfî SQL çalıştırtılmaz: istatistikler ve `EXPLAIN ANALYZE` bütün tenant'ların satır sayısını gösterir.
@@ -66,7 +66,7 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 
 ### Yakalanmamış retler
 
-`createDb` süreç genelinde bir `unhandledRejection` dinleyicisi ekler. Onsuz, dinleyeni kalmamış tek bir SQL hatası (ör. yinelenen anahtar) sunucuyu **bütün tenant'lar için** kapatırdı. Bir tenant transaction'ında başarısız olan işten gelen reddi, servis onu kendi hatasına çevirmiş olsa da, `UnawaitedQueryWarning` uyarısına dönüştürür; uyarı hatanın iletisini yazmaz. `withTenantTx` yine reddeder ve hiçbir şey commit edilmez. `withTenantTx`'in kendisini beklemeyi unutmak bunun dışındadır.
+`createDb` süreç genelinde bir `unhandledRejection` dinleyicisi ekler. Onsuz, dinleyeni kalmamış tek bir SQL hatası (ör. yinelenen anahtar) sunucuyu **bütün tenant'lar için** kapatırdı. Bir tenant transaction'ında başarısız olan işten gelen reddi, servis onu kendi hatasına çevirmiş olsa da, `UnawaitedQueryWarning` uyarısına dönüştürür; uyarı hatanın adını, kodunu ve oluştuğu dosya ile satırı yazar, iletisini **yazmaz** (veri içerebilir). `withTenantTx` yine reddeder ve hiçbir şey commit edilmez. `withTenantTx`'in kendisini beklemeyi unutmak bunun dışındadır.
 
 | Durum | Kapının işinden gelen ret | İlgisiz ret |
 |---|---|---|
@@ -76,6 +76,8 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 | `--unhandled-rejections=strict` | süreç sonlanır | süreç sonlanır |
 | worker thread | yalnız o thread için geçerli; uyarı | thread sonlanır, süreç yaşar |
 
+"İlgisiz" ne demektir, tam olarak: ret, bir deyimi başarısız olmuş, bağlantısı kopmuş ya da `fn`'i sürerken biten sorgusu reddedilmiş bir transaction'ın `fn`'inden başlatılan işten **gelmiyorsa** ilgisizdir. **Sınır:** böyle bir transaction'ın `fn`'inden başlatılıp beklenmeyen bir işteki sıradan programlama hatası da, transaction açıkken veya bittikten çok sonra, yalnız uyarı olur; Node ikisini ayıramaz. Başarısız deyimi olmadan **commit edilmiş** bir transaction bunun dışındadır: kapanan `tx` sonradan yanlışlıkla kullanılsa da ilgisiz hata süreci sonlandırır.
+
 Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir davranış isteyen kendi dinleyicisini ekler. Paketin iki kopyası yüklense de tek dinleyici çalışır. Tablo `scripts/ci/__tests__/start-up.db.test.ts` ile sabittir.
 
 ## Tenant bağlamı
@@ -84,7 +86,7 @@ Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir 
 
 ### Bağlam veritabanında nasıl kurulur
 
-`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` (yalnız bilgi) değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Kanıt: `test/opener.db.test.ts`.
+`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` (yalnız bilgi) değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Açan deyim, veritabanının kurduğunu söylediği tenant'ı, aktörü ve `search_path`'i de döndürür; istenenle aynı değilse `fn` hiç çağrılmaz, bağlantı kapatılır ve `DbCheckError` (`opener`) döner. Kanıt: `test/opener.db.test.ts`, `test/start-up.db.test.ts`.
 
 Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir utility deyimidir ve her bağlantıda çalışır; `tx` onu göndermez, ham bağlantı da dışa verilmez. Başka tür bağlam gereken rol (ör. giriş öncesi `app_auth`) kendi ayrı açıcısını alır; bu fonksiyon değişmez.
 
@@ -95,10 +97,11 @@ Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir ut
 1. PostgreSQL 18 veya üstü; yeni bağlantıda tenant veya aktör ayarı yok.
 2. `assertRuntimeRole`: rol RLS'i atlayamaz.
 3. Bir istemcinin session ayarı ötekinde görünmüyor. Kanıt için iki istemcinin aynı sunucu bağlantısından geçtiği görülmelidir; 50 turda görülmezse ve bağlantı doğrudan değilse açılış **reddedilir**. Session modundaki bir pooler bu yüzden kabul edilmez. **PgBouncer dışındaki her pooler kullanılmadan önce ayrıca denenmelidir:** gerçek sunucu bağlantı kimliğini ileten ve ilk üç turda bağlantıyı sabitleyen bir pooler doğrudan bağlantı sanılabilir.
+4. Deneme olarak açılıp geri alınan bir transaction istenen tenant ve aktörle açılıyor.
 
 Rol denetimi her yeni bağlantıda ve bir bağlantının son denetiminden `recheckIntervalMs` (varsayılan 60 sn, en çok 5 dk) sonra, transaction açılmadan önce yinelenir. Bir bağlantıda başarısız olursa bütün bağlantılar yeniden denetlenir. **Kalan pencere:** çalışma rolüne açılıştan sonra verilen bir yetki (ör. `BYPASSRLS`) bir sonraki denetime kadar **etkilidir** ve süren transaction'lar kesilmez.
 
-Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı çalıştırabilmelidir. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile uygulanır (yeniden çalıştırılabilir); yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri ve bu çareyi yazar.
+Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı, yetkiyi devredemeden, çalıştırabilmelidir. Açıcıyı sahibi dışında başka hiçbir rol, `set_config`'i `app_owner` dışında hiçbir rol çalıştıramamalı; `app` şemasının sahibi `app_owner` olmalıdır. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile uygulanır (yeniden çalıştırılabilir); yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri yazar; bu çareyi yalnız dosyanın gerçekten onardığı durumlarda ekler. Dosyanın onaramadıkları: açıcının başka argüman tipli bir eşi (açılış reddedilir), başka argüman **adlı** bir açıcı (dosya hata verir ve hiçbir şey değiştirmez; önce eski fonksiyon silinir) ve dosyanın tanımadığı bir role verilmiş yetki (`test/drift.db.test.ts`).
 
 **Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 

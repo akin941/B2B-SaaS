@@ -4,6 +4,8 @@
 # CI and its gates (this file included)
 .github/**
 scripts/ci/**
+# The database job and the gate's database step start, check and wipe the database with these.
+scripts/dev/**
 
 # Gate configuration: any of these can switch a check off
 **/vitest.config.*

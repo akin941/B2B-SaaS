@@ -183,7 +183,7 @@ describe('gate.sh', () => {
     const { status, stdout, calls } = gate('', [], '1');
     expect(status).toBe(0);
     expect(calls).toEqual([...COMMANDS, ...DB_COMMANDS].map((command) => `${command} force=true`));
-    expect(stdout).toContain('gate: PASSED (7 steps)');
+    expect(stdout).toContain('gate: PASSED (10 steps)');
   });
 
   it.each(['db:up', 'test:db', 'db:check'])('fails the database step when %s fails', (command) => {

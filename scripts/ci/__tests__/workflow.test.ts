@@ -17,7 +17,6 @@ interface Step {
 }
 interface Job {
   name?: string;
-  env?: Record<string, string>;
   needs?: string[];
   if?: string;
   uses?: string;

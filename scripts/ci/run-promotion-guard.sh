@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Runs the promotion guard on the pull request checked out in the current directory, which must
 # be the merge commit GitHub builds: HEAD^1 is the base branch, HEAD^2 the pull request head.
-# Environment: BASE_SHA, HEAD_SHA, and what promotion-guard.ts reads. The base commit's copy of
-# this script is run by the workflow too, so this environment is a contract between versions.
+# Environment: BASE_SHA, HEAD_SHA, TAMPER_TYPESCRIPT_FROM (optional, see test-tamper.ts), and what
+# promotion-guard.ts reads. The base commit's copy of this script is run by the workflow too, so
+# this environment is a contract between versions; nothing else is.
 #
-# The change is classified with the rules of the checkout AND with those of the base commit,
-# and both must pass: editing the pattern list or the scripts does not exempt a change. The
-# workflow file itself is not protected this way (see docs/process/CI_GATES.md).
+# A runner judges only with the files next to itself. ci.yml starts the runner of the base commit
+# and then the one of the checkout, and both must pass: editing the pattern list or the scripts
+# does not exempt a change, and renaming or changing them breaks no other version. A base commit
+# that lacks one of these files needs the approval. The workflow file itself is not protected this
+# way (see docs/process/CI_GATES.md).
 set -euo pipefail
 
 for sha in "${BASE_SHA:?}" "${HEAD_SHA:?}"; do
@@ -23,8 +26,7 @@ if [ "${#parents[@]}" -ne 3 ] || [ "${parents[2]}" != "$HEAD_SHA" ]; then
   exit 2
 fi
 
-# Always the scripts of the checkout, also when this runner is the copy of the base commit.
-head="$(git rev-parse --show-toplevel)/scripts/ci"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
@@ -43,38 +45,55 @@ if [ "$(tr -cd '\n' < "$work/changed" | wc -c)" -ne 0 ]; then
 fi
 sort -z -u "$work/changed" | tr '\0' '\n' > "$work/paths"
 
-status=0
-judge() { # classify script, pattern file, guard script
-  node "$1" "$2" < "$work/paths" > "$work/result.json"
-  node "$3" "$work/result.json" || status=$?
-}
-
-judge "$head/classify-critical.ts" "$head/critical-paths.txt" "$head/promotion-guard.ts"
-
-mkdir "$work/base"
-missing=()
-for name in classify-critical.ts critical-paths.txt promotion-guard.ts run-promotion-guard.sh; do
-  listed="$(git ls-tree --name-only "$BASE_SHA" -- "scripts/ci/$name")"
-  if [ -z "$listed" ]; then
-    missing+=("$name")
-  else
-    # .mts: the copy is outside the project, so nothing else marks it as a module.
-    git show "${BASE_SHA}:scripts/ci/$name" > "$work/base/${name/%.ts/.mts}"
+matches=()
+needed=(classify-critical.ts critical-paths.txt promotion-guard.ts run-promotion-guard.sh
+  test-tamper.ts git-range.ts)
+for name in "${needed[@]}"; do
+  if [ -z "$(git ls-tree --name-only "$BASE_SHA" -- "scripts/ci/$name")" ]; then
+    matches+=("{\"path\":\"scripts/ci/$name\",\"pattern\":\"missing on the base commit\"}")
   fi
 done
-
-if [ "${#missing[@]}" -eq 0 ]; then
-  judge "$work/base/classify-critical.mts" "$work/base/critical-paths.txt" \
-    "$work/base/promotion-guard.mts"
-else
-  # Without all of the base's guard the change cannot vouch for itself: it needs the approval.
-  matches=()
-  for name in "${missing[@]}"; do
-    matches+=("{\"path\":\"scripts/ci/$name\",\"pattern\":\"missing on the base commit\"}")
-  done
-  (IFS=,; printf '{"critical":true,"matches":[%s]}\n' "${matches[*]}") > "$work/forced.json"
-  decide="$work/base/promotion-guard.mts"
-  if [ ! -f "$decide" ]; then decide="$head/promotion-guard.ts"; fi
-  node "$decide" "$work/forced.json" || status=$?
+# Set by ci.yml when the base commit names no TypeScript version for test-tamper to run on.
+if [ -e "${TAMPER_TYPESCRIPT_FROM:-.}/typescript-from-head" ]; then
+  matches+=('{"path":"package.json","pattern":"no TypeScript version on the base commit"}')
 fi
+
+status=0
+# What test-tamper finds in the same two comparisons. Its exit code 1 (hard findings) still writes
+# the result; on any other failure there is none, and the guard fails for lack of it. It reads the
+# pull request with code that needs no token.
+results=()
+if [ -f "$here/test-tamper.ts" ]; then
+  for ends in "$BASE_SHA $HEAD_SHA pr" "HEAD^1 HEAD merge"; do
+    read -r base tip name <<< "$ends"
+    code=0
+    env -u GITHUB_TOKEN node "$here/test-tamper.ts" --base "$base" --head "$tip" \
+      --json "$work/$name.json" || code=$?
+    if [ "$code" -gt 1 ]; then status="$code"; fi
+    results+=("$work/$name.json")
+  done
+fi
+
+decide="$here/promotion-guard.ts"
+# Only a base commit whose guard is incomplete gets here: it has no decision of its own to make.
+if [ ! -f "$decide" ]; then
+  decide="$(git rev-parse --show-toplevel)/scripts/ci/promotion-guard.ts"
+fi
+classify() {
+  node "$here/classify-critical.ts" "$here/critical-paths.txt" < "$work/paths"
+}
+if [ "${#matches[@]}" -eq 0 ]; then
+  classify > "$work/result.json"
+else
+  # Without all of the base's guard the change cannot vouch for itself: it needs the approval. The
+  # owner still sees what else is critical, as far as the files that are here can say it.
+  if ! classify > "$work/own.json"; then echo '{"matches":[]}' > "$work/own.json"; fi
+  node -e '
+    const [file, ...missing] = process.argv.slice(1);
+    const own = JSON.parse(require("node:fs").readFileSync(file, "utf8")).matches;
+    const matches = [...missing.map((text) => JSON.parse(text)), ...own];
+    console.log(JSON.stringify({ critical: true, matches }));
+  ' "$work/own.json" "${matches[@]}" > "$work/result.json"
+fi
+node "$decide" "$work/result.json" "${results[@]}" || status=$?
 exit "$status"

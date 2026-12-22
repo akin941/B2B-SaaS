@@ -55,16 +55,18 @@ const COMMANDS: Record<string, string> = {
   boundaries: 'bash scripts/ci/gate.sh boundaries',
   test: 'bash scripts/ci/gate.sh test',
   'ci-selftest': 'pnpm run test:root',
+  'test-tamper': 'bash scripts/ci/gate.sh test-tamper',
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
 };
 /** Jobs that compare commits: they need the history and the two ends of the pull request. */
-const COMPARING = ['secret-scan', 'supply-chain'];
+const COMPARING = ['test-tamper', 'secret-scan', 'supply-chain'];
 const ENDS = {
   BASE_SHA: '${{ github.event.pull_request.base.sha }}',
   HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
 };
 const COMPARED: Record<string, Record<string, string>> = {
+  'test-tamper': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
   'secret-scan': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
   'supply-chain': ENDS,
 };
@@ -186,7 +188,13 @@ function problems(files: Files): string[] {
   const conditions = guardSteps.map((step) => step.if);
   const pullRequest = "github.event_name == 'pull_request'";
   const elsewhere = `${pullRequest} && github.base_ref != 'main'`;
-  const expectedConditions = [pullRequest, pullRequest, elsewhere, GUARD_CONDITION];
+  const expectedConditions = [
+    pullRequest,
+    pullRequest,
+    elsewhere,
+    GUARD_CONDITION,
+    GUARD_CONDITION,
+  ];
   if (JSON.stringify(conditions) !== JSON.stringify(expectedConditions)) {
     found.push('promotion-guard: step condition');
   }
@@ -205,6 +213,24 @@ function problems(files: Files): string[] {
     found.push('promotion-guard: base copy');
   }
   if (guardSteps[0]?.with?.['fetch-depth'] !== 0) found.push('promotion-guard: history');
+  // Nothing of the pull request may be installed or run before the base copy of the guard.
+  const tools = guardSteps[3];
+  const needed = [
+    'ref="$BASE_SHA"',
+    'show "$ref:pnpm-lock.yaml"',
+    'npm pack "typescript@$version" --ignore-scripts',
+    'openssl dgst -sha512 -binary "$archive"',
+    '"$actual" != "$expected"',
+    'touch tamper-tools/typescript-from-head',
+  ];
+  if (
+    needed.some((text) => !tools?.run?.includes(text)) ||
+    /\b(npm (install|ci)|pnpm (install|i)\b|corepack)/.test(tools?.run ?? '') ||
+    guardSteps.some((step) => step.uses?.startsWith('./')) ||
+    check?.env?.['TAMPER_TYPESCRIPT_FROM'] !== '${{ runner.temp }}/tamper-tools'
+  ) {
+    found.push('promotion-guard: typescript');
+  }
 
   if (!files[SETUP]?.includes('run: bash scripts/ci/gate.sh install\n')) {
     found.push('setup: frozen install');
@@ -354,6 +380,69 @@ describe('workflow structure', () => {
       "base_ref != 'main'",
       "base_ref == 'main'",
       'promotion-guard: step condition',
+    ],
+    [
+      'a hollow tamper check',
+      CI,
+      'run: bash scripts/ci/gate.sh test-tamper',
+      "run: 'true'",
+      'test-tamper: command',
+    ],
+    [
+      'a tamper check outside gate',
+      CI,
+      ', test-tamper]',
+      ']',
+      'test-tamper: missing from gate.needs',
+    ],
+    [
+      'a shallow tamper check',
+      CI,
+      /( {2}test-tamper:[\s\S]*?)fetch-depth: 0\n/,
+      '',
+      'test-tamper: history',
+    ],
+    [
+      'a tamper check without the previous head',
+      CI,
+      /( {2}test-tamper:[\s\S]*?)BEFORE_SHA: \$\{\{ github\.event\.before \}\}/,
+      '',
+      'test-tamper: compared commits',
+    ],
+    [
+      'an install of the pull request in the guard',
+      CI,
+      'npm pack "typescript@$version" --ignore-scripts --silent',
+      'pnpm install',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a TypeScript archive that is not compared with the lockfile',
+      CI,
+      '"$actual" != "$expected"',
+      '"$actual" != "$actual"',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a hash from the checkout instead of the named commit',
+      CI,
+      'show "$ref:pnpm-lock.yaml"',
+      'show "HEAD:pnpm-lock.yaml"',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a head version that is not flagged',
+      CI,
+      'touch tamper-tools/typescript-from-head',
+      'true',
+      'promotion-guard: typescript',
+    ],
+    [
+      'a guard that takes TypeScript from the checkout',
+      CI,
+      'TAMPER_TYPESCRIPT_FROM: ${{ runner.temp }}/tamper-tools',
+      'TAMPER_TYPESCRIPT_FROM: .',
+      'promotion-guard: typescript',
     ],
     [
       'a hollow secret scan',

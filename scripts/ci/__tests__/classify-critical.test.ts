@@ -55,6 +55,7 @@ describe('classify-critical', () => {
     ['pnpm-workspace.yaml', 'pnpm-workspace.yaml'],
     ['.npmrc', '**/.npmrc'],
     ['turbo.json', '**/turbo.json'],
+    ['vitest.setup.ts', '**/vitest.setup.*'],
     ['.dependency-cruiser.cjs', '.dependency-cruiser.*'],
     ['CLAUDE.md', '**/CLAUDE.md'],
     ['docs/process/DEVELOPMENT_WORKFLOW.md', 'docs/process/DEVELOPMENT_WORKFLOW.md'],

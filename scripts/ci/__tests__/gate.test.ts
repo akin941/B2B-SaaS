@@ -38,6 +38,7 @@ const COMMANDS = [
   'run boundaries',
   'run boundaries:generated',
   'run test',
+  'run test-tamper',
   'run gitleaks:install',
   'run secret-scan',
   'run dependency-policy',
@@ -62,7 +63,7 @@ describe('gate.sh', () => {
     const { status, stdout, calls } = gate();
     expect(status).toBe(0);
     expect(calls).toEqual(COMMANDS.map((command) => `${command} force=true`));
-    expect(stdout).toContain('gate: PASSED (9 steps)');
+    expect(stdout).toContain('gate: PASSED (10 steps)');
   });
 
   it.each([
@@ -73,6 +74,7 @@ describe('gate.sh', () => {
     ['boundaries', 'boundaries'],
     ['boundaries', 'boundaries:generated'],
     ['test', 'test'],
+    ['test-tamper', 'test-tamper'],
     ['secret-scan', 'secret-scan'],
     ['dependency-policy', 'dependency-policy'],
     ['sbom', 'sbom:generate'],

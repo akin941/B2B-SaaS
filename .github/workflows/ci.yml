@@ -121,11 +121,27 @@ jobs:
           path: dist/sbom/ai-business-os.cdx.json
           if-no-files-found: error
 
+  test-tamper:
+    name: test-tamper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test-tamper
+
   gate:
     # A push run must not publish a check named `gate`: it tests the branch, not the merge
     # result, and could stand in for the pull request's own check.
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
-    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, test-tamper]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -176,6 +192,40 @@ jobs:
           bash "$script" >> "$GITHUB_STEP_SUMMARY"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # The test-tamper check reads sources with TypeScript: the version the base commit names, and
+      # only the archive the base commit's lockfile has the hash of. Nothing of the pull request is
+      # installed or run, which could tamper with the base copy of the guard. A base without an
+      # exact version (the first promotion) takes the head's, and the guard then needs the owner.
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        working-directory: ${{ runner.temp }}
+        run: |
+          version_of() {
+            git -C "$GITHUB_WORKSPACE" show "$1:package.json" 2>/dev/null |
+              node -p 'JSON.parse(require("node:fs").readFileSync(0)).devDependencies?.typescript ?? ""'
+          }
+          exact='^[0-9]+\.[0-9]+\.[0-9]+$'
+          mkdir -p tamper-tools/node_modules/typescript
+          ref="$BASE_SHA"
+          version="$(version_of "$ref" 2>/dev/null)" || version=''
+          if ! [[ "$version" =~ $exact ]]; then
+            ref="$HEAD_SHA"
+            version="$(version_of "$ref")"
+            [[ "$version" =~ $exact ]]
+            touch tamper-tools/typescript-from-head
+          fi
+          expected="$(git -C "$GITHUB_WORKSPACE" show "$ref:pnpm-lock.yaml" |
+            awk -v key="  typescript@$version:" '$0 == key && !found { getline; print; found = 1 }' |
+            grep -oE 'sha512-[A-Za-z0-9+/]+=*')"
+          archive="$(npm pack "typescript@$version" --ignore-scripts --silent)"
+          actual="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w0)"
+          if [ "$actual" != "$expected" ]; then
+            echo "typescript $version is not the archive the lockfile has the hash of" >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C tamper-tools/node_modules/typescript --strip-components=1
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       # The runner of the base commit is started from here: a pull request that replaces the
       # runner in the checkout must still face it. This file itself comes from the pull request.
       - if: github.event_name == 'pull_request' && github.base_ref == 'main'
@@ -196,3 +246,4 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           EVENT_LABEL: ${{ github.event.label.name }}
           GITHUB_TOKEN: ${{ github.token }}
+          TAMPER_TYPESCRIPT_FROM: ${{ runner.temp }}/tamper-tools

@@ -18,6 +18,7 @@
     "boundaries": "depcruise --config .dependency-cruiser.cjs --output-type err-long .",
     "boundaries:generated": "node scripts/ci/tracked-generated.ts",
     "gitleaks:install": "node scripts/ci/gitleaks.ts install",
+    "test-tamper": "node scripts/ci/test-tamper.ts --json dist/test-tamper.json",
     "secret-scan": "node scripts/ci/secret-scan.ts",
     "dependency-policy": "node scripts/ci/dependency-policy.ts",
     "sbom:generate": "node scripts/ci/sbom.ts",

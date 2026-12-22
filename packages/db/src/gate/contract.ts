@@ -14,8 +14,9 @@ export interface Db {
    * - `TenantContextError`: `ctx` was not issued for this `Db`; no connection is taken;
    * - `NestedTenantTxError`: a transaction of this or another `Db` is already open here;
    * - `TenantTxClosedError`: a query was still running when `fn` resolved;
-   * - `TenantTxAbortedError`: `fn` hid a failed statement, a statement ran for too long, or the
-   *   connection was closed because `fn` ran none for too long; `cause` says more;
+   * - `TenantTxAbortedError`: `fn` hid a failed statement, a statement was cancelled (most
+   *   often by a time limit), or the connection was closed, as it is when `fn` runs no statement or
+   *   the transaction stays open for too long; `cause` is what the driver said;
    * - `TenantTxRefusedError`: a statement or a use of `tx` that is not allowed, from `fn`;
    * - `DbCheckError` (`@aibos/db/bootstrap`): no connection within 10 seconds, a failed check of the
    *   role, or a closed `Db`. A module lets it propagate; only the composition root handles it;

@@ -136,10 +136,9 @@ describe('a query that nobody awaited', () => {
   afterAll(async () => {
     await database.drop();
   });
-  const forget = (what: string) => {
-    const script = join(root, 'packages/db/test/start-up/unawaited.ts');
-    return run(process.execPath, [script, what, database.name]);
-  };
+  const script = join(root, 'packages/db/test/start-up/unawaited.ts');
+  const forget = (what: string, options: string[] = [], env: Record<string, string> = {}) =>
+    run(process.execPath, [...options, script, what, database.name], { env });
 
   it.each(['early', 'late'])(
     'fails the transaction, commits nothing and does not end the process: %s',
@@ -161,5 +160,88 @@ describe('a query that nobody awaited', () => {
     expect(stderr).toContain(message);
     expect(stdout).not.toContain('alive');
     expect(status).toBe(1);
+  });
+
+  // Two services are started, each with an error of its own for a failed statement. The second one
+  // always fails, because the first has ended the transaction, and nobody listens to it any more.
+  it.each([
+    ['translated', 'rejected: Error: first was translated'],
+    ['hidden', 'rejected: TenantTxAbortedError'],
+    ['outrun', 'rejected: Error: of the callback'],
+  ])('does not end the process when a service translates the error: %s', (what, outcome) => {
+    const { status, stdout, stderr } = forget(what);
+    expect(stdout).toBe(`${outcome}\nalive, 0 row(s)\n`);
+    expect(stderr).toContain('UnawaitedQueryWarning');
+    expect(stderr).not.toContain('translated');
+    expect(status).toBe(0);
+  });
+
+  /** README.md of packages/db, "Yakalanmamış retler". */
+  describe('with other owners of the process-wide policy', () => {
+    const other = { OTHER_LISTENER: '1' };
+    it.each<[string, string, string[], Record<string, string>, 'lives' | 'ends']>([
+      ['another listener, a query of the gate', 'early', [], other, 'lives'],
+      ['another listener, an unrelated rejection', 'other', [], other, 'lives'],
+      ['warn, a query of the gate', 'early', ['--unhandled-rejections=warn'], {}, 'lives'],
+      ['warn, an unrelated rejection', 'other', ['--unhandled-rejections=warn'], {}, 'ends'],
+      ['none, a query of the gate', 'early', ['--unhandled-rejections=none'], {}, 'lives'],
+      ['none, an unrelated rejection', 'other', ['--unhandled-rejections=none'], {}, 'ends'],
+      ['strict, a query of the gate', 'early', ['--unhandled-rejections=strict'], {}, 'ends'],
+      ['strict, an unrelated rejection', 'other', ['--unhandled-rejections=strict'], {}, 'ends'],
+    ])('%s', (_, what, options, env, expected) => {
+      const { status, stdout } = forget(what, options, env);
+      expect(stdout.includes('alive')).toBe(expected === 'lives');
+      expect(stdout.includes('the other listener')).toBe('OTHER_LISTENER' in env);
+      expect(status).toBe(expected === 'lives' ? 0 : 1);
+    });
+
+    it.each([
+      ['early', 'exit 0'],
+      ['other', 'error not of the gate, exit 1'],
+    ])('a worker thread decides for itself alone: %s', (what, expected) => {
+      const parent = `
+        const { Worker } = require('node:worker_threads');
+        const worker = new Worker(${JSON.stringify(script)}, { argv: ${JSON.stringify([what, database.name])} });
+        let failed = '';
+        worker.on('error', (error) => { failed = 'error ' + error.message + ', '; });
+        worker.on('exit', (code) => { console.log(failed + 'exit ' + code); });`;
+      const { status, stdout } = run(process.execPath, ['-e', parent]);
+      expect(stdout.trimEnd().split('\n').at(-1)).toBe(expected);
+      // The process that started it goes on.
+      expect(status).toBe(0);
+    });
+  });
+
+  // As two versions of the package in one process would be.
+  describe('with two copies of the package loaded', () => {
+    const source = readFileSync(join(root, 'packages/db/src/gate/unawaited.ts'), 'utf8');
+    for (const name of ['first.ts', 'second.ts']) file(name, source);
+    const main = file(
+      'main.ts',
+      `import * as first from './first.ts';
+       import * as second from './second.ts';
+       const what = process.argv[2];
+       for (const copy of [first, second]) copy.watchUnawaited(() => false);
+       const error = new Error('unrelated');
+       if (what === 'first') first.observed(error);
+       if (what === 'second') second.observed(error);
+       void Promise.reject(error);
+       setTimeout(() => { console.log('alive'); }, 50);\n`,
+    );
+    const both = (what: string) => run(process.execPath, [main, what]);
+
+    it('ends the process on an unrelated rejection', () => {
+      const { status, stdout, stderr } = both('unrelated');
+      expect(stderr).toContain('unrelated');
+      expect(stdout).not.toContain('alive');
+      expect(status).toBe(1);
+    });
+
+    it.each(['first', 'second'])('knows the errors of the %s', (which) => {
+      const { status, stdout, stderr } = both(which);
+      expect(stdout).toBe('alive\n');
+      expect(stderr).toContain('UnawaitedQueryWarning');
+      expect(status).toBe(0);
+    });
   });
 });

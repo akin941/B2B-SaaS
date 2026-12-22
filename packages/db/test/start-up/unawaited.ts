@@ -4,6 +4,7 @@
  */
 import { newId } from '@aibos/contracts';
 import { sql } from 'kysely';
+import type { TenantTx } from '../../src/index.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { contextOf, openDb, visibleTenants } from '../gate.ts';
 
@@ -14,7 +15,57 @@ const ctx = contextOf(db, tenantId);
 const insert = sql`INSERT INTO app.leak_sample (tenant_id, id, code)
                    VALUES (${tenantId}, ${newId()}, 'unawaited')`;
 
-if (what === 'other') {
+/** A service that turns the driver's error into one of its own. */
+const service = async (tx: TenantTx, title: string) => {
+  try {
+    await sql`SELECT 1 / 0`.execute(tx);
+  } catch {
+    throw new Error(`${title} was translated`);
+  }
+};
+const translated = () =>
+  db.withTenantTx(ctx, async (tx) => {
+    await insert.execute(tx);
+    const first = service(tx, 'first');
+    const second = service(tx, 'second');
+    if (what === 'translated') {
+      await first;
+      await second;
+    } else {
+      // The callback hides the first failure and forgets the second.
+      await first.catch(() => undefined);
+    }
+  });
+/** The callback fails by itself while a service still has statements to send. */
+const outrun = () =>
+  db.withTenantTx(ctx, async (tx) => {
+    void (async () => {
+      await insert.execute(tx);
+      await sql`SELECT pg_sleep(0.05)`.execute(tx);
+      await service(tx, 'late');
+    })();
+    await insert.execute(tx).catch(() => undefined);
+    throw new Error('of the callback');
+  });
+
+const report = (call: Promise<unknown>) =>
+  call.then(
+    () => 'resolved',
+    (error: unknown) =>
+      `rejected: ${(error as Error).name}${(error as Error).name === 'Error' ? `: ${(error as Error).message}` : ''}`,
+  );
+
+if (process.env['OTHER_LISTENER'] !== undefined) {
+  process.on('unhandledRejection', () => {
+    console.log('the other listener');
+  });
+}
+
+if (what === 'translated' || what === 'hidden') {
+  console.log(await report(translated()));
+} else if (what === 'outrun') {
+  console.log(await report(outrun()));
+} else if (what === 'other') {
   void Promise.reject(new Error('not of the gate'));
 } else if (what === 'returned') {
   // The caller forgot the call itself: that is the caller's rejection, not a query's.
@@ -27,12 +78,7 @@ if (what === 'other') {
     if (what === 'early') await sleep(100);
     return 'done';
   });
-  console.log(
-    await call.then(
-      () => 'resolved',
-      (error: unknown) => `rejected: ${(error as Error).name}`,
-    ),
-  );
+  console.log(await report(call));
 }
 await sleep(100);
 console.log(`alive, ${String((await db.withTenantTx(ctx, visibleTenants)).length)} row(s)`);

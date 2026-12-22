@@ -1,7 +1,8 @@
 -- Everything a database of the application needs before the first migration. Run as the bootstrap
 -- superuser, after the three roles exist: by initdb for the Compose database and by
 -- `@aibos/db/test-support` for scratch databases. Plain SQL, so both can run it. The subdirectory
--- keeps the image's entrypoint from running it on its own.
+-- keeps the image's entrypoint from running it on its own. It can be run again: that is how a
+-- database made with an earlier version of it catches up.
 
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 -- A temporary table is an object its creator owns; only the migration role gets to make one.
@@ -46,7 +47,7 @@ REVOKE UPDATE ON pg_catalog.pg_settings FROM PUBLIC;
 -- Not per schema: a default granted globally cannot be revoked IN SCHEMA.
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
-CREATE SCHEMA app AUTHORIZATION app_owner;
+CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION app_owner;
 GRANT USAGE ON SCHEMA app TO app_runtime;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
@@ -58,7 +59,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
 -- SELECT. Here and not in a migration, because it stands and falls with the REVOKE above, which
 -- takes a superuser. A role that needs another kind of context gets an opener of its own.
 -- The leak gate pins this definition (packages/testing/src/leak-gate/allowlist.ts).
-CREATE FUNCTION app.open_tenant_transaction(tenant uuid, actor text) RETURNS void
+CREATE OR REPLACE FUNCTION app.open_tenant_transaction(tenant uuid, actor text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 BEGIN

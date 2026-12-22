@@ -20,8 +20,8 @@ export class TenantTxClosedError extends Error {
 }
 
 /**
- * Nothing was committed: a statement failed and the callback hid it, a statement ran for too long, or
- * the callback did nothing for too long. `cause` is what the driver said.
+ * Nothing was committed: a statement failed and the callback hid it, a statement was cancelled, or
+ * the connection was closed, by a time limit or otherwise. `cause` is what the driver said.
  */
 export class TenantTxAbortedError extends Error {
   override readonly name = 'TenantTxAbortedError';

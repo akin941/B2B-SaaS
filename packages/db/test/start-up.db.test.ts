@@ -1,14 +1,16 @@
 /** `createDb`: when there is a `Db` and when there is none, and the role check that is repeated. */
 import { Secret } from '@aibos/config';
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { inspect } from 'node:util';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, DbCheckError, RuntimeRoleError, type DbConfig } from '../src/bootstrap/index.ts';
 import type { Db } from '../src/index.ts';
-import type { ScratchDb } from '../src/test-support/index.ts';
-import { TENANT_OPENER } from '../src/role-assert.ts';
+import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
+import { SQL_TEXT_FUNCTIONS, TENANT_OPENER } from '../src/role-assert.ts';
 import { prefix } from './database.ts';
 import { configFor, contextOf, createSampleDatabase, visibleTenants } from './gate.ts';
 
@@ -79,6 +81,36 @@ describe('start-up', () => {
     const wrong = { ...config, password: new Secret(randomBytes(12).toString('hex')) };
     expect((await refused(wrong)).message).toContain('28P01');
     expect((await refused({ ...config, port: 1 })).message).toContain('ECONNREFUSED');
+  });
+
+  it('names the remedy for a database made without our bootstrap, and it works', async () => {
+    const old = await createSampleDatabase();
+    const admin = await old.connect('superuser');
+    try {
+      const functions = SQL_TEXT_FUNCTIONS.map((name) => `pg_catalog.${name}`).join(', ');
+      await admin.query(`
+        DROP FUNCTION ${TENANT_OPENER};
+        GRANT EXECUTE ON FUNCTION set_config(text, text, boolean), ${functions} TO PUBLIC;
+        GRANT UPDATE ON pg_settings TO PUBLIC`);
+      const { message } = await refused(configFor(old.name, { via: 'direct' }));
+      expect(message).toContain(`missing-function [${TENANT_OPENER}]`);
+      expect(message).toMatch(/initdb\/per-database\/database\.sql .* as a superuser/);
+      expect(message).toContain('`pnpm db:reset`');
+
+      const file = 'infra/compose/initdb/per-database/database.sql';
+      await admin.query(readFileSync(resolve(repositoryRoot, file), 'utf8'));
+      await (await createDb(configFor(old.name, { via: 'direct' }))).close();
+    } finally {
+      await admin.end();
+      await old.drop();
+    }
+  });
+
+  it('names no such remedy for a role that is the problem itself', async () => {
+    const { message } = await refused(
+      configFor(scratch.name, { role: 'app_owner', via: 'direct' }),
+    );
+    expect(message).not.toContain('db:reset');
   });
 
   // checks.test.ts has the poolers; this shows that `createDb` asks, and closes what it opened.

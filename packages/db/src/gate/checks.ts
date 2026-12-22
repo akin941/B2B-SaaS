@@ -1,6 +1,11 @@
 /** What must be true of the server, the role and the way there before a tenant's data is read. */
 import { randomUUID } from 'node:crypto';
-import { AllowedRoleSettingsError, assertRuntimeRole, RuntimeRoleError } from '../role-assert.ts';
+import {
+  AllowedRoleSettingsError,
+  assertRuntimeRole,
+  RuntimeRoleError,
+  type RoleViolationProperty,
+} from '../role-assert.ts';
 
 export type DbCheck =
   /** No connection could be opened, or it was lost. */
@@ -46,6 +51,21 @@ const STATE = `SELECT pg_catalog.current_setting('server_version_num')::int AS v
   pg_catalog.current_setting('app.tenant_id', true) AS tenant,
   pg_catalog.current_setting('app.actor_id', true) AS actor`;
 
+/** What the bootstrap file of the database sets up, and nothing else does. */
+const FROM_BOOTSTRAP: readonly RoleViolationProperty[] = [
+  'set-config-function',
+  'sql-text-function',
+  'settings-update',
+  'missing-function',
+];
+
+/** A database made before the bootstrap file was changed, or without it. */
+const remedy = ({ violations }: RuntimeRoleError): string =>
+  violations.every(({ property }) => FROM_BOOTSTRAP.includes(property))
+    ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
+      'or run `pnpm db:reset` for a local one.'
+    : '';
+
 /** Outside of any transaction, on a connection that is about to be used. */
 export async function checkConnection(
   client: CheckClient,
@@ -63,7 +83,9 @@ export async function checkConnection(
     }
     await assertRuntimeRole(client, allowedRoleSettings);
   } catch (error) {
-    if (error instanceof RuntimeRoleError) throw new DbCheckError('role', error.message, error);
+    if (error instanceof RuntimeRoleError) {
+      throw new DbCheckError('role', `${error.message}${remedy(error)}`, error);
+    }
     if (error instanceof DbCheckError || error instanceof AllowedRoleSettingsError) throw error;
     throw connectionFailure(error);
   }

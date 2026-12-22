@@ -12,7 +12,7 @@ import {
   TenantTxClosedError,
   TenantTxRefusedError,
 } from './errors.ts';
-import { send, Session, type TenantTx } from './transaction.ts';
+import { connectionClosed, send, Session, type TenantTx } from './transaction.ts';
 import { handOver, watchUnawaited } from './unawaited.ts';
 
 export interface DbConfig {
@@ -40,6 +40,12 @@ export interface DbConfig {
    * does not fail the calls behind it.
    */
   readonly idleInTransactionTimeoutMs?: number;
+  /**
+   * For how long a transaction may be open at all, in milliseconds. Default one minute, at most
+   * ten: room for two statements at their limit, while many short ones can no longer hold a
+   * connection, and the locks and old row versions behind it, for good.
+   */
+  readonly transactionTimeoutMs?: number;
   /** Stored role or database settings that the deployment expects, for `assertRuntimeRole`. */
   readonly allowedRoleSettings?: readonly string[];
 }
@@ -53,6 +59,7 @@ const MAX_POOL_SIZE = 100;
 const MAX_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_STATEMENT_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_IDLE_TIMEOUT_MS = 60 * 1000;
+const MAX_TRANSACTION_TIMEOUT_MS = 10 * 60 * 1000;
 /** Read by the driver, and no option of ours can override them. */
 const FOREIGN_SETTINGS = ['PGOPTIONS', 'PGREPLICATION', 'PGBINARY'];
 
@@ -60,6 +67,7 @@ function checkedConfig(config: DbConfig) {
   const { host, port, database, user, password } = config;
   const { poolSize = 10, recheckIntervalMs = 60_000, allowedRoleSettings = [] } = config;
   const { statementTimeoutMs = 30_000, idleInTransactionTimeoutMs = 5_000 } = config;
+  const { transactionTimeoutMs = 60_000 } = config;
   const text = (value: unknown) => typeof value === 'string' && value !== '';
   const integer = (value: number, max: number) =>
     Number.isInteger(value) && value >= 1 && value <= max;
@@ -71,9 +79,10 @@ function checkedConfig(config: DbConfig) {
     password: password instanceof Secret,
     poolSize: integer(poolSize, MAX_POOL_SIZE),
     recheckIntervalMs: integer(recheckIntervalMs, MAX_RECHECK_INTERVAL_MS),
-    // 0 would switch either off.
+    // 0 would switch any of them off.
     statementTimeoutMs: integer(statementTimeoutMs, MAX_STATEMENT_TIMEOUT_MS),
     idleInTransactionTimeoutMs: integer(idleInTransactionTimeoutMs, MAX_IDLE_TIMEOUT_MS),
+    transactionTimeoutMs: integer(transactionTimeoutMs, MAX_TRANSACTION_TIMEOUT_MS),
   };
   const wrong = Object.entries(valid).flatMap(([name, ok]) => (ok ? [] : [name]));
   if (wrong.length > 0) throw new DbConfigError(`Invalid database config: ${wrong.join(', ')}`);
@@ -86,7 +95,7 @@ function checkedConfig(config: DbConfig) {
       ...{ host, port, database, user, password },
       ...{ poolSize, recheckIntervalMs, allowedRoleSettings },
     },
-    limits: { statementTimeoutMs, idleInTransactionTimeoutMs },
+    limits: { statementTimeoutMs, idleInTransactionTimeoutMs, transactionTimeoutMs },
   };
 }
 
@@ -99,11 +108,12 @@ const SEARCH_PATH = 'pg_catalog, app, pg_temp';
  * opener below cannot set the `search_path` of its caller: its own is fixed and restored when it
  * returns. Without `pg_temp` in the path PostgreSQL would look there first.
  */
-const begin = ({ statementTimeoutMs, idleInTransactionTimeoutMs }: Limits): string =>
+const begin = (limits: Limits): string =>
   `BEGIN;
    SET LOCAL search_path = ${SEARCH_PATH};
-   SET LOCAL statement_timeout = ${String(statementTimeoutMs)};
-   SET LOCAL idle_in_transaction_session_timeout = ${String(idleInTransactionTimeoutMs)}`;
+   SET LOCAL statement_timeout = ${String(limits.statementTimeoutMs)};
+   SET LOCAL idle_in_transaction_session_timeout = ${String(limits.idleInTransactionTimeoutMs)};
+   SET LOCAL transaction_timeout = ${String(limits.transactionTimeoutMs)}`;
 
 /**
  * Sets the tenant and the actor for this transaction alone. The function refuses a second call, and
@@ -136,21 +146,17 @@ const openTransaction = () => {
 function abandoned(client: pg.PoolClient, session: Session, limitMs: number) {
   const { promise, reject } = Promise.withResolvers<never>();
   let timer: NodeJS.Timeout | undefined;
-  let cause: unknown;
-  let lost = false;
   const check = () => {
     const left = limitMs - session.idleFor;
     if (left > 0) {
       timer = setTimeout(check, left);
       return;
     }
-    const message = 'The connection was closed, and the callback ran no statement for too long';
-    reject(new TenantTxAbortedError(message, { cause }));
+    reject(connectionClosed(session.lost?.cause));
   };
   const onLost = (error?: unknown) => {
-    if (lost) return;
-    lost = true;
-    cause = error;
+    if (session.lost) return;
+    session.connectionLost(error);
     check();
   };
   client.on('error', onLost);
@@ -214,6 +220,8 @@ class TenantDb implements Db {
           'A query was still running when the callback resolved: await every query',
         );
       }
+      // Known before the COMMIT is sent: nothing can have been committed.
+      if (session.lost) throw connectionClosed(session.lost.cause);
       const { command } = await send(client, 'COMMIT');
       reusable = true;
       // How PostgreSQL answers a COMMIT in a transaction that has failed without our noticing.
@@ -246,7 +254,7 @@ class TenantDb implements Db {
 export async function createDb(config: DbConfig): Promise<Db> {
   const { connection, limits } = checkedConfig(config);
   const connections = new Connections(connection);
-  watchUnawaited();
+  watchUnawaited(() => current.getStore()?.session.hasFailed === true);
   try {
     await connections.start();
   } catch (error) {

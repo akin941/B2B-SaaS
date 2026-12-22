@@ -52,6 +52,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const kill = (pid: number) => superuser.query('SELECT pg_terminate_backend($1, 5000)', [pid]);
+
 /** What is really stored, whoever it belongs to. */
 async function stored(code: string): Promise<string[]> {
   const text = 'SELECT tenant_id FROM app.leak_sample WHERE code = $1';
@@ -368,8 +370,6 @@ describe('how a call ends', () => {
     vi.spyOn(pg.Client.prototype, 'query').mockImplementation(aborted as never);
     await expect(db.withTenantTx(a, visibleTenants)).rejects.toThrow(TenantTxAbortedError);
   });
-
-  const kill = (pid: number) => superuser.query('SELECT pg_terminate_backend($1, 5000)', [pid]);
 
   it('survives the loss of the connection while a statement runs', async () => {
     const ctx = contextOf(single, a.tenantId);
@@ -796,7 +796,10 @@ describe('time limits', () => {
         });
         const error: unknown = await call.catch((reason: unknown) => reason);
         expect(error).toBeInstanceOf(TenantTxAbortedError);
-        expect(error).toMatchObject({ cause: { code: '57014' } });
+        expect(error).toMatchObject({
+          message: 'A statement was cancelled: it ran for longer than statementTimeoutMs',
+          cause: { code: '57014' },
+        });
         expect(new Set(await waiting)).toEqual(new Set([b.tenantId]));
         expect(await stored(code)).toEqual([]);
         // The ROLLBACK was confirmed.
@@ -838,6 +841,69 @@ describe('time limits', () => {
     },
   );
 
+  it.each(['direct', 'pooler'] as const)(
+    'end a transaction of many short statements, drop it and let the next tenant in: %s',
+    async (via) => {
+      const limited = await openDb(scratch, { via, poolSize: 1, transactionTimeoutMs: 200 });
+      try {
+        const code = newId();
+        const pids: number[] = [];
+        let statements = 0;
+        const call = limited.withTenantTx(contextOf(limited, a.tenantId), async (tx) => {
+          pids.push(await pidOf(tx));
+          await insertSample(tx, a.tenantId, code);
+          for (;;) {
+            await sql`SELECT pg_sleep(0.01)`.execute(tx);
+            statements++;
+          }
+        });
+        const waiting = limited.withTenantTx(contextOf(limited, b.tenantId), async (tx) => {
+          pids.push(await pidOf(tx));
+          return visibleTenants(tx);
+        });
+        const error: unknown = await call.catch((reason: unknown) => reason);
+        expect(error).toBeInstanceOf(TenantTxAbortedError);
+        expect((error as Error).message).toMatch(/^The connection of the transaction was closed/);
+        if (via === 'direct') expect(error).toMatchObject({ cause: { code: '25P04' } });
+        expect(statements).toBeGreaterThan(5);
+        expect(new Set(await waiting)).toEqual(new Set([b.tenantId]));
+        expect(await stored(code)).toEqual([]);
+        expect(pids[1]).not.toBe(pids[0]);
+      } finally {
+        await limited.close();
+      }
+    },
+  );
+
+  it('is no success either when the callback ignores that its connection is gone', async () => {
+    const code = newId();
+    const call = single.withTenantTx(contextOf(single, a.tenantId), async (tx) => {
+      await insertSample(tx, a.tenantId, code);
+      await kill(await pidOf(tx));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return 'done';
+    });
+    // Nobody but the administrator knows why, so the message does not say.
+    await expect(call).rejects.toThrow(
+      new TenantTxAbortedError('The connection of the transaction was closed'),
+    );
+    expect(await stored(code)).toEqual([]);
+  });
+
+  it('are not blamed for a statement that somebody else cancelled', async () => {
+    const call = single.withTenantTx(contextOf(single, a.tenantId), async (tx) => {
+      const pid = await pidOf(tx);
+      const sleeping = sql`SELECT pg_sleep(30)`.execute(tx);
+      await vi.waitFor(async () => {
+        const text = "SELECT FROM pg_stat_activity WHERE pid = $1 AND wait_event = 'PgSleep'";
+        expect((await superuser.query(text, [pid])).rowCount).toBe(1);
+      });
+      await superuser.query('SELECT pg_cancel_backend($1)', [pid]);
+      await sleeping;
+    });
+    await expect(call).rejects.toThrow(new TenantTxAbortedError('A statement was cancelled'));
+  });
+
   it('do not end a callback that keeps working for longer than both', async () => {
     const limits = { statementTimeoutMs: 200, idleInTransactionTimeoutMs: 200 };
     const limited = await openDb(scratch, limits);
@@ -859,10 +925,11 @@ describe('time limits', () => {
         one(
           tx,
           sql`SELECT current_setting('statement_timeout') AS statement,
-                     current_setting('idle_in_transaction_session_timeout') AS idle`,
+                     current_setting('idle_in_transaction_session_timeout') AS idle,
+                     current_setting('transaction_timeout') AS transaction`,
         ),
       );
-    expect(await limits()).toEqual({ statement: '30s', idle: '5s' });
+    expect(await limits()).toEqual({ statement: '30s', idle: '5s', transaction: '1min' });
   });
 });
 

@@ -160,6 +160,9 @@ describe('the config', () => {
     ['idleInTransactionTimeoutMs', 0],
     ['idleInTransactionTimeoutMs', -1],
     ['idleInTransactionTimeoutMs', 60_001],
+    ['transactionTimeoutMs', 0],
+    ['transactionTimeoutMs', 600_001],
+    ['transactionTimeoutMs', Number.POSITIVE_INFINITY],
   ])('refuses the %s %j without repeating it', async (name, value) => {
     await expect(createDb({ ...good, [name]: value })).rejects.toThrow(
       new DbConfigError(`Invalid database config: ${name}`),

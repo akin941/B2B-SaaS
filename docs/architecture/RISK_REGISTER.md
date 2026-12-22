@@ -1,0 +1,128 @@
+# Risk Register — AI Business OS
+
+Durum: Proposed — Phase 0, 2026-12-22
+
+**Özet.** Bu kayıt, araştırma notlarından ve [karar matrisinden](DECISION_REVIEW.md) türetilen riskleri toplar. **Olasılık ve Etki nitel yargıdır; ölçüm veya istatistik değildir.** Hiçbir azaltma henüz uygulanmadı. Lisans ve hukuk satırları hukuki görüş değildir.
+
+## Nasıl okunur
+
+- **Sıralama:** önce şiddet bandı (A: Yüksek etki + Yüksek olasılık; B: Yüksek etki + Orta olasılık; C: Orta etki + Yüksek olasılık; D: diğerleri). Band içindeki sıra da yargıdır. ID'ler ilk sıralamayı yansıtır; sonradan ID değiştirilmez, yeni risk sıradaki numarayı alır (R-041 gibi).
+- **Kategoriler:** Technical, Security, Privacy, Legal/Licensing, Provider dependency, Operational, Cost, Product scope.
+- **Sahip:** roldür, kişi değildir. Ekip 1–3 kişi varsayıldığı için aynı kişi birkaç rol taşır.
+- `N01`…`N12` notları `../research/notes/` altındadır; `[UNVERIFIED]` nottaki etikettir. N12 ("mevcut iç sistem" incelemesi): [N12](../research/notes/12-dgs-readonly-review.md).
+
+## A — Kritik (Etki Yüksek, Olasılık Yüksek)
+
+| ID | Kategori | Risk | Kanıt / kaynak | Olasılık | Etki | Azaltma | Erken uyarı sinyali | Sahip (rol) | İlgili karar |
+|---|---|---|---|---|---|---|---|---|---|
+| R-001 | Product scope | Modül kataloğu ekip kapasitesinin çok üstünde; hiçbir akış satılabilir hale gelmez | D-001; [N08](../research/notes/08-erp-metadata-references.md) | Yüksek | Yüksek | V1 = tek dikey, tek uçtan uca akış; yeni modül müşteri ihtiyacıyla gerekçelendirilir | Aynı anda birden çok modül açık; dikey dilim ertelenir | Product owner | D-001, D-101 |
+| R-002 | Product scope | "AI-native" tek başına ayırt edici değil; ERP/CRM ürünleri agent ve MCP sunuyor | [N08](../research/notes/08-erp-metadata-references.md) §10 | Yüksek | Yüksek | Farkı müşteriyle doğrula: önizleme + onay + geri alma, denetlenebilirlik, yerel mevzuat paketi, özel kurulum | Müşteri görüşmesinde "mevcut ürünüm de bunu yapıyor" | Product owner | D-001, D-049 |
+| R-003 | Security | Harici içerikle prompt injection: ajan veri sızdırır veya istenmeyen eylem yapar | [N09](../research/notes/09-integration-hub-and-marketing-repos.md) §9; [N05](../research/notes/05-authz-tenancy-supabase.md) | Yüksek | Yüksek | Model dışı politika, sticky taint, onay yükseltme, egress allowlist, argüman bağlama, injection korpusu | Egress red'leri artar; tainted run'da beklenmeyen tool isteği; onaylar saniyeler içinde toplu veriliyor | Security | D-053, D-091 |
+| R-004 | Operational | Key-person ve küçük ekip: bilgi tek kişide, güvenlik ve operasyon işleri birikir | Varsayım (D-010 bağlamı); N12 | Yüksek | Yüksek | Sade stack, az bileşen, kısa ADR, runbook, otomatik deploy/rollback, review kapısı | Review bekleyen PR birikir; yalnız bir kişinin yapabildiği iş listesi büyür | Owner | D-002, D-010, D-103 |
+
+## B — Yüksek (Etki Yüksek, Olasılık Orta)
+
+| ID | Kategori | Risk | Kanıt / kaynak | Olasılık | Etki | Azaltma | Erken uyarı sinyali | Sahip (rol) | İlgili karar |
+|---|---|---|---|---|---|---|---|---|---|
+| R-005 | Security | RLS yanlış yapılandırması (bypass rolü, owner bağlantısı, RLS'siz tablo, session `SET`) veya transaction pooler'da context sızıntısı | [N05](../research/notes/05-authz-tenancy-supabase.md) §2; [N04](../research/notes/04-durable-execution-and-jobs.md) (pooler `[UNVERIFIED]`) | Orta | Yüksek | Ayrı runtime rolü, FORCE RLS, `SET LOCAL`, startup assertion, katalog kapısı, gerçek pooling modunda test, mutation testi | Katalog allowlist'i büyür; testler yalnız doğrudan bağlantıda koşuyor | Backend | D-061, D-062 (PoC-4) |
+| R-006 | Security | Ham SQL veya SQL injection GUC tabanlı RLS'i aşar; AI sorgu yüzeyi tenant sınırını deler | [N05](../research/notes/05-authz-tenancy-supabase.md) §2.4 | Orta | Yüksek | Typed query AST, parametreli derleme, ham SQL tool'u yok, fuzz testi | "Geçici" SQL tool isteği; raporlama için string birleştirme | AI systems + Security | D-046 (PoC-2) |
+| R-007 | Privacy | KVKK yurt dışı aktarım dayanağı olmadan LLM/bulut kullanımı; sürekli aktarım açık rızaya dayandırılamaz | [N10](../research/notes/10-platform-api-access-constraints.md) §E; [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.4; standart sözleşme imzası `[UNVERIFIED]` | Orta | Yüksek | Hukuk danışmanlığı Phase 0.5'te başlar, M3'ten önce tamamlanır; DPA ve alt işleyen listesi; tenant veri politikası | Pilot tarihi yaklaşırken yazılı görüş yok; sağlayıcı sözleşmeyi imzalamıyor | Owner + hukuk | D-090 |
+| R-008 | Provider dependency | Sağlayıcı yerleşimi: birinci taraf API'de AB bölgesi yok; AB yolu (Bedrock/Vertex) özellik kaybettirir; Türkiye bölgesi doğrulanmadı | [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7; [N02](../research/notes/02-agent-frameworks-and-model-gateway.md) C.4 | Orta | Yüksek | `ModelPort` + capability kaydında bölge/ZDR; Tier 1 alternatif yol eval'li | Müşteri yurt içi veya AB işleme şartı koyar | AI systems | D-042, D-090 |
+| R-009 | Legal/Licensing | Anthropic "intermediate Claude usage on their end users' behalf" maddesinin Agent SDK tabanlı SaaS'a uygulanması belirsiz | [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.3 (yorum `[UNVERIFIED]`) | Orta | Yüksek | Kendi agent döngümüz; SDK yalnız izole worker ve yazılı teyit sonrası | Yazılı teyit gelmez; koşullar değişir | Owner | D-040, D-044 |
+| R-010 | Technical | Runtime seçimi yanlış çıkar: Agent SDK süreç-başına-oturum yükü, yerel disk state'i; kendi döngümüz ise küçük bir workflow motoruna büyür | [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §1.3; [N04](../research/notes/04-durable-execution-and-jobs.md) §5 | Orta | Yüksek | `AgentRuntime` ve `AgentRunExecutor` arayüzleri; tek lineer döngü; PoC-1 ve PoC-8 karşılaştırması | Journal/lease kodunda tekrarlayan hata; DAG/saga istekleri | AI systems | D-040, D-054 |
+| R-011 | Technical | Ajan run'larında yinelenen yan etki (çift e-posta, çift sipariş) veya "etki oldu, ack kayboldu" | [N04](../research/notes/04-durable-execution-and-jobs.md) §4 | Orta | Yüksek | Adım günlüğü, idempotency key, fencing, tool sınıflaması, `unknown` durumu, crash testleri | Aynı business reference'tan iki kayıt; `unknown` sayısı artar | Backend | D-054 (PoC-8) |
+| R-012 | Security | 2026'da görülen türden supply-chain ele geçirmesi (TanStack Router, LiteLLM, Composio) | D-093; [N02](../research/notes/02-agent-frameworks-and-model-gateway.md); [N06](../research/notes/06-stack-backend-frontend.md); [N09](../research/notes/09-integration-hub-and-marketing-repos.md) | Orta | Yüksek | Pin, bekleme süresi, build script allowlist, SBOM, secret scan, skill/hook inceleme prosedürü | Yeni lifecycle script; advisory; beklenmeyen egress | Platform | D-093, D-100 |
+| R-013 | Legal/Licensing | Referans repolardan copyleft bulaşması (Twenty AGPL + Enterprise dosyaları, ERPNext GPL-3, Odoo kapalı paketler) veya kodlama ajanının kodu yeniden üretmesi | [N08](../research/notes/08-erp-metadata-references.md) §1 | Orta | Yüksek | Clean-room; referans repo ürün deposu ve ajan context'i dışında; lisans taraması, review | PR'da referans repoyla aynı adlandırma veya seed verisi | Owner + reviewer | D-094 |
+| R-014 | Legal/Licensing | Mevcut iç sistem ile yeni ürün arasında fikrî mülkiyet ayrımı belirsiz (kod, şema, veri, seed, bilgi) | Varsayım: mevcut iç sistem yalnız gereksinim kaynağı; [karar matrisi](DECISION_REVIEW.md) varsayımları; N12 | Orta | Yüksek | Sahiplik yazılı netleştirilsin; kod ve veri taşınmaz; clean-room kuralı | Ajan context'ine eski repo eklenir; eski kayıt örnekleri test verisi olur | Owner + hukuk | D-094 |
+| R-015 | Provider dependency | Google Workspace AI addendum (MCP zorunluluğu, 30 gün türetilmiş veri), LinkedIn AI veri yasağı, Slack index ve dağıtım kısıtı ürün tasarımını veya vaadini bozar | [N10](../research/notes/10-platform-api-access-constraints.md) §A–B | Orta | Yüksek | Connector başına veri politikası; MCP istemcisi birinci sınıf; kısıtlı özellik vaat edilmez | Terms güncellemesi; app review reddi | Integrations | D-045, D-082 |
+| R-016 | Product scope | Türkiye e-belge uyumu lisanslı özel entegratöre bağlı; anlaşma, fiyat veya API gecikmesi ilk satışı tıkar | [N10](../research/notes/10-platform-api-access-constraints.md) §E | Orta | Yüksek | Entegratör seçimi erken (M3 kapsamı); connector arkasında; ön muhasebe; resmî muhasebe M3'te dışa aktarım dosyası, API M5 sonrası | Ticari görüşme başlamadı; sandbox erişimi yok | Product owner | D-083, D-085 |
+| R-017 | Technical | Türkçe belgede çıkarım doğruluğu **ölçülmedi**; sessiz yanlış finans verisi | [N07](../research/notes/07-observability-evals-document-parsing.md) §6; N12 | Orta | Yüksek | Deterministik XML/karekod önce; doğrulama kuralları; inceleme kuyruğu; benchmark | Yüksek insan düzeltme oranı; toplam tutarsızlıkları | AI systems | D-052 (PoC-6) |
+| R-018 | Operational | Yedek alınır ama geri dönüş kanıtlanmaz; tek tenant restore paylaşılan şemada zor | [N05](../research/notes/05-authz-tenancy-supabase.md) §5 | Orta | Yüksek | Restore tatbikatı (M3 kapısı); RPO/RTO kararı (O-14); PITR yan instance prosedürü | Tatbikat tarihi yok | Platform | D-034, D-061 |
+| R-019 | Cost | Tamamlanan görev başına LLM maliyeti ölçülmedi; abonelik marjı negatif olabilir | D-004; [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §6 | Orta | Yüksek | İlk günden kullanım defteri; çağrı öncesi bütçe rezervasyonu; caching; görev başına maliyet metriği | Tenant maliyeti plan fiyatına yaklaşır; retry/döngü kaynaklı token sıçraması | Product owner + AI systems | D-004, D-041 |
+| R-020 | Security | Tenant sızıntısı veritabanı dışı bir bileşenden olur (vector, memory, cache, job, export, dosya, trace) | [N05](../research/notes/05-authz-tenancy-supabase.md) §5.4, §6 | Orta | Yüksek | Bileşen bazında izolasyon tablosu, canary, registry'den üretilen iki-tenant testleri | Yeni depo veya cache testsiz eklenir; canary bulgusu | Security | D-061 |
+| R-021 | Security | Yetki modeli istisna ve eksen biriktirerek anlaşılmaz olur; fazla yetki veya boş liste hataları | N12 §2; [N08](../research/notes/08-erp-metadata-references.md) §5 | Orta | Yüksek | Tek politika motoru, explain, katalog senkronu, allow-only başlangıç | Yeni superuser istisnası veya yetki bayrağı; explain'in cevaplayamadığı vaka | Architecture | D-060 |
+| R-022 | Security | MCP tool poisoning / rug pull: onaylı server tool tanımını değiştirir veya çıktı üzerinden ajanı yönlendirir | [N09](../research/notes/09-integration-hub-and-marketing-repos.md) §4.4 | Orta | Yüksek | Tenant registry, tanım hash pinning, kendi risk sınıflaması, çıktı untrusted | Tool tanım hash'i değişir; kullanıcıdan server ekleme talebi | Security + Integrations | D-045, D-091 |
+| R-041 | Legal/Licensing | Yüksek riskli alan (kişilerin finansı, geçimi, istihdamı, hukuki hakları) action'ı nitelikli insan onayı veya AI beyanı olmadan çalışır; sağlayıcı kullanım politikası ihlali. Kapsama giren action'lar doğrulanmadı | [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.5; DECISION_REVIEW Ek B `[UNVERIFIED]` | Orta | Yüksek | Platform sınırı: tenant onayı kapatamaz; manifest işareti; şüpheli action kapsamda sayılır; politika metni elle okunur, gerekirse yazılı soru | Kredi limiti veya personel kararı gibi action'da otonomi talebi; işaretsiz yeni action | Product owner + Security | D-053 |
+
+## C — Orta-yüksek (Etki Orta, Olasılık Yüksek)
+
+| ID | Kategori | Risk | Kanıt / kaynak | Olasılık | Etki | Azaltma | Erken uyarı sinyali | Sahip (rol) | İlgili karar |
+|---|---|---|---|---|---|---|---|---|---|
+| R-023 | Provider dependency | Platform API onay süreçleri (Meta, Google restricted/CASA, LinkedIn, TikTok, Google Ads) uzun ve takdirî; WhatsApp serbest yanıtları ücretli | [N10](../research/notes/10-platform-api-access-constraints.md) §F2 | Yüksek | Orta | Aşamalı ilk set (M3 ve M5, D-083); başvurular erken; vaat onaya bağlanır | Review reddi; fiyat duyurusu; eksik tüzel kişi/domain belgesi | Integrations | D-083, D-084 |
+| R-024 | Operational | Süreç yükü: kural, karar defteri ve onay kartları büyür, teslim yavaşlar | N12 §6 | Yüksek | Orta | Kısa ADR, otomatik changelog, CD; güvenlik kapıları CI'da | Doküman PR'ları kod PR'larını geçer; koordinatör darboğazı | Owner | D-102, D-103 |
+| R-025 | Technical | Çok yeni sürümler ve kırıcı geçişler: pgvector 1.0, PostgreSQL 19, TypeScript 7, MCP spec yeniden tasarımı, MCP SDK v1 bakım sonu (Ocak 2027; Agent SDK hâlâ v1 ister), Claude modellerinde yıllık ID döngüsü | [N03](../research/notes/03-memory-and-retrieval.md); [N06](../research/notes/06-stack-backend-frontend.md); [N09](../research/notes/09-integration-hub-and-marketing-repos.md) §4 | Yüksek | Orta | PostgreSQL 18, TS 6.0.x, MCP SDK v2 (v1 yalnız izole worker'da), pin + upgrade testi; model adı konfigürasyon | Araç zinciri uyumsuzluğu; deprecation bildirimi | Platform | D-020, D-028, D-045 |
+| R-026 | Cost | On-prem sürüm kayması ve destek maliyeti; her ek servis her kurulumda çoğalır | D-002; [N05](../research/notes/05-authz-tenancy-supabase.md) §5.3 | Yüksek | Orta | Aynı image ve şema; zorunlu depo PostgreSQL + S3; destek penceresi (güncel ve bir önceki); upgrade CI testi | Pencere dışı kurulum; müşteriye özel hotfix isteği | Platform + Owner | D-002, D-003 |
+
+## D — İzlenecek (diğer riskler)
+
+| ID | Kategori | Risk | Kanıt / kaynak | Olasılık | Etki | Azaltma | Erken uyarı sinyali | Sahip (rol) | İlgili karar |
+|---|---|---|---|---|---|---|---|---|---|
+| R-027 | Technical | Inner-platform effect: metadata, override katmanları, kendi migration motoru, DB'de kod | [N08](../research/notes/08-erp-metadata-references.md) §9(e) | Orta | Orta | Code-first çekirdek; pack yalnız veri; builder'lar ertelenir; "3+ tenant istiyor mu" kapısı | "Bu alan neden böyle davranıyor" sorusu; pack'e kod isteği | Architecture | D-012, D-070, D-074 |
+| R-028 | Technical | Custom field depolama performansı (JSONB istatistiği, yan tablo kayması, büyük tenant'ta sıralama) | [N08](../research/notes/08-erp-metadata-references.md) §9(b) | Orta | Orta | JSONB + tipli yan tablo; alan limiti; reconcile işi; yük PoC'si | Plan sapması; p95 artışı; yan tablo farkı | Backend | D-071 (PoC-5) |
+| R-029 | Legal/Licensing | OpenRouter koşulları modellere API erişiminin yeniden satışını yasaklıyor; platform anahtarı modeli ihlal sayılabilir | [N02](../research/notes/02-agent-frameworks-and-model-gateway.md) B.1 | Orta | Orta | Yalnız opsiyonel adapter ve müşteri BYOK; yazılı teyit | Plana OpenRouter kredisi dahil etme talebi | Owner | D-043 |
+| R-030 | Cost | BYOK hata verince sessiz fallback ile platform kredisine fatura (OpenRouter, Vercel AI Gateway) | [N02](../research/notes/02-agent-frameworks-and-model-gateway.md) B.1–B.2 | Orta | Orta | Fallback yasak; "never use shared capacity"; kullanım defteri ve sağlayıcı mutabakatı | BYOK tenant'ında platform harcaması | AI systems | D-041, D-043 |
+| R-031 | Privacy | ZDR dışı özellikler ve 30 gün saklama isteyen modeller, tenant'a verilen saklama vaadini bozar; saklama metinleri arasında gerilim var | [N01](../research/notes/01-claude-agent-sdk-and-terms.md) §4.7, §6 | Orta | Orta | Capability kaydında ZDR/retention bayrağı; politika uymayan model seçilemez; sözleşmeyle netleştirme | Yeni model veya Batch/Files kullanımı review'suz eklenir | AI systems + Security | D-042, D-090 |
+| R-032 | Privacy | Silme talebi türetilmiş verilerde (embedding, memory, cache, trace, yedek) eksik kalır | [N03](../research/notes/03-memory-and-retrieval.md) §1.7, §2.5 | Orta | Orta | Kendi fact şeması + provenance cascade; purge doğrulama taraması; yedek politikası sözleşmede | Registry'ye eklenmemiş yeni veri deposu | Backend + Security | D-050, D-082 |
+| R-033 | Privacy | Log, trace ve geliştirme observability araçlarına gerçek veri veya secret sızar | [N07](../research/notes/07-observability-evals-document-parsing.md) §2; [N02](../research/notes/02-agent-frameworks-and-model-gateway.md) A.3 | Orta | Orta | İçerik log/trace/audit'e kopyalanmaz (D-065); kaynakta redaction; Langfuse yalnız sentetik veriyle; telemetry varsayılanlarını kapat; canary taraması | Debug için içerik loglama isteği | Security | D-032, D-065 |
+| R-034 | Legal/Licensing | Pakete konan servisler copyleft/source-available yükümlülüğü doğurur (MinIO AGPL, ClamAV GPL, ELv2/SSPL/BSL bileşenler) | [N04](../research/notes/04-durable-execution-and-jobs.md); [N05](../research/notes/05-authz-tenancy-supabase.md) §3.3; [N07](../research/notes/07-observability-evals-document-parsing.md) §5 | Orta | Orta | Kurulum paketinin lisans envanteri; SBOM kapısı; hukuk görüşü | Yeni container incelemesiz eklenir | Platform | D-027, D-031, D-080, D-093 |
+| R-035 | Provider dependency | Tek ağırlıklı bakımcılı kritik bağımlılıklar (pg-boss; Kysely `[UNVERIFIED]`) bakımsız kalır | [N04](../research/notes/04-durable-execution-and-jobs.md) §1; [N06](../research/notes/06-stack-backend-frontend.md) §3 | Orta | Orta | Kendi `JobQueue` arayüzü; pin; izleme; alternatif not edilmiş | Release durur; issue yanıtsız | Platform | D-029, D-030 |
+| R-036 | Technical | Modül sınırları niyette kalır, monolith iç içe geçer | D-010; [N06](../research/notes/06-stack-backend-frontend.md) §5 | Orta | Orta | Package `exports` + dependency-cruiser CI kapısı (pozitif/negatif testli) | Kural istisnası; modüller arası tablo sorgusu | Architecture | D-010 |
+| R-037 | Security | Onay yorgunluğu veya tersine her şeyin onaya gitmesiyle AI'ın kullanılmaz olması | D-053; [N09](../research/notes/09-integration-hub-and-marketing-repos.md) §9; N12 | Orta | Orta | Risk kademeli politika; geri alınabilir otomasyon; onay metriği | Onay süresi çok kısa veya kuyruk yaşlanıyor | Product + Security | D-053 |
+| R-038 | Technical | Türkçe retrieval ve metin işleme (İ/ı, collation, FTS) kalitesi kanıtsız | [N03](../research/notes/03-memory-and-retrieval.md) §6; D-014 | Orta | Orta | TR/EN golden set; ICU collation testleri | Arama "bulamadı" şikâyeti | AI systems | D-014, D-050 (PoC-7) |
+| R-039 | Provider dependency | Sağlayıcı ve SDK soyutlaması sızar (caching, citations, thinking); "provider-agnostic" vaadi en düşük ortak paydaya iner; AI SDK sık major | [N02](../research/notes/02-agent-frameworks-and-model-gateway.md) A.3 | Orta | Orta | Claude-first + sözleşmeyle taşınabilirlik; adapter sınırı; contract test; AI SDK veya doğrudan SDK seçimi PoC-1 ile | Domain kodunda provider tipi | AI systems | D-042 |
+| R-040 | Security | Credential deposunun veya anahtarın ele geçirilmesi ya da anahtar kaybı: bağlı hesaplar ve BYOK anahtarları tehlikede veya kullanılamaz | [N09](../research/notes/09-integration-hub-and-marketing-repos.md) §2.4, §7; D-092 | Düşük | Yüksek | Tenant başına sarılı veri anahtarı, fail-closed, ayrı anahtar yedeği, rotation ve revoke tatbikatı | Olağandışı token kullanımı; çözme hataları | Security + Platform | D-092 |
+
+## Kategori görünümü
+
+| Kategori | Riskler |
+|---|---|
+| Technical | R-010, R-011, R-017, R-025, R-027, R-028, R-036, R-038 |
+| Security | R-003, R-005, R-006, R-012, R-020, R-021, R-022, R-037, R-040 |
+| Privacy | R-007, R-031, R-032, R-033 |
+| Legal/Licensing | R-009, R-013, R-014, R-029, R-034, R-041 |
+| Provider dependency | R-008, R-015, R-023, R-035, R-039 |
+| Operational | R-004, R-018, R-024 |
+| Cost | R-019, R-026, R-030 |
+| Product scope | R-001, R-002, R-016 |
+
+```mermaid
+flowchart LR
+    S["Kapsam ve ekip kapasitesi"] --> O["Operasyon ve süreç yükü"]
+    C["Harici içerik ve connector"] --> I["Prompt injection, MCP poisoning"]
+    T["Multi-tenant paylaşımlı şema"] --> L["Tenant sızıntısı"]
+    P["LLM sağlayıcı bağımlılığı"] --> K["KVKK, yerleşim, koşullar, maliyet"]
+```
+
+## İzleme kuralları (öneri)
+
+- Her milestone kapısında A ve B bandı gözden geçirilir; erken uyarı sinyali görülen risk o hafta ele alınır.
+- Yeni bağımlılık, sağlayıcı, connector veya kurulum bileşeni eklemek bu register'a bakmayı gerektirir.
+- Kapanan risk silinmez; "Kapalı" notu ve kanıtı eklenir.
+
+## İlk 10 risk ve onu kapatacak (azaltacak) PoC veya karar
+
+Sıralama tabloyla uyumlu bir yargı seçimidir. "Kapatır" tam yok etmek anlamına gelmez.
+
+| # | Risk | Kapatan / azaltan PoC veya karar | Kabul kanıtı |
+|---|---|---|---|
+| 1 | R-001 Kapsam | D-001 + D-101 owner kararı (O-02) | Tek dikey ve tek akış yazılı; kapsam dışı listesi |
+| 2 | R-003 Prompt injection | D-053 + D-091; PoC-3 (action yaşam döngüsü) + injection korpusu | Tainted run onaysız dış eylem yapamaz (deterministik test) |
+| 3 | R-002 Ayırt edicilik | Müşteri doğrulaması (karar; PoC değil) | Hedef müşterilerden farkı teyit eden görüşmeler |
+| 4 | R-004 Ekip kapasitesi | Ekip ve dil kararı (O-07), D-103 hafif yönetişim | İsimli yedek sorumlular; otomatik deploy/rollback |
+| 5 | R-005 RLS / pooler | PoC-4 | İki tenant, gerçek pooling modu, mutation testi kırmızı |
+| 6 | R-006 Ham SQL | PoC-2 | Forged AST ile tenant ve scope aşılamaz |
+| 7 | R-007 + R-008 KVKK ve yerleşim | D-090, O-03 + hukuk görüşü | Yazılı aktarım dayanağı; tenant veri politikası |
+| 8 | R-009 + R-010 Runtime ve koşullar | D-040, O-01 + PoC-1 + Anthropic yazılı teyidi | Yazılı cevap; oturum başına kaynak ölçümü |
+| 9 | R-011 Çift yan etki | PoC-8 | Crash testlerinde idempotent tool etkisi tam bir kez |
+| 10 | R-017 + R-019 Doğruluk ve maliyet | PoC-6 benchmark + PoC-9 ve kullanım defteri (D-004) | Sınıf bazında doğruluk ve görev başına maliyet raporu |
+
+## Açık çelişkiler
+
+Yalnız hâlâ açık olan noktalar; ayrıntı [SECURITY_ARCHITECTURE](../security/SECURITY_ARCHITECTURE.md) sonundadır.
+
+1. Anthropic'in iki saklama beyanı (R-031).
+2. Transaction pooler altında `SET LOCAL`, PoC-4'e kadar (R-005).
+3. Yüksek riskli alan kapsamı (R-041).
+4. Taint takibi M3 kapsamında, untrusted belge okuma M2'de (R-003).
+5. Tenant anahtar imhası ile yedekteki anahtar kopyaları (R-032, R-040).
+6. İki kişilik break-glass onayı tek kişilik ekipte uygulanamaz (R-004).

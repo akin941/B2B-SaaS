@@ -59,6 +59,20 @@ const RED: [string, string][] = [
   ['the global Worker under another name', 'export const W = Worker;\n'],
   ['a member of globalThis', "export const w = () => new globalThis.Worker('./w.ts');\n"],
   ['a member of self', 'export const W = self.Worker;\n'],
+  [
+    'Worker destructured from globalThis',
+    "const { Worker: W } = globalThis;\nexport const w = new W('x');\n",
+  ],
+  ['Worker destructured from self', 'export const { Worker } = self;\n'],
+  ['SharedWorker destructured from window', 'export const { SharedWorker: S } = window;\n'],
+  [
+    'Worker assigned from globalThis',
+    'let W: unknown;\n({ Worker: W } = globalThis);\nexport const w = W;\n',
+  ],
+  [
+    'another name for globalThis',
+    "const g = globalThis;\nexport const w = () => new g.Worker('x');\n",
+  ],
   ['Worker from node:worker_threads', "export { Worker } from 'node:worker_threads';\n"],
   ['require() of a variable', 'export const load = (name: string): unknown => require(name);\n'],
   ['module.constructor', "export const m: unknown = module.constructor._load('node:path');\n"],
@@ -69,6 +83,14 @@ const RED: [string, string][] = [
 const GREEN: [string, string][] = [
   ['import() of a literal', "export const load = () => import('./other.ts');\n"],
   ['a static import', "import { join } from 'node:path';\nexport const j = join;\n"],
+  [
+    'other members of the global object',
+    'export const { crypto } = globalThis;\nexport const u = globalThis.crypto.randomUUID();\n',
+  ],
+  [
+    'a Worker destructured from a library',
+    "import * as lib from 'job-library';\nexport const { Worker } = lib;\n",
+  ],
   [
     'a parameter named module',
     'export const ids = (xs: { id: string }[]) => xs.map((module) => module.id);\n',

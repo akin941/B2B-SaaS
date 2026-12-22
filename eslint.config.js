@@ -17,6 +17,10 @@ const SELECTORS = [
   "CallExpression[callee.object.name='Reflect'][arguments.0.name='process']",
   // The global Worker through the names no-restricted-globals does not follow.
   'MemberExpression[object.name=/^(self|window)$/][property.name=/^(Shared)?Worker$/]',
+  'VariableDeclarator[init.name=/^(globalThis|self|window)$/] > ObjectPattern > Property[key.name=/^(Shared)?Worker$/]',
+  'AssignmentExpression[right.name=/^(globalThis|self|window)$/] > ObjectPattern > Property[key.name=/^(Shared)?Worker$/]',
+  // Another name for the global object would hide a member from the selectors above.
+  "VariableDeclarator[id.type='Identifier'][init.name=/^(globalThis|self|window)$/]",
 ];
 // In CommonJS `require` and `module` are the loader itself: every use but the plain one is refused.
 const COMMONJS_SELECTORS = [

@@ -15,6 +15,37 @@ Tek insan geliştirici ve ürün sahibi vardır; kod Claude Code ve paralel ajan
 - Bağımsız incelemenin ne zaman ve hangi kurallarla yapılacağı: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §7.
 - Hızın nasıl ölçüleceği ve takvimin nasıl üretileceği: [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §8.
 
+## 0.1 Otonom işleyiş (owner kararı, D-112)
+
+Geliştirme otonom yürür; görev veya PR başına owner onayı beklenmez. Durulacak yerler yalnız gerçek blokajlar ve ürün sahibinin kararını gerektiren durumlardır.
+
+**Roller ayrıdır.** Bir görevde uygulamayı yazan ajan, testleri doğrulayan ajan ve bağımsız inceleyen ajan aynı ajan değildir. İnceleyen ajan yazarın bağlamını görmez; yalnız görev tanımını ve diff'i görür.
+
+**İki dal, iki kapı.**
+
+| Dal | Anlamı | Nasıl ilerler |
+|---|---|---|
+| `next` | Sürekli bütünleştirilen durum. Görev dalları buraya birleşir | Görev PR'ı: zorunlu durum kontrolü `gate` yeşil **ve** bağımsız inceleyen ajanın raporunda engel yok ise koordinatör birleştirir; görev dalı silinir |
+| `main` | **Owner'ın onayladığı durum.** Üretim yalnız buradan çıkar | Terfi PR'ı (`next` → `main`): içinde kritik yola dokunan değişiklik yoksa koordinatör birleştirir; varsa owner onayı gerekir |
+
+**Kritik yol:** tenancy ve RLS; yetkilendirme ve politika motoru; veritabanı migration'ları ve rolleri; sır ve anahtar yönetimi; CI güvenlik kapıları ve seçim betiği; dal koruması ve depo ayarları; üretim ortamı ve deployment. Sınıflandırma dosya yoluna göre **otomatik** yapılır (`scripts/ci/` altındaki liste); ajanın kanaatine bırakılmaz. Listeyi değiştiren değişiklik de kritiktir.
+
+Kritik bir görev PR'ı `next`'e birleşmeden önce standart incelemeye ek olarak **ayrı bir kritik incelemeden** geçer: yazarın bağlamını görmeyen ikinci bir ajan, yalnız güvenlik ve geri alınabilirlik açısından inceler. Bu inceleme owner onayının yerine geçmez; yalnız `next`'in sağlam kalmasını sağlar.
+
+**Terfi ve owner onayı.** Artım sonunda `next` → `main` terfi PR'ı açılır. PR'ın gövdesi kanıt paketidir: ne değişti, hangi karara dayanıyor, hangi riskler var, hangi testler ve kapılar geçti (komut ve çıktı özetiyle), incelemeler ne buldu, hangi noktalar owner'ın dikkatini istiyor. Teknik ayrıntı yalnız karar için gerekli olduğu kadar verilir. `main` üzerindeki zorunlu `promotion-guard` kontrolü, fark kritik yola dokunuyorsa PR'da owner'ın koyduğu `owner-approved` etiketi olmadan yeşile dönmez. Böylece kritik bir değişiklik `main`'e yanlışlıkla otomatik birleşemez. Owner onayı reddederse düzeltme `next` üzerinde yapılır.
+
+Bu düzenin gerekçesi: M1'de görevlerin çoğu kritik yola dokunur ve birbirine bağımlıdır. Her kritik PR owner'ı bekleseydi geliştirme dururdu; hiçbiri beklemeseydi onay mekanizması kalmazdı. `next` geliştirmeyi akıtır, `main` onayı korur ve owner'ın incelemesi artım başına bir kez olur.
+
+**Tek GitHub hesabı.** PR'ı açan kimlik kendi PR'ını onaylayamaz; bu yüzden GitHub'ın "zorunlu onay" kuralı kullanılmaz ve kullanılıyormuş gibi gösterilmez. Ajan incelemesi PR'da açıkça "ajan incelemesi" olarak kaydedilir; insan onayı sayılmaz. `promotion-guard` yanlışlıkla birleşmeyi teknik olarak engeller; kasıtlı aşmayı engelleyemez, çünkü koordinatör ve ajanlar owner'la aynı hesapla çalışır ve etiketi teknik olarak koyabilirler. Koymazlar: `owner-approved` etiketini yalnız owner koyar; owner onayını sohbetten verirse koordinatör etiketi, owner'ın cümlesini PR'a alıntılayarak koyar. Bu sınır gizlenmez; ikinci bir hesap veya GitHub App kimliği eklendiğinde teknik zorlamaya çevrilir.
+
+**Yapılmayacaklar:** sahte bağımsız onay; bir kapıyı geçmek için testi atlamak, devre dışı bırakmak veya zayıflatmak; kapı dosyasını ve onu kullanan değişikliği aynı PR'da birleştirmek; korumalı dala doğrudan push.
+
+**Depo herkese açıktır (D-113).** Sır, kimlik bilgisi, müşteri verisi ve pilot şirkete ait hiçbir şey depoya girmez; sır taraması her PR'da koşar. Fork'lardan gelen PR'lar sırlara erişemez ve otomatik birleşmez; iş akışlarında `pull_request_target` kullanılmaz. Dal koruması açık depoda ücretsizdir.
+
+**Altyapı.** Yerel geliştirme Hetzner'e ve Cloudflare'e bağlı değildir; ikisi yalnız gerçekten deployment gerektiğinde devreye alınır. Runtime PoC'si ayrı bir Anthropic workspace'i ve ayrı bir API anahtarıyla koşar; bakiye ve harcama sınırı koşumdan önce doğrulanır ve bütçe aşılmaz.
+
+**Raporlama.** İlk üç artımın sonunda gerçek geliştirme hızı, CI süreleri, ajan performansı ve insan müdahalesi ihtiyacı raporlanır ([DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md) §8).
+
 ## 1. Değerlendirme
 
 Öneriye katılıyorum; darboğaz teşhisi doğru. Önceki projede yavaşlığın üç kaynağı vardı: her PR'da tam paket, dalın güncel olması zorunluluğu yüzünden seri merge ve merkezi defterlerde sürekli çakışma. Üçü de tasarımla kaldırılabilir.
@@ -83,7 +114,7 @@ Tren kuralları (hangi seçenek olursa olsun):
 - "Dal güncel olmak zorunda" kuralı **kapalıdır**; seri merge darboğazının ana nedeni budur. Bedeli tren ve merge sonrası katmanla ödenir.
 - Tek zorunlu durum kontrolü vardır (`gate`): diğer işlerin sonucunu toplar. Atlanan bir işi yalnız seçim betiği "gereksiz" dediyse yeşil sayar; aksi hâlde kırmızıdır. Böylece yol filtresiyle atlanan bir güvenlik işi sessizce yeşil görünemez.
 - `main` kırmızıysa tren durur; geri alma veya ileri düzeltme tek bir sahibe atanır.
-- Çalışan ajanlar merge edemez; merge yalnız koordinatörün işidir.
+- Çalışan ajanlar merge edemez; standart yolda merge koordinatörün, kritik yolda owner'ın işidir (§0.1).
 
 ## 4. Gevşetilmeyecek kapılar
 
@@ -141,7 +172,7 @@ Sonuç: M1'in ilk işleri (tenancy, yetki, kayıt, runtime sınırı) swarm'a uy
 
 | | Aşama 1: çekirdek artımlar, 1–3 ajan | Aşama 2: modül artımları, yaklaşık 10 paralel ajan | Aşama 3: ileride, ikinci bir insan katılırsa |
 |---|---|---|---|
-| Depo | Kişisel hesap + GitHub Pro (özel depoda dal koruması için gerekli) | Aynı veya organizasyon | Organizasyon, CODEOWNERS |
+| Depo | Kişisel hesap, herkese açık depo (D-113); dal koruması ücretsiz | Aynı veya organizasyon | Organizasyon, CODEOWNERS |
 | PR kapısı | Katman 1; hedefleme gölge modda, tam paket koşar | Katman 1, hedefleme açık | Aynı + riskli yollarda zorunlu insan incelemesi |
 | Tren | Yok; otomatik merge | Var, 3–5'lik | Paralel kuyruk |
 | Merge sonrası | Tam paket | Tam paket | Tam paket + otomatik staging |

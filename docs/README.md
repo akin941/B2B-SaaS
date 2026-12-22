@@ -48,7 +48,7 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 | [09](research/notes/09-integration-hub-and-marketing-repos.md) | Integration Hub ve pazarlama/destek repoları |
 | [10](research/notes/10-platform-api-access-constraints.md) | Platform API erişim koşulları, e-belge, KVKK notları |
 | [11](research/notes/11-dev-tooling-and-skills.md) | Geliştirme araçları ve skill repoları |
-| [12](research/notes/12-dgs-readonly-review.md) | Mevcut iç sistemin salt-okunur incelemesi: dersler |
+| 12 | Mevcut iç sistemin salt-okunur incelemesi. Depo herkese açık olduğu için owner kararıyla depoda tutulmaz; dersleri karar matrisine ve risk kaydına işlenmiştir |
 | [13](research/notes/13-deployment-hetzner-cloudflare-aws.md) | Hetzner, Docker Compose, Cloudflare ve AWS taşınabilirliği |
 | [14](research/notes/14-ci-velocity-and-agent-swarm.md) | CI hızı, merge train ve agent swarm |
 | [15](research/notes/15-build-vs-adopt.md) | Kendi yazılacak bileşenler için build-vs-adopt incelemesi |

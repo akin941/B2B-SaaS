@@ -13,7 +13,7 @@
 
 - Proje yatırım alana kadar ürünün model API harcaması ayda en fazla **$150**'dır; aboneliğin aylık API bakiyesinden karşılanır.
 - **Kademeli model kuralı:** modelin zekâsını ölçmeyen test sahte modelle; tam setler Haiku ile; Sonnet yalnız küçük doğrulama alt kümelerinde.
-- Runtime PoC'si küçültüldü: yalnız A ve D1 kolları; beklenen yaklaşık $20, sınır **$60**, ayrı anahtar ve sağlayıcı tarafında harcama sınırıyla. Sınır dolarsa koşum durur, kendiliğinden yükseltilmez.
+- Runtime PoC'si küçültüldü: yalnız A ve D1 kolları; beklenen yaklaşık $20, sınır **$60**, ayrı Anthropic workspace'i, ayrı API anahtarı ve sağlayıcı tarafında harcama sınırıyla (D-112). Bakiye ve sınır koşumdan önce doğrulanır. Sınır dolarsa koşum durur, kendiliğinden yükseltilmez.
 - OpenRouter kolları ertelendi; aboneliğin dışında ödeme yapılmaz.
 - Ölçüm koşumları abonelik girişiyle değil API anahtarıyla yapılır.
 - Bu sınır geliştirmede kullanılan Claude Code aboneliğinden ayrıdır.

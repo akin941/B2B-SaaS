@@ -28,11 +28,11 @@ Aşağıdaki tablo ilk 16 kararı ve sonradan eklenen üç kararı (O-17, O-18, 
 | O-14 | Yedekleme hedefleri | Kabul edilebilir veri kaybı ve kesinti süresi altyapı maliyetini belirler; SaaS ve özel kurulum için ayrı hedef olabilir | M3 öncesi belirlensin |
 | O-15 | Audit içeriği | **A** İş kaydı değişiklikleri alan düzeyinde, AI içeriği yalnız referansla: silme hakkıyla uyumlu<br>**B** AI içeriği de audit'e kopyalanır: tam iz; veri minimizasyonuyla çatışır | **A** |
 | O-16 | Ürün adı ve dil | Kritik değil; geçici ad sürer, arayüz TR + EN | — |
-| O-17 *(yeni)* | GitHub planı ve tren | **A** Pro + gerekince Mergify Free: en ucuz; üçüncü tarafa yazma yetkisi<br>**B** Organizasyon + Enterprise Cloud: yerleşik kuyruk; kullanıcı başına $21<br>**C** Kendi tren betiğimiz: bağımsız; zayıf zorlama | **A** |
+| O-17 | GitHub planı ve tren | **Karar verildi:** depo şimdilik herkese açık kalır (Actions dakikası sınırsız, dal koruması ücretsiz); ücretli plana geçilince özel yapılması yeniden değerlendirilir. M1'de tren kurulmaz | ✔ D-113 |
 | O-18 | Veritabanı barındırma | **Karar verildi:** A — Hetzner Cloud + Docker Compose; kendi yönettiğimiz PostgreSQL, otomatik yedek doğrulaması ve geri yükleme provasıyla | ✔ D-034 |
 | O-19 | İkinci erişim sahibi | **Karar verildi:** pilot sırasında kontrollü güvenli kip, bildirim ve kurtarma mekanizmaları; ikinci erişim sahibi M4 öncesi yeniden ele alınır | ✔ D-109 |
 
-Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11, O-12, O-18, O-19**; domain keşfi tamamlandı (D-110). Açık kalanlar: O-03, O-04, O-05, O-10, O-13, O-14, O-15, O-16, O-17 ; ürün API bütçesi karara bağlandı (D-111).
+Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11, O-12, O-17, O-18, O-19**; domain keşfi tamamlandı (D-110); M1'in dayandığı on bir mimari karar ve otonom geliştirme işleyişi kabul edildi (D-112). Açık kalanlar: O-03, O-04, O-05, O-10, O-13, O-14, O-15, O-16.
 
 ---
 
@@ -53,7 +53,7 @@ Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11
 
 **Owner kararı (2026-12-22):** İlk pilot, mevcut şirkete benzeyen denetim ve profesyonel hizmet şirketleridir. Ürün mevcut iç sistemin kopyası olmayacak; ona özgü analiz araçları, denetim algoritmaları ve özel sektörel iş mantığı kapsam dışıdır. Mevcut şirket yalnız gerçek işletme ihtiyaçlarını anlamak ve platformu test etmek için pilottur. İlk Industry Pack profesyonel hizmet şirketlerine yöneliktir; geliştirilen ortak modüller diğer sektörlerde de yeniden kullanılabilir olmalıdır.
 
-**Owner'ın notu:** Mevcut şirket yalnız bir denetim firması değil; aracı ihracatçı ve dış ticaret sermaye şirketidir. Bu kavram mevcut sistemde tam oturmamıştır ve memnuniyetsizliğin nedenlerinden biridir.
+**Owner'ın notu:** Pilot şirketin iş modeli tek bir sektör tanımına sığmaz; birden fazla faaliyet alanı vardır. Bu, mevcut iç sistemde tam karşılanmamıştır ve memnuniyetsizliğin nedenlerinden biridir.
 
 **Kayıt:** İlk değerlendirmem toptan/dağıtımı (A) öneriyordu. Karar D-107 olarak işlendi; etkileri ve riskleri orada yazılıdır.
 
@@ -207,7 +207,7 @@ Karar verilenler (owner, 2026-12-22): **O-01, O-02, O-06, O-07, O-08, O-09, O-11
 
 Kritik değil. Geçici ad "AI Business OS". Arayüz TR + EN birlikte geliştirilir; dokümantasyon dili bu depodaki gibi Türkçe yönetim metni ve İngilizce teknik terimlerdir.
 
-## O-17 — GitHub planı ve merge train
+## O-17 — GitHub planı ve merge train — KARAR VERİLDİ (D-113)
 
 **Neden karar gerekiyor:** Hedefli CI ve tren önerisi (D-104) için depo ayarı gerekir. Yerleşik merge queue, kişisel hesaptaki özel depoda ve Team planındaki özel organizasyon depolarında kullanılamıyor ([not 14](../research/notes/14-ci-velocity-and-agent-swarm.md)).
 

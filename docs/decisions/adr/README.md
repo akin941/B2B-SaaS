@@ -14,6 +14,18 @@
 | [0010](0010-core-shape-from-domain-discovery.md) | Çekirdeğin şekli | D-110 | Accepted | 2026-12-22 |
 | [0011](0011-no-finance-module-in-v1.md) | V1'de finans modülü yok | D-085 | Accepted | 2026-12-22 |
 | [0012](0012-product-api-budget.md) | Ürün API bütçesi | D-111 | Accepted | 2026-12-22 |
+| [0013](0013-monorepo-pnpm-turborepo.md) | Monorepo: pnpm + Turborepo | D-020 | Accepted | 2026-12-22 |
+| [0014](0014-auth-behind-port-better-auth.md) | Auth port arkasında, Better Auth | D-026 | Accepted | 2026-12-22 |
+| [0015](0015-data-access-kysely-sql-migrations.md) | Kysely + SQL migration | D-029 | Accepted | 2026-12-22 |
+| [0016](0016-typed-query-layer-for-ai.md) | AI için tipli sorgu katmanı | D-046 | Accepted | 2026-12-22 |
+| [0017](0017-module-manifest.md) | Modül manifesti | D-047 | Accepted | 2026-12-22 |
+| [0018](0018-uiblock-and-proposed-action.md) | `UIBlock` ve `ProposedAction` | D-049 | Accepted | 2026-12-22 |
+| [0019](0019-risk-tiered-autonomy.md) | Risk kademeli otonomi | D-053 | Accepted | 2026-12-22 |
+| [0020](0020-authorization-rbac-scope-org-tree.md) | Yetkilendirme modeli | D-060 | Accepted | 2026-12-22 |
+| [0021](0021-tenancy-shared-schema-rls.md) | Tenancy ve RLS | D-061, D-062 | Accepted | 2026-12-22 |
+| [0022](0022-delegation-user-agent-intersection.md) | Kullanıcı ∩ ajan | D-063 | Accepted | 2026-12-22 |
+| [0023](0023-autonomous-development-rules.md) | Otonom geliştirme işleyişi | D-112 | Accepted | 2026-12-22 |
+| [0024](0024-public-repository-for-now.md) | Depo şimdilik herkese açık | D-113 (O-17) | Accepted | 2026-12-22 |
 
 ## ADR'ler nasıl kullanılır
 

@@ -6,7 +6,7 @@ Durum: Kesinleşti (M1 için) — owner'ın domain keşfi cevaplarıyla, 2026-12
 >
 > **Kapsam (D-107, D-110, Accepted):** ürün mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir. Çekirdek sektörden bağımsızdır: organizasyon, yetkilendirme, CRM, iş yönetimi, belge yönetimi, AI, konfigürasyon ve audit. İlk Industry Pack profesyonel hizmet şirketleri içindir. Kilometre taşı ve artımların (A1–A6, B1–B6, C1–C6) geçerli tanımı [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMAP.md).
 
-Kanıt notları: [N03](../research/notes/03-memory-and-retrieval.md) · [N04](../research/notes/04-durable-execution-and-jobs.md) · [N05](../research/notes/05-authz-tenancy-supabase.md) · [N07](../research/notes/07-observability-evals-document-parsing.md) · [N08](../research/notes/08-erp-metadata-references.md) · [N09](../research/notes/09-integration-hub-and-marketing-repos.md) · [N10](../research/notes/10-platform-api-access-constraints.md) · [N12, mevcut iç sistem](../research/notes/12-dgs-readonly-review.md).
+Kanıt notları: [N03](../research/notes/03-memory-and-retrieval.md) · [N04](../research/notes/04-durable-execution-and-jobs.md) · [N05](../research/notes/05-authz-tenancy-supabase.md) · [N07](../research/notes/07-observability-evals-document-parsing.md) · [N08](../research/notes/08-erp-metadata-references.md) · [N09](../research/notes/09-integration-hub-and-marketing-repos.md) · [N10](../research/notes/10-platform-api-access-constraints.md) · N12, mevcut iç sistem.
 
 ## 0. Terimler
 

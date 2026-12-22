@@ -38,3 +38,4 @@ Owner başlangıç için düşük maliyetli ve asgari operasyonlu bir kurulum is
 - A1: staging'e otomatik deploy ve rollback; mavi/yeşil; yalnız geriye uyumlu (expand/contract) migration ayrı, tek seferlik adımdır.
 - M1 kapısı: akış yanıtları Cloudflare Tunnel arkasında çalışır (SSE'de 15–30 saniyede heartbeat).
 - Domain kodu Cloudflare başlıklarını okumaz.
+- Hetzner ve Cloudflare yalnız gerçekten deployment gerektiğinde devreye alınır; yerel geliştirme bunlara bağlı değildir (D-112).

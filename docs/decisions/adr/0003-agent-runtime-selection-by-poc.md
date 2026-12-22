@@ -39,4 +39,4 @@ Claude Agent SDK ana runtime olarak önerilmişti. İlk değerlendirmenin "Claud
 
 - İş modülleri AI Core'u, runtime'ı ve modeli tanımaz; AI Core hiçbir agent framework'ünü import etmez. CI bu yönleri denetler.
 - İş verisine giden tek yol ToolExecutor'dır; doğruluk kaynağı bizim veritabanımızdır.
-- PoC harcaması: beklenen yaklaşık $20, sınır $60 ([ADR-0012](0012-product-api-budget.md)).
+- PoC harcaması: beklenen yaklaşık $20, sınır $60; ayrı Anthropic workspace'i ve API anahtarı (D-112, [ADR-0012](0012-product-api-budget.md)).

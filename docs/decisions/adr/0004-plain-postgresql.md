@@ -26,7 +26,7 @@
 ## Sonuçlar
 
 - Kolaylaşan: taşınabilirlik ve sade özel kurulum.
-- Zorlaşan: auth ve depolama için kendi portlarımız gerekir. Bunlara ilişkin D-026 ve D-027 henüz Proposed durumundadır ([DECISION_REVIEW](../../architecture/DECISION_REVIEW.md)).
+- Zorlaşan: auth ve depolama için kendi portlarımız gerekir. Auth için [ADR-0014](0014-auth-behind-port-better-auth.md); depolama portu (D-027) henüz Proposed durumundadır ([DECISION_REVIEW](../../architecture/DECISION_REVIEW.md)).
 - Ölçülecek: transaction pooler altında `SET LOCAL` davranışı doğrulanmadı (PoC-4, M1 içinde).
 - Barındırma ve yedek sorumluluğu: [ADR-0008](0008-hosting-hetzner-compose.md).
 

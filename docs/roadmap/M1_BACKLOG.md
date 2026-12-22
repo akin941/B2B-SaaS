@@ -1,4 +1,4 @@
-Durum: Taslak — owner onayı bekliyor, 2026-12-22. Geliştirme başlamadı. Kaynak tutarsızlıkları çözüldü; bkz. "Açık noktalar".
+Durum: Onaylandı (owner, 2026-12-22; koşullar D-112). Geliştirme otonom yürür; kritik değişiklikler artım sonunda owner'a sunulur.
 
 # M1 Backlog — İnce dikey dilim
 
@@ -18,13 +18,13 @@ Kaynaklar: [DELIVERY_ROADMAP](DELIVERY_ROADMAP.md) · [PRD](../product/PRD.md) �
 
 | ☐ | İş | Neden | Ne zaman | Varsayımla ilerlenebilir mi |
 |---|---|---|---|---|
-| ☐ | Bu backlog'u onaylamak | Yön ve sorumluluk | H-01 öncesi | Hayır |
-| ☐ | ADR onayı: kabul edilen kararlar **ve** M1'in dayandığı, hâlâ `Proposed` olanlar (D-020, D-026, D-029, D-046, D-047, D-049, D-053, D-060 – D-063) | Kod bu kararların üstüne kurulur | H-02 öncesi (H-01 taslakları üretir) | Hayır (yüksek riskli işler için) |
-| ☐ | Özel GitHub deposu ve dal koruması için GitHub Pro (O-17, varsayım A). Tren M1'de kurulmaz | Özel depoda dal koruması bu plana bağlı | H-03 öncesi | Kısmen: kapılar koşar, koruma zorlanamaz |
+| ☑ | Bu backlog'u onaylamak (D-112 koşullarıyla onaylandı) | Yön ve sorumluluk | H-01 öncesi | Hayır |
+| ☑ | M1'in dayandığı kararların onayı: D-020, D-026, D-029, D-046, D-047, D-049, D-053, D-060 – D-063 kabul edildi (owner, 2026-12-22); ADR'leri yazıldı (0013 – 0022) | Kod bu kararların üstüne kurulur | — | — |
+| ☑ | Depo görünürlüğü: şimdilik herkese açık (D-113). Dal koruması ücretsiz; GitHub Pro gerekmez. Tren M1'de kurulmaz | Actions dakika sınırı | — | — |
 | ☐ | Yüksek riskli PR'da insan onayının teknik yolunu seçmek. PR'lar owner kimliğiyle açılırsa GitHub'ın yazarın kendi PR'ını onaylamasına izin vermediği bilinir (kaynak dokümanlarda yok, doğrulanmalı); ajanlar için ayrı kimlik veya onay etiketi kapısı gerekir [Öneri] | "Yüksek risk insan onayı ister" kuralı uygulanabilsin | H-03 | Hayır |
-| ☐ | Anthropic Console: PoC için ayrı anahtar, **$60** sağlayıcı tarafı harcama sınırı; sonra eval için ayrı anahtar ve sınır | D-111; ölçüm abonelik girişiyle yapılmaz | P-08 öncesi; eval anahtarı A5-12 öncesi | Evet: o ana kadar sahte model |
+| ☐ | Anthropic Console: PoC için **ayrı workspace** ve ayrı API anahtarı; **$60** harcama sınırı; mevcut bakiye ve sınır koşumdan önce doğrulanır (D-112, D-111) | Ölçüm abonelik girişiyle yapılmaz; bütçe aşılmaz | P-08 öncesi | Evet: o ana kadar sahte model |
 | ☐ | Anthropic'e yazılı soru (SaaS içinde Agent SDK; saklama koşulu; yüksek riskli alan tanımı) ([not 16](../research/notes/16-agent-sdk-openrouter-reassessment.md) §6) | Ticari netlik PoC karar kuralının ikinci ölçütü | Hemen; yanıt beklenir | Evet: teknik iş sürer, A kolu "ticari olarak doğrulanmadı" kalır |
-| ☐ | Hetzner hesabı; Cloudflare hesabı ve gerçek bir zone (alan adı); hesaplarda MFA | Staging, deploy ve Tunnel arkasında akış denemesi | H-11 öncesi | Kısmen: yerel Compose ile A1 başlar; H-12 ve A5-08 bekler |
+| ☐ | Hetzner ve Cloudflare hesapları: yalnız gerçekten deployment gerektiğinde (D-112). Yerel geliştirme bunlara bağlı değildir | Staging ve Tunnel arkasında akış denemesi | H-11, H-12 ve A5-08 zamanı gelince | Evet: M1'in büyük kısmı yerel Compose ile yürür |
 | ☐ | PoC ölçümü için referans sunucu | PoC-1 kaynak ölçümü (S15) | P-07 öncesi | Evet: staging sunucusu kullanılır [Öneri] |
 | ☐ | PoC-1 eşiklerini, N'i (eşzamanlı oturum) ve RLS performans sınırını ölçümden **önce** onaylamak | Sonuca bakıp eşik seçilmez | P-04, H-10 | Hayır |
 | ☐ | O-13 otonomi varsayılanı | A6'nın davranışı | A6-01 öncesi | Evet: A (tüm yazmalar onaylı) |

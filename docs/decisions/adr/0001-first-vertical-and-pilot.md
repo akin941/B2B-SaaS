@@ -7,7 +7,7 @@
 
 ## Bağlam
 
-Kapsamın yol haritasına dönüşebilmesi için tek bir ilk dikey ve pilot gerekiyordu. İlk değerlendirme toptan/dağıtımı öneriyordu; owner profesyonel hizmetleri seçti. Pilot şirket owner'ın kendi şirketidir ve iş modeli (aracı ihracatçı, dış ticaret sermaye şirketi) klasik profesyonel hizmet firmasından farklıdır; bu kavram mevcut iç sistemde tam oturmamıştır. Owner ayrıca bir kapsam düzeltmesi yaptı: ürün mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir.
+Kapsamın yol haritasına dönüşebilmesi için tek bir ilk dikey ve pilot gerekiyordu. İlk değerlendirme toptan/dağıtımı öneriyordu; owner profesyonel hizmetleri seçti. Pilot şirket owner'ın kendi şirketidir ; bu yüzden gereksinimlerin tek şirkete kayma riski vardır. Owner ayrıca bir kapsam düzeltmesi yaptı: ürün mevcut iç sistemin yeniden tasarlanmış bir sürümü değildir.
 
 ## Karar
 

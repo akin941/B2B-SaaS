@@ -4,7 +4,7 @@ Durum: Proposed — Phase 0, 2026-12-22
 
 **Özet.** Bu doküman, [DECISION_REVIEW](../architecture/DECISION_REVIEW.md) içindeki güvenlik, yetkilendirme, tenancy ve AI kararlarını (D-0xx) ayrıntılandırır. Temel yaklaşım: güvenlik sınırı modelin dışındadır; her veri erişimi ve her eylem backend'de yetkilendirilir; tenant izolasyonu her bileşende ayrı mekanizma ve ayrı testle kanıtlanır; PostgreSQL RLS ikinci savunma hattıdır. Hiçbir mekanizma henüz uygulanmadı veya test edilmedi.
 
-- Kanıt notları `N01`…`N16` olarak anılır ve `../research/notes/` altındadır. `[UNVERIFIED]` etiketi notta olduğu gibi korunur. Mevcut iç sistem incelemesi: [N12](../research/notes/12-dgs-readonly-review.md).
+- Kanıt notları `N01`…`N16` olarak anılır ve `../research/notes/` altındadır. `[UNVERIFIED]` etiketi notta olduğu gibi korunur. Mevcut iç sistem incelemesi (N12) herkese açık depoda tutulmaz.
 - "(öneri)" işaretli maddeler bu dokümanın önerisidir; kanonik kararlarda ayrıca yazmaz.
 - İlk dikey profesyonel hizmet şirketleridir; pilot, sahibin kendi şirketidir (D-107). Ekip tek insan geliştirici ve ajanlardır (D-108). Örnekler sektörden bağımsız çekirdek adlarını kullanır (D-110): firma (`Account`) ve türlü ilişkiler, kişi (`Contact`), proje (`Project`) ve görev (`Task`), belge (`Document`), belge talebi listesi, genel inceleme ve onay. Sektör dili yalnız pack etiketidir.
 - Bu doküman hukuki görüş değildir.
@@ -101,7 +101,7 @@ flowchart TD
 
 ### 3.3 "Bu subject buna neden erişebiliyor?" (explain)
 
-`check()` yalnız boolean değil karar izi döndürür: eşleşen rol ve grant, atamanın bağlı olduğu alt ağaç, scope ve condition değerlendirmesi, delegation kesişimi, kayıt paylaşımı, red sebebi. Admin ekranı ve API aynı fonksiyonu kullanır; ikinci bir "açıklama mantığı" yazılmaz. Açıklama, soran kişinin görmediği kaydın içeriğini sızdırmaz. Mevcut iç sistemdeki en pahalı ders, bu sorunun tek cevap yerinin olmamasıydı ([N12](../research/notes/12-dgs-readonly-review.md)).
+`check()` yalnız boolean değil karar izi döndürür: eşleşen rol ve grant, atamanın bağlı olduğu alt ağaç, scope ve condition değerlendirmesi, delegation kesişimi, kayıt paylaşımı, red sebebi. Admin ekranı ve API aynı fonksiyonu kullanır; ikinci bir "açıklama mantığı" yazılmaz. Açıklama, soran kişinin görmediği kaydın içeriğini sızdırmaz. Mevcut iç sistemdeki en pahalı ders, bu sorunun tek cevap yerinin olmamasıydı (N12).
 
 ### 3.4 Permission catalogue
 

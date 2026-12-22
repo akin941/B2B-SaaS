@@ -6,31 +6,44 @@ import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
 const secret = randomBytes(24).toString('hex');
-const temporaryRoles: string[] = [];
+/** Statements that undo what the tests created, run last first. */
+const cleanups: string[] = [];
 let admin: pg.Client;
 
+/** A superuser session whose statements, some of which carry a password, are never logged. */
+async function connectAdmin(): Promise<pg.Client> {
+  const client = await connect('postgres');
+  await client.query("SET log_statement = 'none'");
+  await client.query("SET log_min_error_statement = 'panic'");
+  return client;
+}
+
 beforeAll(async () => {
-  admin = await connect('postgres');
+  admin = await connectAdmin();
 });
 
 afterAll(async () => {
-  for (const role of temporaryRoles.reverse()) {
-    await admin.query(`DROP OWNED BY ${role}`);
-    await admin.query(`DROP ROLE ${role}`);
+  const failures: unknown[] = [];
+  for (const statement of cleanups.reverse()) {
+    await admin.query(statement).catch((error: unknown) => failures.push(error));
   }
   await admin.end();
+  expect(failures).toEqual([]);
 });
 
 async function temporaryRole(suffix: string, options = ''): Promise<string> {
   const role = `${run}_${suffix}`;
   await admin.query(`CREATE ROLE ${role} LOGIN ${options} PASSWORD '${secret}'`);
-  temporaryRoles.push(role);
+  cleanups.push(`DROP ROLE ${role}`, `DROP OWNED BY ${role}`);
   return role;
 }
 
-async function violationsOf(client: pg.Client): Promise<readonly RoleViolation[]> {
+async function violationsOf(
+  client: pg.Client,
+  allowedRoleSettings: string[] = [],
+): Promise<readonly RoleViolation[]> {
   try {
-    await assertRuntimeRole(client);
+    await assertRuntimeRole(client, allowedRoleSettings);
     return [];
   } catch (error) {
     if (error instanceof RuntimeRoleError) return error.violations;
@@ -38,13 +51,25 @@ async function violationsOf(client: pg.Client): Promise<readonly RoleViolation[]
   }
 }
 
-async function violationsOfLogin(user: string): Promise<readonly RoleViolation[]> {
-  const client = await connectAs({ user, password: secret });
+async function violationsOfLogin(
+  user: string,
+  options: { database?: string; allowedRoleSettings?: string[] } = {},
+): Promise<readonly RoleViolation[]> {
+  const { database, allowedRoleSettings } = options;
+  const client = await connectAs({ user, password: secret, ...(database && { database }) });
   try {
-    return await violationsOf(client);
+    return await violationsOf(client, allowedRoleSettings);
   } finally {
     await client.end();
   }
+}
+
+/** A database of the test's own, without the application schema. */
+async function temporaryDatabase(suffix: string, owner = 'postgres'): Promise<string> {
+  const database = `${run}_${suffix}`;
+  await admin.query(`CREATE DATABASE ${database} OWNER ${owner}`);
+  cleanups.push(`DROP DATABASE ${database} WITH (FORCE)`);
+  return database;
 }
 
 describe('assertRuntimeRole passes', () => {
@@ -104,8 +129,20 @@ describe('assertRuntimeRole fails', () => {
     });
   });
 
+  it('for a role with SUPERUSER, and names everything that implies', async () => {
+    const role = await temporaryRole('superuser', 'SUPERUSER');
+    const violations = await violationsOfLogin(role);
+    expect(violations.map((v) => v.property).sort()).toEqual([
+      'authid-read',
+      'create-in-app',
+      'create-in-database',
+      'create-in-public',
+      'server-file-function',
+      'superuser',
+    ]);
+  });
+
   it.each([
-    ['SUPERUSER', 'superuser'],
     ['BYPASSRLS', 'bypassrls'],
     ['CREATEROLE', 'createrole'],
     ['CREATEDB', 'createdb'],
@@ -123,9 +160,143 @@ describe('assertRuntimeRole fails', () => {
     const suffix = `owner_${kind.toLowerCase()}`;
     const role = await temporaryRole(suffix);
     const object = `app.${run}_${suffix}`;
+    cleanups.push(`DROP ${kind} IF EXISTS ${object}`);
     await admin.query(`CREATE ${kind} ${object}${definition}`);
     await admin.query(`ALTER ${kind} ${object} OWNER TO ${role}`);
+    const violations = await violationsOfLogin(role);
+    expect(violations).toContainEqual({ property, role });
+    expect(violations).toContainEqual({ property: 'owns-object', role });
+  });
+
+  it.each([
+    ['TRUNCATE', 'truncate-privilege'],
+    ['TRIGGER', 'trigger-privilege'],
+    ['REFERENCES', 'references-privilege'],
+    ['REFERENCES (id)', 'references-privilege'],
+    ['MAINTAIN', 'maintain-privilege'],
+  ])('for %s on a relation in the application schema', async (privilege, property) => {
+    const suffix = privilege.toLowerCase().replace(/\W+/g, '_');
+    const role = await temporaryRole(suffix);
+    const table = `app.${run}_${suffix}`;
+    cleanups.push(`DROP TABLE IF EXISTS ${table}`);
+    await admin.query(`CREATE TABLE ${table} (id int PRIMARY KEY)`);
+    await admin.query(`GRANT ${privilege} ON ${table} TO ${role}`);
     expect(await violationsOfLogin(role)).toEqual([{ property, role }]);
+  });
+
+  it('for a privilege app_runtime holds only through PUBLIC', async () => {
+    const table = `app.${run}_public_grant`;
+    cleanups.push(`DROP TABLE IF EXISTS ${table}`);
+    await admin.query(`CREATE TABLE ${table} (id int)`);
+    await admin.query(`GRANT TRUNCATE ON ${table} TO PUBLIC`);
+    const client = await connect('app_runtime');
+    try {
+      expect(await violationsOf(client)).toEqual([
+        { property: 'truncate-privilege', role: 'app_runtime' },
+      ]);
+    } finally {
+      await client.end();
+      await admin.query(`DROP TABLE ${table}`);
+    }
+  });
+
+  it.each([
+    ['create-in-app', 'CREATE ON SCHEMA app'],
+    ['create-in-public', 'CREATE ON SCHEMA public'],
+    ['create-in-database', 'CREATE ON DATABASE aibos'],
+    ['parameter-privilege', 'SET ON PARAMETER session_replication_role'],
+    ['server-file-function', 'EXECUTE ON FUNCTION pg_read_file(text)'],
+    ['server-file-function', 'EXECUTE ON FUNCTION pg_read_binary_file(text)'],
+    ['server-file-function', 'EXECUTE ON FUNCTION pg_ls_dir(text)'],
+    ['server-file-function', 'EXECUTE ON FUNCTION pg_stat_file(text)'],
+    ['server-file-function', 'EXECUTE ON FUNCTION lo_import(text)'],
+    ['server-file-function', 'EXECUTE ON FUNCTION lo_export(oid, text)'],
+    ['authid-read', 'SELECT ON pg_authid'],
+    ['authid-read', 'SELECT (rolpassword) ON pg_authid'],
+  ])('for %s: GRANT %s', async (property, grant) => {
+    const role = await temporaryRole(`grant${String(cleanups.length)}`);
+    await admin.query(`GRANT ${grant} TO ${role}`);
+    expect(await violationsOfLogin(role)).toEqual([{ property, role }]);
+  });
+
+  it('for a parameter granted to PUBLIC', async () => {
+    const role = await temporaryRole('parameter_public');
+    await admin.query('GRANT SET ON PARAMETER session_replication_role TO PUBLIC');
+    try {
+      expect(await violationsOfLogin(role)).toEqual([{ property: 'parameter-privilege', role }]);
+    } finally {
+      await admin.query('REVOKE SET ON PARAMETER session_replication_role FROM PUBLIC');
+    }
+  });
+
+  it('for the owner of the current database', async () => {
+    const role = await temporaryRole('database_owner');
+    const database = await temporaryDatabase('owned', role);
+    const violations = await violationsOfLogin(role, { database });
+    expect(violations).toContainEqual({ property: 'owns-database', role });
+    expect(violations).toContainEqual({ property: 'create-in-database', role });
+  });
+
+  it('for the owner of a schema and a table outside the application schema', async () => {
+    const role = await temporaryRole('outside');
+    const schema = `${run}_outside`;
+    cleanups.push(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.query(`CREATE SCHEMA ${schema} CREATE TABLE item (id int)`);
+    await admin.query(`ALTER TABLE ${schema}.item OWNER TO ${role}`);
+    expect(await violationsOfLogin(role)).toEqual([{ property: 'owns-object', role }]);
+  });
+
+  it('for the owner of a domain in the application schema', async () => {
+    const role = await temporaryRole('domain_owner');
+    const domain = `app.${run}_domain`;
+    cleanups.push(`DROP DOMAIN IF EXISTS ${domain}`);
+    await admin.query(`CREATE DOMAIN ${domain} AS int`);
+    await admin.query(`ALTER DOMAIN ${domain} OWNER TO ${role}`);
+    expect(await violationsOfLogin(role)).toEqual([{ property: 'owns-object', role }]);
+  });
+
+  it('for the owner of a large object', async () => {
+    const role = await temporaryRole('blob_owner');
+    const [row] = (await admin.query<{ oid: number }>('SELECT lo_create(0) AS oid')).rows;
+    const oid = String(row?.oid);
+    cleanups.push(`SELECT lo_unlink(oid) FROM pg_largeobject_metadata WHERE oid = ${oid}`);
+    await admin.query(`ALTER LARGE OBJECT ${oid} OWNER TO ${role}`);
+    expect(await violationsOfLogin(role)).toEqual([{ property: 'owns-object', role }]);
+  });
+
+  it('for a setting stored on the role, unless the caller allows that exact value', async () => {
+    const role = await temporaryRole('setting');
+    await admin.query(`ALTER ROLE ${role} SET app.tenant_id = 'planted'`);
+    const violation = { property: 'role-setting', role, detail: 'app.tenant_id' };
+    expect(await violationsOfLogin(role)).toEqual([violation]);
+    expect(await violationsOfLogin(role, { allowedRoleSettings: ['app.tenant_id=other'] })).toEqual(
+      [violation],
+    );
+    expect(
+      await violationsOfLogin(role, { allowedRoleSettings: ['app.tenant_id=planted'] }),
+    ).toEqual([]);
+  });
+
+  it('for a setting stored on the current database', async () => {
+    const role = await temporaryRole('database_setting');
+    await admin.query(`ALTER DATABASE aibos SET app.${run} = 'planted'`);
+    try {
+      expect(await violationsOfLogin(role)).toEqual([
+        { property: 'role-setting', role, detail: `app.${run}` },
+      ]);
+    } finally {
+      await admin.query(`ALTER DATABASE aibos RESET app.${run}`);
+    }
+  });
+
+  it('for a superuser hiding behind SET SESSION AUTHORIZATION', async () => {
+    const client = await connectAdmin();
+    try {
+      await client.query('SET SESSION AUTHORIZATION app_runtime');
+      expect(await violationsOf(client)).toEqual([{ property: 'assumed-role', role: 'postgres' }]);
+    } finally {
+      await client.end();
+    }
   });
 
   it('for a member of a predefined role', async () => {
@@ -137,10 +308,11 @@ describe('assertRuntimeRole fails', () => {
   });
 
   it('in a database without the application schema, instead of passing on nothing', async () => {
+    const database = await temporaryDatabase('no_schema');
     const client = await connectAs({
       user: 'app_runtime',
       password: password('app_runtime'),
-      database: 'postgres',
+      database,
     });
     try {
       expect(await violationsOf(client)).toEqual([

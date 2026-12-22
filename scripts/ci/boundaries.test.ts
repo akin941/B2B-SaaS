@@ -74,6 +74,22 @@ interface Violation {
 
 const imports = (specifier: string): string => `import '${specifier}';\nexport {};\n`;
 
+const reexports = (specifier: string): string => `export * from '${specifier}';\n`;
+
+/** Code outside apps, packages and modules must not become a way around the table. */
+function bridge(title: string, from: string, file: string, target: string): Violation {
+  const depth = (path: string): string => '../'.repeat(path.split('/').length - 1);
+  const source = `${from}/src/violation.ts`;
+  return {
+    title,
+    rule: 'no-code-outside-workspace',
+    files: {
+      [file]: reexports(`${depth(file) || './'}${target}/src/index.ts`),
+      [source]: reexports(`${depth(source)}${file}`),
+    },
+  };
+}
+
 /** A forbidden direction, checked with the dependency both declared and undeclared. */
 function direction(title: string, rule: string, from: string, to: string): Violation[] {
   const files = { [`${from}/src/violation.ts`]: imports(nameOf(to)) };
@@ -218,6 +234,42 @@ const violations: Violation[] = [
     rule: 'no-unresolvable',
     files: { 'packages/db/src/violation.ts': imports('not-a-real-package') },
   },
+  bridge('module -> ai-core via scripts/', 'modules/crm', 'scripts/bridge.ts', 'packages/ai-core'),
+  bridge('module -> module via infra/', 'modules/crm', 'infra/bridge.ts', 'modules/work'),
+  bridge('module -> ai-core via a root file', 'modules/crm', 'bridge.ts', 'packages/ai-core'),
+  bridge(
+    'module -> ai-core via a new top-level directory',
+    'modules/crm',
+    'tools/bridge.ts',
+    'packages/ai-core',
+  ),
+  bridge('apps/web -> server code via scripts/', 'apps/web', 'scripts/bridge.ts', 'packages/db'),
+  {
+    title: 'package -> scripts/',
+    rule: 'no-code-outside-workspace',
+    files: {
+      'scripts/helper.ts': 'export {};\n',
+      'packages/db/src/violation.ts': imports('../../../scripts/helper.ts'),
+    },
+  },
+  {
+    title: 'production file -> test file -> testing',
+    rule: 'no-test-from-production',
+    files: {
+      'modules/crm/src/violation.ts': reexports('./helper.test.ts'),
+      'modules/crm/src/helper.test.ts': reexports('@aibos/testing'),
+    },
+    links: [['modules/crm', 'packages/testing']],
+  },
+  ...['coverage', '.turbo'].map((folder): Violation => ({
+    title: `forbidden import inside a source folder named ${folder}`,
+    rule: 'module-not-to-ai',
+    files: {
+      [`modules/crm/src/${folder}/c.ts`]: imports('@aibos/ai-core'),
+      'modules/crm/src/violation.ts': imports(`./${folder}/c.ts`),
+    },
+    links: [['modules/crm', 'packages/ai-core']],
+  })),
 ];
 
 /** Allowed directions: the rules must not reject these. */
@@ -237,10 +289,15 @@ const allowed: [from: string, to: string][] = [
 const pristine = mkdtempSync(join(tmpdir(), 'boundaries-pristine-'));
 const COPIED = ['apps', 'packages', 'modules', 'poc', 'scripts'];
 
+const CONFIG = ['.dependency-cruiser.cjs', 'package.json', 'tsconfig.base.json'];
+
 /** Restores the scratch workspace to the state of the real tree. */
 function reset(): void {
+  for (const entry of readdirSync(scratch)) {
+    if (entry === 'node_modules' || CONFIG.includes(entry)) continue;
+    rmSync(join(scratch, entry), { recursive: true, force: true });
+  }
   for (const dir of COPIED) {
-    rmSync(join(scratch, dir), { recursive: true, force: true });
     cpSync(join(pristine, dir), join(scratch, dir), { recursive: true, verbatimSymlinks: true });
   }
 }
@@ -253,7 +310,7 @@ beforeAll(() => {
       filter: (source) => !source.endsWith('.turbo'),
     });
   }
-  for (const file of ['.dependency-cruiser.cjs', 'package.json', 'tsconfig.base.json']) {
+  for (const file of CONFIG) {
     cpSync(join(root, file), join(scratch, file));
   }
   mkdirSync(join(scratch, 'node_modules'));
@@ -308,6 +365,16 @@ describe('boundary check', () => {
     }
     declareDependency('modules/crm', 'packages/testing');
     write('modules/crm/src/allowed.test.ts', imports('@aibos/testing'));
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('ignores generated output at the repository root and under a package root', () => {
+    reset();
+    for (const dir of ['coverage', '.turbo', 'packages/db/coverage', 'modules/crm/.turbo']) {
+      write(`${dir}/generated.js`, imports('not-a-real-package'));
+    }
     const { status, output } = boundaries();
     expect(output).toContain('no dependency violations found');
     expect(status).toBe(0);

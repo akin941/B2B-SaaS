@@ -3,6 +3,12 @@
 docs/
 pnpm-lock.yaml
 .superpowers
-.turbo
-coverage
+/.turbo
+/coverage
+/apps/*/.turbo
+/apps/*/coverage
+/packages/*/.turbo
+/packages/*/coverage
+/modules/*/.turbo
+/modules/*/coverage
 dist

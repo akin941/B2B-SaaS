@@ -3,7 +3,16 @@ import { defineConfig, globalIgnores } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['**/node_modules/', '**/dist/', '**/coverage/', '**/.turbo/', '.superpowers']),
+  globalIgnores([
+    '**/node_modules/',
+    '**/dist/',
+    // Generated output only: a source folder named coverage or .turbo is still linted.
+    'coverage/',
+    '.turbo/',
+    '{apps,packages,modules}/*/coverage/',
+    '{apps,packages,modules}/*/.turbo/',
+    '.superpowers',
+  ]),
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {

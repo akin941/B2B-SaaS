@@ -131,6 +131,22 @@ module.exports = {
       { path: WORKSPACE, pathNot: ['^$1/', ...TESTING] },
     ),
     rule(
+      'no-code-outside-workspace',
+      'Apps, packages and modules import no local code from elsewhere: it would bypass the rules.',
+      { path: '^(apps|packages|modules)/' },
+      {
+        pathNot: ['^(apps|packages|modules)/', '(^|/)node_modules/', '^@aibos/'],
+        dependencyTypesNot: ['core'],
+        couldNotResolve: false,
+      },
+    ),
+    rule(
+      'no-test-from-production',
+      'Test files may use test-only code, so production code must not import them.',
+      { pathNot: TEST_FILE },
+      { path: TEST_FILE },
+    ),
+    rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
       { pathNot: [TEST_FILE, '^packages/testing/'] },
@@ -169,7 +185,15 @@ module.exports = {
     // Type-only imports count: a type is still a dependency.
     tsPreCompilationDeps: true,
     doNotFollow: { path: '(^|/)node_modules/' },
-    exclude: { path: '^\\.superpowers($|/)|(^|/)(\\.turbo|coverage)/' },
+    // Generated output only, at the repository root and directly under a package root: a source
+    // folder with the same name is still checked.
+    exclude: {
+      path: [
+        '^\\.superpowers($|/)',
+        '^(\\.turbo|coverage)/',
+        '^(apps|packages|modules)/[^/]+/(\\.turbo|coverage)/',
+      ],
+    },
     enhancedResolveOptions: {
       exportsFields: ['exports'],
       conditionNames: ['import', 'types', 'node', 'default'],

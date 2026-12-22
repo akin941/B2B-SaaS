@@ -1,7 +1,14 @@
 node_modules/
 dist/
-.turbo/
-coverage/
+# Anchored: a source folder named coverage or .turbo must not be swallowed.
+/.turbo/
+/coverage/
+/apps/*/.turbo/
+/apps/*/coverage/
+/packages/*/.turbo/
+/packages/*/coverage/
+/modules/*/.turbo/
+/modules/*/coverage/
 # No trailing slash: in worktrees this is a symlink.
 .superpowers
 .env*

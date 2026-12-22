@@ -359,6 +359,16 @@ describe('how a call ends', () => {
     expect([...(await stored(first)), ...(await stored(second))]).toEqual([]);
   });
 
+  it('reports no success when the server answers COMMIT with ROLLBACK, for whatever reason', async () => {
+    const query = Reflect.get(pg.Client.prototype, 'query') as (...args: unknown[]) => unknown;
+    const aborted: unknown = function (this: pg.Client, ...args: unknown[]) {
+      const commit = (args[0] as { text?: string }).text === 'COMMIT';
+      return commit ? query.call(this, 'ROLLBACK') : query.apply(this, args);
+    };
+    vi.spyOn(pg.Client.prototype, 'query').mockImplementation(aborted as never);
+    await expect(db.withTenantTx(a, visibleTenants)).rejects.toThrow(TenantTxAbortedError);
+  });
+
   const kill = (pid: number) => superuser.query('SELECT pg_terminate_backend($1, 5000)', [pid]);
 
   it('survives the loss of the connection while a statement runs', async () => {

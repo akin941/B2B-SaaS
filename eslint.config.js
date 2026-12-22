@@ -63,9 +63,15 @@ const SQL_TEXT_SELECTORS = [
   // Kysely writes the name of a function into the SQL text as it is. (`vi.fn` is a mock.)
   `CallExpression[callee.property.name='fn']:not([callee.object.name='vi']) ${FIRST_NAME}`,
   `CallExpression[callee.property.value='fn'] ${FIRST_NAME}`,
-  `CallExpression[callee.name='fn'] ${FIRST_NAME}`,
+  // Kysely's `fn` as a parameter or under another name. A plain callback named `fn` is neither.
+  `:function[params.0.type='ObjectPattern'] CallExpression[callee.name='fn'] ${FIRST_NAME}`,
+  "VariableDeclarator > ObjectPattern > Property[key.name='fn']",
+  "VariableDeclarator > MemberExpression.init[property.name='fn']:not([object.name='vi'])",
+  "AssignmentExpression > MemberExpression.right[property.name='fn']:not([object.name='vi'])",
+  ":function > ObjectPattern.params > Property[key.name='fn']:not([value.name='fn'])",
   `CallExpression[callee.object.property.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
   `CallExpression[callee.object.name='fn'][callee.property.name='agg'] ${FIRST_NAME}`,
+  `CallExpression[callee.property.value='agg'] ${FIRST_NAME}`,
   // Another name for `sql` would hide it from the selectors above.
   "ImportSpecifier[imported.name='sql']:not([local.name='sql'])",
   "VariableDeclarator[init.name='sql']",

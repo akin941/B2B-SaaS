@@ -94,6 +94,20 @@ export const f = (tx: TenantTx, eb: ExpressionBuilder<object, never>, name: stri
   ["a function name of tx['fn']", inTx("return tx['fn'](v, []);")],
   ['a function name in a template literal', inTx('return tx.fn(`app.${v}`, []);')],
   ['an aggregate from outside', inTx('return tx.fn.agg(v, []);')],
+  ['fn under another name', inTx('const g = tx.fn;\n  return g(v, []);')],
+  ['fn assigned to another name', inTx('let g;\n  g = tx.fn;\n  return g(v, []);')],
+  ['fn taken out under another name', inTx('const { fn: g } = tx;\n  return g(v, []);')],
+  [
+    'fn as a parameter',
+    `${TX}export const f = (tx: TenantTx, v: string) =>
+  tx.selectNoFrom(({ fn }) => fn<string>(v, []).as('x')).execute();\n`,
+  ],
+  [
+    'fn as a parameter under another name',
+    `${TX}export const f = (tx: TenantTx, v: string) =>
+  tx.selectNoFrom(({ fn: g }) => g<string>(v, []).as('x')).execute();\n`,
+  ],
+  ["an aggregate of fn['agg']", inTx("return tx.fn['agg'](v, []);")],
   ['a function name of fn taken out', inTx('const { fn } = tx;\n  return fn(v, []);')],
   ['an aggregate of fn taken out', inTx('const { fn } = tx;\n  return fn.agg(v, []);')],
   ['a dynamic column from outside', inTx('return tx.dynamic.ref(v);')],
@@ -147,6 +161,18 @@ const GREEN: [title: string, code: string][] = [
     `const FUNCTIONS = { low: 'lower' } as const;\n${inTx(
       'return tx.fn(FUNCTIONS[v as keyof typeof FUNCTIONS], [sql`${v}`]);',
     )}`,
+  ],
+  [
+    'a callback named fn',
+    'export const apply = (fn: (x: number) => number, x: number) => fn(x);\n',
+  ],
+  [
+    'a function named fn',
+    'const fn = (n: number): number => n + 1;\nexport const twice = (n: number) => fn(fn(n));\n',
+  ],
+  [
+    'a function named fn that calls itself',
+    'export function run(fn: (tx: object) => void, tx: object) {\n  fn(tx);\n}\n',
   ],
   ['a mock', "import { vi } from 'vitest';\nexport const m = vi.fn(() => 1);\n"],
   [

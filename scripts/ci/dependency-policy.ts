@@ -44,8 +44,10 @@ const fail = (section: string, text: string): void => {
 };
 
 /** The log of a public repository must not carry the credential of a URL, wherever it came from. */
+// A password may itself hold "@": what follows, up to the last one before a "/" or a space, is
+// masked with it.
 const mask = (text: string): string =>
-  text.replace(/:\/\/(?:[^\s"'/@]*:[^\s"'@]*|[^\s"'/@]+)@/g, '://****@');
+  text.replace(/:\/\/(?:[^\s"'/@]*:[^\s"'@]*|[^\s"'/@]+)@(?:[^\s"'/]*@)?/g, '://****@');
 const say = (text: string): void => {
   console.log(mask(text));
 };
@@ -303,16 +305,27 @@ function permitted(expression: string, allowed: string[]): boolean {
   return text.split(' OR ').some((id) => allowed.includes(id));
 }
 
-/** The licence the registry states for this exact version; undefined if it cannot be had. */
-function registryLicense(key: string): string | undefined {
+/** What pnpm says when the registry answered that it has no such package or version. */
+const NOT_FOUND = ['ERR_PNPM_PACKAGE_NOT_FOUND', 'ERR_PNPM_FETCH_404'];
+
+/**
+ * The licence the registry states for this exact version; undefined if it states none or has no
+ * such version, null if the registry did not answer.
+ */
+function registryLicense(key: string): string | null | undefined {
   const { status, stdout } = pnpm(['view', key, 'license', '--json']);
-  if (status !== 0) return undefined;
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(stdout);
-    return typeof value === 'string' ? value : undefined;
+    value = JSON.parse(stdout);
   } catch {
-    return undefined;
+    value = undefined;
   }
+  if (status !== 0) {
+    const error = isObject(value) ? value['error'] : undefined;
+    const code = isObject(error) ? String(error['code']) : '';
+    return NOT_FOUND.includes(code) ? undefined : null;
+  }
+  return typeof value === 'string' ? value : undefined;
 }
 
 /** Returns the check that needs the registry: it runs when the audit does. */
@@ -367,8 +380,17 @@ function checkLicenses(manifests: Manifests, resolved: Set<string>): () => void 
   }
 
   return () => {
-    for (const [key, entry] of elsewhere) {
+    for (const [index, [key, entry]] of elsewhere.entries()) {
       const actual = registryLicense(key);
+      // Every further lookup would wait for the same failure until the job times out.
+      if (actual === null) {
+        const left = elsewhere.length - index - 1;
+        fail(
+          'licences',
+          `${key}: no licence from the registry; ${String(left)} further lookups not tried`,
+        );
+        break;
+      }
       if (actual === undefined) fail('licences', `${key}: no licence from the registry`);
       else if (actual !== entry.license) {
         fail('licences', `${key}: the registry says ${actual}, the entry ${entry.license}`);

@@ -16,6 +16,8 @@ export interface Answers {
   installOutput?: string;
   /** name@version -> licence that `pnpm view` answers; a missing name fails. */
   view?: Record<string, string>;
+  /** name@version that the registry answers not to have. */
+  notFound?: string[];
   /** The SBOM `pnpm sbom --out` writes; undefined writes nothing. */
   sbom?: string;
 }
@@ -38,7 +40,9 @@ else if (args[0] === 'install') {
   print(answers.installOutput ?? '', answers.installStatus ?? 0);
 } else if (args[0] === 'view') {
   const license = answers.view?.[args[1]];
-  if (license === undefined) print('', 1);
+  if (answers.notFound?.includes(args[1])) {
+    print({ error: { code: 'ERR_PNPM_PACKAGE_NOT_FOUND' } }, 1);
+  } else if (license === undefined) print('', 1);
   else print(JSON.stringify(license));
 }
 else if (args[0] === 'sbom') {

@@ -48,6 +48,38 @@ const PIECE = 48 * 1024;
 const OVERLAP = 8 * 1024;
 const DELIMITERS = ['\n', ' ', ';', ',', '"', "'"];
 
+/**
+ * Translation files of the product name a field "password" and give it a sentence. There the rules
+ * that judge a value by its name alone are off for a value without a digit; every other rule,
+ * gitleaks' own included, still reads them.
+ */
+const LOCALE = /^(apps|modules)\/(.*\/)?(locales|i18n)\/.*\.json$/;
+const NAME_RULES = new Set(
+  [
+    'assigned-quoted',
+    'assigned-env',
+    'assigned-yaml',
+    'password-quoted',
+    'password-env',
+    'password-yaml',
+  ].map((rule) => `aibos-${rule}`),
+);
+
+/**
+ * In source code an unquoted value after a password name can be an expression:
+ * `password: hashedPassword` names a variable, `password: readPassword()` calls a function.
+ * Everywhere else (YAML, env files, scripts, documents) it is the value itself, parentheses
+ * included.
+ */
+const SOURCE = /\.[cm]?[jt]sx?$/;
+const CALL = /^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*\(/;
+const NAME = /^(?:[a-z]+(?:[A-Z][a-z]+)+|[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)+)[,;)]*$/;
+
+function isExpression(rule: string, value: string): boolean {
+  if (rule === 'aibos-password-env') return CALL.test(value);
+  return rule === 'aibos-password-yaml' && (CALL.test(value) || NAME.test(value));
+}
+
 interface Item {
   path: string;
   /** Commit the content comes from, or "worktree" for the tracked files. */
@@ -291,6 +323,9 @@ function detect(items: Item[]): Finding[] {
         if (raw.Secret === canary) canaryFound = true;
         if (!owner?.item || raw.Secret === canary) continue;
         const { item, linesBefore } = owner;
+        const prompt = NAME_RULES.has(raw.RuleID) && !/\d/.test(raw.Secret);
+        if (prompt && LOCALE.test(item.path)) continue;
+        if (SOURCE.test(item.path) && isExpression(raw.RuleID, raw.Secret)) continue;
         const line = linesBefore + Math.max(1, raw.StartLine - 1);
         const hash = createHash('sha256').update(raw.Secret).digest('hex');
         const where = `${item.commit} ${hash} ${item.path}`;

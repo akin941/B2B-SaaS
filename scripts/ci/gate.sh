@@ -13,7 +13,7 @@ export TURBO_FORCE=true
 # An environment variable can override every supply-chain setting, the install's included.
 node scripts/ci/pnpm-env.ts
 
-ALL_STEPS=(install typecheck lint format boundaries test secret-scan dependency-policy sbom)
+ALL_STEPS=(install typecheck lint format boundaries test test-tamper secret-scan dependency-policy sbom)
 KNOWN_STEPS=("${ALL_STEPS[@]}" db)
 if [ "${GATE_DB:-}" = 1 ]; then ALL_STEPS+=(db); fi
 
@@ -25,6 +25,7 @@ run_step() {
     format) pnpm run format:check ;;
     boundaries) pnpm run boundaries && pnpm run boundaries:generated ;;
     test) pnpm run test ;;
+    test-tamper) pnpm run test-tamper ;;
     # What they compare: scripts/ci/git-range.ts.
     secret-scan) pnpm run gitleaks:install && pnpm run secret-scan ;;
     dependency-policy) pnpm run dependency-policy ;;

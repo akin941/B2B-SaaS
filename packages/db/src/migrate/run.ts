@@ -24,6 +24,12 @@ export interface MigrationResult {
   applied: { name: string; durationMs: number }[];
 }
 
+/**
+ * For the runner's own queries: a migration can create a schema on the default search path with an
+ * operator that answers a check's comparison its own way.
+ */
+const OWN_PATH = 'SET search_path = pg_catalog, pg_temp';
+
 /** Held for the whole run, so that a second runner reads the journal only after the first. */
 const LOCK_KEY = '4207849130077';
 
@@ -175,7 +181,12 @@ async function assertNothingDeferred(trx: Kysely<unknown>): Promise<void> {
     SELECT DISTINCT pg_catalog.format('%I.%I', n.nspname, c.relname) AS name
     FROM pg_catalog.pg_trigger g JOIN pg_catalog.pg_class c ON c.oid = g.tgrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE g.tgdeferrable`.execute(trx);
+    WHERE g.tgdeferrable AND EXISTS (
+      -- Pending work needs a write, so only tables this transaction wrote: the ALTER below takes
+      -- the strongest lock, which must not reach a table the migrations never touched.
+      SELECT FROM pg_catalog.pg_locks l
+      WHERE l.pid = pg_catalog.pg_backend_pid() AND l.locktype = 'relation' AND l.relation = c.oid
+        AND l.mode NOT IN ('AccessShareLock', 'RowShareLock'))`.execute(trx);
   for (const { name } of rows) {
     await sql`SAVEPOINT pending`.execute(trx);
     try {
@@ -238,6 +249,7 @@ export async function migrateToLatest({
   lock.on('error', () => undefined);
   await lock.connect();
   try {
+    await lock.query(OWN_PATH);
     await assertOwnerRole(lock);
     await lock.query('SELECT pg_catalog.pg_advisory_lock($1)', [LOCK_KEY]);
     await lock.query(JOURNAL);
@@ -271,16 +283,19 @@ async function apply(
         up: async (trx) => {
           running = file;
           const started = performance.now();
+          await sql.raw(OWN_PATH).execute(trx);
           const journal = await state(trx);
+          await sql`RESET search_path`.execute(trx);
           await sql.raw(enclosed(file.sql)).execute(trx);
           // Deferred constraint triggers run now, so that the checks below see what they do
           // instead of commit running them after the last check.
           await sql`SET CONSTRAINTS ALL IMMEDIATE`.execute(trx);
+          // A file's SET must not reach the next one: applied alone or together, same result.
+          await sql`RESET ALL`.execute(trx);
+          await sql.raw(OWN_PATH).execute(trx);
           await assertNothingDeferred(trx);
           // A held cursor's query would run at commit too; closing it means it never runs.
           await sql`CLOSE ALL`.execute(trx);
-          // A file's SET must not reach the next one: applied alone or together, same result.
-          await sql`RESET ALL`.execute(trx);
           const { rows } = await sql.raw<{ rolname: string }>(JOURNAL_GRANTEES).execute(trx);
           if (rows.length > 0) {
             throw new Error('application roles must have no privilege on the migration journal');
@@ -295,6 +310,7 @@ async function apply(
                 `memberships, stored settings): wrote ${written.map((r) => r.catalog).join(', ')}`,
             );
           }
+          await sql`RESET search_path`.execute(trx);
           await sql`INSERT INTO migrations.file_hash (name, sha256)
                     VALUES (${file.name}, ${file.sha256})`.execute(trx);
           const durationMs = Math.round(performance.now() - started);

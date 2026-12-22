@@ -311,6 +311,24 @@ describe('migrateToLatest', () => {
     expect(rows).toEqual([]);
   });
 
+  it('neither waits for nor blocks a reader of a table the migration does not touch', async () => {
+    write(FIRST, 'CREATE TABLE app.t (id int UNIQUE DEFERRABLE);');
+    await migrate();
+    const holder = await connect('app_runtime');
+    const other = await connect('app_runtime');
+    await holder.query('BEGIN');
+    await holder.query('SELECT * FROM app.t');
+    write(SECOND, table('unrelated'));
+    const started = performance.now();
+    // Any wait for the reader's lock on app.t fails the run.
+    const run = migrate('app_owner', '-c lock_timeout=2000');
+    await other.query(`SET statement_timeout = '2000'`);
+    for (let read = 0; read < 5; read += 1) await other.query('SELECT * FROM app.t');
+    expect((await run).names).toEqual([SECOND]);
+    expect(performance.now() - started).toBeLessThan(2000);
+    await holder.query('COMMIT');
+  });
+
   describe('role and database changes', () => {
     const role = `t_${randomBytes(6).toString('hex')}`;
     let admin: pg.Client;
@@ -344,6 +362,19 @@ describe('migrateToLatest', () => {
       write(FIRST, `ALTER ROLE app_owner PASSWORD '${current}';`);
       await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
       expect(await recorded()).toEqual([]);
+    });
+
+    it('is not blinded by an operator planted on the search path', async () => {
+      write(
+        FIRST,
+        `CREATE SCHEMA app_owner;
+         CREATE FUNCTION app_owner.never(oid, regclass) RETURNS boolean LANGUAGE sql AS 'SELECT false';
+         CREATE OPERATOR app_owner.= (LEFTARG = oid, RIGHTARG = regclass, FUNCTION = app_owner.never);`,
+      );
+      await migrate();
+      write(SECOND, `GRANT ${role} TO app_runtime;`);
+      await expect(migrate()).rejects.toThrow(/must not change roles or databases/);
+      expect(await members()).toBe(0);
     });
 
     it('refuses a role grant made by a deferred trigger, which would run at commit', async () => {

@@ -1,0 +1,195 @@
+/** `createDb`: when there is a `Db` and when there is none, and the role check that is repeated. */
+import { Secret } from '@aibos/config';
+import { randomBytes } from 'node:crypto';
+import { inspect } from 'node:util';
+import { sql } from 'kysely';
+import type pg from 'pg';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createDb, DbCheckError, RuntimeRoleError, type DbConfig } from '../src/bootstrap/index.ts';
+import type { Db } from '../src/index.ts';
+import type { ScratchDb } from '../src/test-support/index.ts';
+import { prefix } from './database.ts';
+import { configFor, contextOf, createSampleDatabase, visibleTenants } from './gate.ts';
+
+let scratch: ScratchDb;
+let superuser: pg.Client;
+
+beforeAll(async () => {
+  scratch = await createSampleDatabase();
+  superuser = await scratch.connect('superuser');
+  await superuser.query("SET log_statement = 'none'");
+  await superuser.query("SET log_min_error_statement = 'panic'");
+});
+
+afterAll(async () => {
+  await superuser.end();
+  await scratch.drop();
+});
+
+/** The error, after checking that it gives nothing away and that no connection stays open. */
+async function refused(config: DbConfig): Promise<DbCheckError> {
+  const connections = async () => {
+    const text = 'SELECT FROM pg_stat_activity WHERE datname = $1 AND usename = $2';
+    return (await superuser.query(text, [scratch.name, config.user])).rowCount;
+  };
+  // The pooler may still hold some of an earlier test.
+  const before = await connections();
+  const error: unknown = await createDb(config).then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  if (!(error instanceof DbCheckError)) throw new Error('not refused by a check', { cause: error });
+  const shown = inspect(error, { depth: 9, showHidden: true });
+  expect(shown).not.toContain(config.password.reveal());
+  expect(error.message).not.toContain(config.host);
+  await vi.waitFor(async () => {
+    expect(await connections()).toBe(before);
+  });
+  return error;
+}
+
+describe('start-up', () => {
+  it.each(['pooler', 'direct'] as const)('succeeds as app_runtime: %s', async (via) => {
+    const db = await createDb(configFor(scratch.name, { via }));
+    expect(await db.withTenantTx(contextOf(db), visibleTenants)).toEqual([]);
+    // Nothing on it leads to the connection or the password.
+    expect(inspect(db, { depth: 9, showHidden: true })).not.toMatch(/pool|password|host/i);
+    expect(Reflect.ownKeys(db)).toEqual([]);
+    await db.close();
+  });
+
+  it.each([
+    ['app_owner', 'owns-schema'],
+    ['superuser', 'superuser'],
+  ] as const)('is refused as %s', async (role, property) => {
+    const error = await refused(configFor(scratch.name, { role, via: 'direct' }));
+    expect(error.check).toBe('role');
+    expect(error.message).toContain(property);
+    expect(error.cause).toBeInstanceOf(RuntimeRoleError);
+  });
+
+  it('is refused as app_owner by the pooler itself', async () => {
+    const error = await refused(configFor(scratch.name, { role: 'app_owner' }));
+    expect(error.check).toBe('connection');
+  });
+
+  it('is refused with a wrong password and without a server', async () => {
+    const config = configFor(scratch.name, { via: 'direct' });
+    const wrong = { ...config, password: new Secret(randomBytes(12).toString('hex')) };
+    expect((await refused(wrong)).message).toContain('28P01');
+    expect((await refused({ ...config, port: 1 })).message).toContain('ECONNREFUSED');
+  });
+});
+
+describe('a role of its own', () => {
+  const role = `${prefix()}_app`;
+  const password = randomBytes(24).toString('hex');
+  const as = (sqlText: string) => superuser.query(sqlText.replaceAll('$role', role));
+  const own = (): DbConfig => ({
+    ...configFor(scratch.name, { via: 'direct' }),
+    user: role,
+    password: new Secret(password),
+    recheckIntervalMs: 60_000,
+  });
+  const open: Db[] = [];
+  const start = async (config: Partial<DbConfig> = {}) => {
+    const db = await createDb({ ...own(), ...config });
+    open.push(db);
+    return db;
+  };
+
+  beforeAll(async () => {
+    await as(`CREATE ROLE $role LOGIN NOINHERIT PASSWORD '${password}'`);
+    await as('GRANT USAGE ON SCHEMA app TO $role');
+    await as('GRANT SELECT ON app.leak_sample TO $role');
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await Promise.all(open.splice(0).map((db) => db.close()));
+    await as('ALTER ROLE $role NOBYPASSRLS');
+    await as('ALTER ROLE $role RESET ALL');
+  });
+
+  afterAll(async () => {
+    await as('DROP OWNED BY $role');
+    await as('DROP ROLE $role');
+  });
+
+  it('cannot start with a stored tenant', async () => {
+    await as(`ALTER ROLE $role SET app.tenant_id = '00000000-0000-4000-8000-000000000001'`);
+    expect((await refused(own())).check).toBe('tenant-setting');
+    await as('ALTER ROLE $role RESET ALL');
+    await start();
+  });
+
+  it('may have the stored settings that the config names, and no others', async () => {
+    await as(`ALTER ROLE $role SET statement_timeout = '7s'`);
+    expect((await refused(own())).message).toContain('statement_timeout');
+    await start({ allowedRoleSettings: ['statement_timeout=7s'] });
+    await expect(createDb({ ...own(), allowedRoleSettings: ['row_security=off'] })).rejects.toThrow(
+      'may never be allowed',
+    );
+  });
+
+  // BYPASSRLS works at once, also on a connection that is already open.
+  it('is checked again after the interval, by a clock that no setting moves', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const db = await start({ poolSize: 1 });
+    const ctx = contextOf(db);
+    const run = () => db.withTenantTx(ctx, visibleTenants);
+    await run();
+    await as('ALTER ROLE $role BYPASSRLS');
+    vi.advanceTimersByTime(59_999);
+    await run();
+    vi.advanceTimersByTime(1);
+    const error: unknown = await run().catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ name: 'DbCheckError', check: 'role' });
+    expect((error as Error).message).toContain('bypassrls');
+    // It stays shut, whatever the time, until the role is right again.
+    await expect(run()).rejects.toThrow(DbCheckError);
+    await as('ALTER ROLE $role NOBYPASSRLS');
+    await run();
+  });
+
+  it('is checked on every new connection, whatever the interval', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const db = await start({ poolSize: 1 });
+    const ctx = contextOf(db);
+    await as('ALTER ROLE $role BYPASSRLS');
+    const kill = db.withTenantTx(ctx, async (tx) => {
+      const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() AS pid`.execute(tx);
+      await superuser.query('SELECT pg_terminate_backend($1, 5000)', [rows[0]?.pid]);
+    });
+    await expect(kill).rejects.toThrow();
+    await expect(db.withTenantTx(ctx, visibleTenants)).rejects.toThrow(DbCheckError);
+  });
+
+  it('fails on every connection once it has failed on one', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const db = await start({ poolSize: 2 });
+    const ctx = contextOf(db);
+    const hold = () => {
+      const release = Promise.withResolvers<undefined>();
+      const started = Promise.withResolvers<undefined>();
+      const done = db.withTenantTx(ctx, async () => {
+        started.resolve(undefined);
+        await release.promise;
+      });
+      return { started: started.promise, finish: () => (release.resolve(undefined), done) };
+    };
+    // Both connections pass the check, the second one half an interval later.
+    const first = hold();
+    await first.started;
+    vi.advanceTimersByTime(30_000);
+    const second = hold();
+    await second.started;
+    await second.finish();
+    await first.finish();
+    await as('ALTER ROLE $role BYPASSRLS');
+    vi.advanceTimersByTime(30_000);
+    // The pool hands out the last one returned first: due now. The other is not due yet.
+    await expect(db.withTenantTx(ctx, visibleTenants)).rejects.toThrow(DbCheckError);
+    await expect(db.withTenantTx(ctx, visibleTenants)).rejects.toThrow(DbCheckError);
+  });
+});

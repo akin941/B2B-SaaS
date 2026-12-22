@@ -1,6 +1,10 @@
 /** Database-free: what `assertRuntimeRole` does with answers no real server gives. */
 import { describe, expect, it } from 'vitest';
-import { AllowedRoleSettingsError, assertRuntimeRole, type RoleCheckClient } from '../src/index.ts';
+import {
+  AllowedRoleSettingsError,
+  assertRuntimeRole,
+  type RoleCheckClient,
+} from '../src/bootstrap/index.ts';
 
 const answering = (rows: unknown[]): RoleCheckClient => ({
   query: () => Promise.resolve({ rows }),

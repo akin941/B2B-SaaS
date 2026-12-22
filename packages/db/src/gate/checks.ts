@@ -1,0 +1,129 @@
+/** What must be true of the server, the role and the way there before a tenant's data is read. */
+import { randomUUID } from 'node:crypto';
+import { AllowedRoleSettingsError, assertRuntimeRole, RuntimeRoleError } from '../role-assert.ts';
+
+export type DbCheck =
+  /** No connection could be opened, or it was lost. */
+  | 'connection'
+  /** Older than PostgreSQL 18. */
+  | 'server-version'
+  /** A connection comes with a tenant or an actor already set. */
+  | 'tenant-setting'
+  /** The role could get around row-level security. `cause` is the `RuntimeRoleError`. */
+  | 'role'
+  /** A setting of one client's session is visible to another, or that could not be ruled out. */
+  | 'session-isolation';
+
+/**
+ * A check failed: at start-up there is no `Db`, later no transaction. The message holds no secret,
+ * host or connection string.
+ */
+export class DbCheckError extends Error {
+  override readonly name = 'DbCheckError';
+  readonly check: DbCheck;
+
+  constructor(check: DbCheck, detail: string, cause?: RuntimeRoleError) {
+    super(`Database check "${check}" failed: ${detail}`, cause && { cause });
+    this.check = check;
+  }
+}
+
+/** The part of a `pg` client the checks need. */
+export interface CheckClient {
+  query(text: string, values: unknown[]): Promise<{ rows: unknown[] }>;
+}
+
+/** Only the code: a driver's message names the host, and a server's may quote values. */
+export function connectionFailure(error: unknown): DbCheckError {
+  const code = (error as { code?: unknown } | null)?.code;
+  const known = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code);
+  return new DbCheckError('connection', known ? code : 'the connection failed or timed out');
+}
+
+const MIN_VERSION = 180_000;
+
+const STATE = `SELECT pg_catalog.current_setting('server_version_num')::int AS version,
+  pg_catalog.current_setting('app.tenant_id', true) AS tenant,
+  pg_catalog.current_setting('app.actor_id', true) AS actor`;
+
+/** Outside of any transaction, on a connection that is about to be used. */
+export async function checkConnection(
+  client: CheckClient,
+  allowedRoleSettings: readonly string[],
+): Promise<void> {
+  try {
+    const { rows } = await client.query(STATE, []);
+    const [state] = rows as { version: number; tenant: string | null; actor: string | null }[];
+    if (!state || !(state.version >= MIN_VERSION)) {
+      throw new DbCheckError('server-version', 'PostgreSQL 18 or newer is required');
+    }
+    // A custom setting that was used once in a session reads '' after a reset, not NULL.
+    if (![state.tenant, state.actor].every((value) => value === null || value === '')) {
+      throw new DbCheckError('tenant-setting', 'a new connection already has a tenant or an actor');
+    }
+    await assertRuntimeRole(client, allowedRoleSettings);
+  } catch (error) {
+    if (error instanceof RuntimeRoleError) throw new DbCheckError('role', error.message, error);
+    if (error instanceof DbCheckError || error instanceof AllowedRoleSettingsError) throw error;
+    throw connectionFailure(error);
+  }
+}
+
+export interface ProbeClient extends CheckClient {
+  /** The backend the server or the pooler named at login. */
+  processID?: number;
+  end(): Promise<void>;
+}
+
+const MARK = `SELECT pg_catalog.pg_backend_pid() AS pid,
+  pg_catalog.set_config('app.start_up_probe', $1, false) AS value`;
+const LOOK = `SELECT pg_catalog.pg_backend_pid() AS pid,
+  pg_catalog.current_setting('app.start_up_probe', true) AS value`;
+const ROUNDS = 50;
+const DIRECT_ROUNDS = 3;
+
+/**
+ * One client sets something for its session, on purpose, and another looks for it. That says
+ * something only once both were served by one server connection. Without a pooler they never are:
+ * then each must keep the very connection it was given at login. If neither shows, the check
+ * fails; that is also the answer for a pooler that is not in transaction mode.
+ */
+export async function probeSessionIsolation(connect: () => Promise<ProbeClient>): Promise<void> {
+  const clients: ProbeClient[] = [];
+  const ask = async (client: ProbeClient, text: string, values: unknown[]) => {
+    const { rows } = await client.query(text, values);
+    const [row] = rows as { pid: number; value: string | null }[];
+    if (!row) throw new Error('no row');
+    return row;
+  };
+  try {
+    const first = await connect();
+    clients.push(first);
+    const second = await connect();
+    clients.push(second);
+    let direct = true;
+    for (let round = 1; round <= ROUNDS; round++) {
+      const mark = randomUUID();
+      const left = await ask(first, MARK, [mark]);
+      const found = await ask(second, LOOK, []);
+      if (found.value !== null && found.value !== '') {
+        throw new DbCheckError(
+          'session-isolation',
+          'a session setting of one client is visible to another: the pooler does not reset its connections',
+        );
+      }
+      if (left.pid === found.pid) return;
+      direct &&= left.pid === first.processID && found.pid === second.processID;
+      if (direct && round >= DIRECT_ROUNDS) return;
+    }
+    throw new DbCheckError(
+      'session-isolation',
+      `no server connection served two clients in ${String(ROUNDS)} rounds: nothing was proven`,
+    );
+  } catch (error) {
+    if (error instanceof DbCheckError) throw error;
+    throw connectionFailure(error);
+  } finally {
+    await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
+  }
+}

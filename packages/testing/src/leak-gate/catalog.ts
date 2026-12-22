@@ -4,7 +4,7 @@
  * and nothing may let an application role get around that. What it does not understand is a
  * violation.
  */
-import { assertRuntimeRole, RuntimeRoleError } from '@aibos/db';
+import { assertRuntimeRole, RuntimeRoleError } from '@aibos/db/bootstrap';
 import {
   EXEMPTIBLE_RULES,
   type AllowlistEntry,

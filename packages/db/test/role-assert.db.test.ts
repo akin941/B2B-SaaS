@@ -6,7 +6,7 @@ import {
   assertRuntimeRole,
   RuntimeRoleError,
   type RoleViolation,
-} from '../src/index.ts';
+} from '../src/bootstrap/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();

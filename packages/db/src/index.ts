@@ -1,9 +1,10 @@
-// Database access, tenant transaction entry point, migration runner and role assertion.
+// What every package sees of the database: a gate it is given, never a way to make one.
+export type { Db } from './gate/db.ts';
 export {
-  AllowedRoleSettingsError,
-  assertRuntimeRole,
-  RuntimeRoleError,
-  type RoleCheckClient,
-  type RoleViolation,
-  type RoleViolationProperty,
-} from './role-assert.ts';
+  NestedTenantTxError,
+  TenantContextError,
+  TenantTxAbortedError,
+  TenantTxClosedError,
+  TenantTxRefusedError,
+} from './gate/errors.ts';
+export type { TenantTx } from './gate/transaction.ts';

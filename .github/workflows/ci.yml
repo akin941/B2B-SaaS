@@ -154,13 +154,39 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/db-integration.sh
 
+  # SHADOW: says what a targeted run would have tested. No job reads it, none is skipped on its
+  # advice (the structure test enforces that). It fails only when the script itself errors.
+  select-targets:
+    name: select-targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/select-targets.ts --ci --out dist/selection.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selection
+          path: dist/selection.json
+          if-no-files-found: error
+
   gate:
     # A push run must not publish a check named `gate`: it tests the branch, not the merge
     # result, and could stand in for the pull request's own check.
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
     # On one line: the structure test breaks copies of it to prove a missing job is noticed.
     # prettier-ignore
-    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, db-integration, test-tamper]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, db-integration, test-tamper, select-targets]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -175,6 +201,11 @@ jobs:
       - run: node scripts/ci/aggregate-gate.ts
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
+      # A record only: the script never fails, and it runs after the decision.
+      - if: always()
+        run: node scripts/ci/job-times.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   promotion-guard:
     # Branch protection counts a skipped check as passed, so this job is never skipped, and it

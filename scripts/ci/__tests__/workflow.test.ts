@@ -18,7 +18,7 @@ interface Step {
 interface Job {
   name?: string;
   needs?: string[];
-  if?: string;
+  if?: string | boolean;
   uses?: string;
   permissions?: Record<string, string> | string;
   steps?: Step[];
@@ -34,6 +34,8 @@ type Files = Record<string, string>;
 
 const CI = '.github/workflows/ci.yml';
 const SETUP = '.github/actions/setup/action.yml';
+const POST_MERGE = '.github/workflows/post-merge.yml';
+const NIGHTLY = '.github/workflows/nightly.yml';
 const GUARD_CONDITION = "github.event_name == 'pull_request' && github.base_ref == 'main'";
 const GUARD_ENV = {
   BASE_SHA: 'github.event.pull_request.base.sha',
@@ -66,9 +68,10 @@ const COMMANDS: Record<string, string> = {
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
   'db-integration': 'bash scripts/ci/db-integration.sh',
+  'select-targets': 'node scripts/ci/select-targets.ts --ci --out dist/selection.json',
 };
 /** Jobs that compare commits: they need the history and the two ends of the pull request. */
-const COMPARING = ['test-tamper', 'secret-scan', 'supply-chain'];
+const COMPARING = ['test-tamper', 'secret-scan', 'supply-chain', 'select-targets'];
 const ENDS = {
   BASE_SHA: '${{ github.event.pull_request.base.sha }}',
   HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
@@ -77,7 +80,146 @@ const COMPARED: Record<string, Record<string, string>> = {
   'test-tamper': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
   'secret-scan': { ...ENDS, BEFORE_SHA: '${{ github.event.before }}' },
   'supply-chain': ENDS,
+  'select-targets': {
+    ...ENDS,
+    PR_LABELS: '${{ toJSON(github.event.pull_request.labels.*.name) }}',
+  },
 };
+/** The job whose result only `gate` may read: nothing is skipped on its advice. */
+const SHADOW = 'select-targets';
+
+/** What a job of a later tier runs, exactly: its commands, their conditions and its settings. */
+interface Expected {
+  runs: string[];
+  env?: Record<string, string>;
+  /** The environment of the conditional step. */
+  stepEnv?: Record<string, string>;
+  /** The step that may be conditional, by its position among the commands. */
+  onFailure?: number;
+  history?: boolean;
+  needs?: string[];
+}
+const STATIC: Expected = {
+  runs: [
+    'bash scripts/ci/gate.sh typecheck lint format boundaries',
+    'pnpm exec turbo run build --force',
+  ],
+};
+const JOB_TIMES = 'node scripts/ci/job-times.ts';
+const ESCAPE = (base: string, head: string) =>
+  `node scripts/ci/select-targets.ts --base ${base} --head ${head} --out dist/selection.json\n` +
+  'node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports\n';
+const database = (base: string, script: string): Expected => ({
+  runs: [`bash scripts/ci/db-integration.sh ${script}`],
+  env: { COMPOSE_PROJECT_NAME: 'aibos-ci', DB_CHECK_BASE: base },
+  history: true,
+});
+const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, Expected> }> = {
+  [POST_MERGE]: {
+    on: { push: { branches: ['next', 'main'] } },
+    group: 'post-merge-${{ github.run_id }}',
+    jobs: {
+      static: STATIC,
+      tests: {
+        runs: [
+          'node scripts/ci/run-tests.ts --out dist/test-reports',
+          ESCAPE('"$BASE_SHA"', '"$HEAD_SHA"'),
+        ],
+        stepEnv: { BASE_SHA: '${{ github.event.before }}', HEAD_SHA: '${{ github.sha }}' },
+        onFailure: 1,
+        history: true,
+      },
+      database: database('${{ github.event.before }}', 'test:leak'),
+      'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', 'database'] },
+    },
+  },
+  [NIGHTLY]: {
+    on: { schedule: [{ cron: '17 2 * * *' }], workflow_dispatch: null },
+    group: 'nightly-${{ github.run_id }}',
+    jobs: {
+      static: STATIC,
+      database: database('HEAD~1', 'test:leak'),
+      stability: {
+        runs: [
+          'bash scripts/ci/db-integration.sh --no-gate test:unstable',
+          ESCAPE('HEAD~1', 'HEAD'),
+        ],
+        env: { COMPOSE_PROJECT_NAME: 'aibos-ci' },
+        onFailure: 1,
+        history: true,
+      },
+      'supply-chain': { runs: ['pnpm run dependency-policy --audit'], history: true },
+      'secret-history': {
+        runs: ['pnpm run gitleaks:install', 'pnpm run secret-scan --tree --history'],
+        history: true,
+      },
+      'job-times': {
+        runs: [JOB_TIMES],
+        needs: ['static', 'database', 'stability', 'supply-chain', 'secret-history'],
+      },
+    },
+  },
+};
+
+function tierProblems(file: string, text: string): string[] {
+  const tier = TIERS[file];
+  if (!tier) return [];
+  const doc = parse(text) as Workflow;
+  const found: string[] = [];
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  if (!same(doc.on, tier.on)) found.push(`${file}: triggers`);
+  if (!same(doc.concurrency, { group: tier.group, 'cancel-in-progress': false })) {
+    found.push(`${file}: concurrency`);
+  }
+  if (!same(doc.permissions, { contents: 'read' })) found.push(`${file}: exact permissions`);
+  if (!same(Object.keys(doc.jobs), Object.keys(tier.jobs))) found.push(`${file}: jobs`);
+  for (const [id, expected] of Object.entries(tier.jobs)) {
+    const job = doc.jobs[id];
+    const where = `${file} ${id}`;
+    const steps = job?.steps ?? [];
+    const commands = steps.filter((step) => step.run !== undefined);
+    if (
+      !same(
+        commands.map((step) => step.run),
+        expected.runs,
+      )
+    ) {
+      found.push(`${where}: commands`);
+    }
+    const conditions = steps.flatMap((step) =>
+      step.if === undefined ? [] : [[step.run, step.if]],
+    );
+    const allowed =
+      expected.onFailure === undefined ? [] : [[expected.runs[expected.onFailure], 'failure()']];
+    if (!same(conditions, allowed)) found.push(`${where}: step condition`);
+    if (job?.if !== (expected.needs ? 'always()' : undefined)) found.push(`${where}: condition`);
+    if (!same(job?.needs, expected.needs)) found.push(`${where}: needs`);
+    if (!same(job?.env, expected.env)) found.push(`${where}: env`);
+    const stepEnv = steps.find((step) => step.if !== undefined)?.env;
+    if (!same(stepEnv, expected.stepEnv)) found.push(`${where}: step env`);
+    if (expected.history && steps[0]?.with?.['fetch-depth'] !== 0) found.push(`${where}: history`);
+  }
+  return found;
+}
+
+/** Shadow means: the selection decides nothing. */
+function shadowProblems(ci: Workflow): string[] {
+  const found: string[] = [];
+  if ((ci.jobs[SHADOW] as { outputs?: unknown } | undefined)?.outputs !== undefined) {
+    found.push(`${SHADOW}: publishes outputs`);
+  }
+  for (const [id, job] of Object.entries(ci.jobs)) {
+    const text = JSON.stringify(job);
+    if (text.includes('download-artifact')) found.push(`${id}: downloads an artifact`);
+    if (id === SHADOW) continue;
+    const refers =
+      String(job.if ?? '').includes(SHADOW) ||
+      new RegExp(`needs(\\.|\\[\\W*)${SHADOW}`).test(text) ||
+      (id !== 'gate' && [job.needs ?? []].flat().includes(SHADOW));
+    if (refers) found.push(`${id}: depends on the shadow selection`);
+  }
+  return found;
+}
 const CONCURRENCY = {
   group:
     "ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
@@ -96,6 +238,11 @@ function problems(files: Files): string[] {
   for (const [file, text] of Object.entries(files)) {
     if (text.includes('pull_request_target')) found.push(`${file}: pull_request_target`);
     if (text.includes('continue-on-error')) found.push(`${file}: continue-on-error`);
+    // Only the post-merge run may write a cache; everywhere else restoring is the most.
+    if (file !== POST_MERGE && /actions\/cache(\/save)?@/.test(text)) {
+      found.push(`${file}: writes a cache`);
+    }
+    found.push(...tierProblems(file, text));
     if (/\bsecrets\b/.test(text)) found.push(`${file}: secrets`);
     const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
     if (doc.runs) {
@@ -134,6 +281,7 @@ function problems(files: Files): string[] {
   }
 
   const ci = parse(files[CI] ?? '') as Workflow;
+  found.push(...shadowProblems(ci));
   const triggers = JSON.stringify(ci.on);
   const expected = JSON.stringify({
     pull_request: {
@@ -268,7 +416,7 @@ function broken(file: string, from: string | RegExp, to: string): Files {
 
 describe('workflow structure', () => {
   it('finds no problem in the real workflows', () => {
-    expect(Object.keys(real)).toEqual(expect.arrayContaining([SETUP, CI]));
+    expect(Object.keys(real)).toEqual(expect.arrayContaining([SETUP, CI, POST_MERGE, NIGHTLY]));
     expect(problems(real)).toEqual([]);
   });
 
@@ -450,8 +598,8 @@ describe('workflow structure', () => {
     [
       'a tamper check outside gate',
       CI,
-      ', test-tamper]',
-      ']',
+      ', test-tamper, ',
+      ', ',
       'test-tamper: missing from gate.needs',
     ],
     [
@@ -575,6 +723,163 @@ describe('workflow structure', () => {
       'secret-scan: compared commits',
     ],
     ['no frozen install', SETUP, 'gate.sh install', 'gate.sh typecheck', 'setup: frozen install'],
+    [
+      'a job conditional on the selection',
+      CI,
+      '    name: lint\n',
+      "    name: lint\n    if: needs.select-targets.outputs.mode == 'full'\n",
+      'lint: depends on the shadow selection',
+    ],
+    [
+      'a job that needs the selection',
+      CI,
+      '    name: test\n',
+      '    name: test\n    needs: [select-targets]\n',
+      'test: depends on the shadow selection',
+    ],
+    [
+      'a command fed by the selection',
+      CI,
+      'run: bash scripts/ci/gate.sh test\n',
+      "run: bash scripts/ci/gate.sh test\n        env:\n          ONLY: ${{ needs['select-targets'].outputs.packages }}\n",
+      'test: depends on the shadow selection',
+    ],
+    [
+      'a gate condition from the selection',
+      CI,
+      'if: always()\n',
+      "if: always() && needs.select-targets.result != 'x'\n",
+      'gate: depends on the shadow selection',
+    ],
+    [
+      'selection outputs',
+      CI,
+      '    name: select-targets\n',
+      '    name: select-targets\n    outputs:\n      mode: full\n',
+      'publishes outputs',
+    ],
+    [
+      'a job that downloads the selection',
+      CI,
+      '      - run: pnpm run test:root\n',
+      `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      'ci-selftest: downloads an artifact',
+    ],
+    [
+      'a selection outside gate',
+      CI,
+      ', select-targets]',
+      ']',
+      'select-targets: missing from gate.needs',
+    ],
+    [
+      'a cache written by a pull request',
+      CI,
+      '      - run: pnpm run test:root\n',
+      `      - uses: actions/cache@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      'writes a cache',
+    ],
+    [
+      'pull_request_target after a merge',
+      POST_MERGE,
+      '  push:\n',
+      '  pull_request_target:\n  push:\n',
+      'post-merge.yml: pull_request_target',
+    ],
+    [
+      'a tag pin in the nightly run',
+      NIGHTLY,
+      /checkout@[0-9a-f]{40}/,
+      'checkout@v7',
+      'unpinned actions/checkout@v7',
+    ],
+    [
+      'a nightly run that may write',
+      NIGHTLY,
+      'contents: read',
+      'contents: read\n  issues: write',
+      'nightly.yml: top-level permissions',
+    ],
+    ['a secret after a merge', POST_MERGE, "PROMPT: '0'", 'PROMPT: ${{ secrets.T }}', 'secrets'],
+    [
+      'event data in a nightly command',
+      NIGHTLY,
+      'run: pnpm run gitleaks:install',
+      'run: echo "${{ github.event.repository.name }}"',
+      'expression inside run',
+    ],
+    [
+      'a cancellable post-merge run',
+      POST_MERGE,
+      'cancel-in-progress: false',
+      'cancel-in-progress: true',
+      'post-merge.yml: concurrency',
+    ],
+    [
+      'post-merge runs that replace each other',
+      POST_MERGE,
+      'github.run_id',
+      'github.ref',
+      'post-merge.yml: concurrency',
+    ],
+    ['post-merge on one branch', POST_MERGE, '[next, main]', '[main]', 'post-merge.yml: triggers'],
+    [
+      'a nightly run without a schedule',
+      NIGHTLY,
+      / {2}schedule:\n {4}- cron: .*\n/,
+      '',
+      'nightly.yml: triggers',
+    ],
+    [
+      'no leak suite after a merge',
+      POST_MERGE,
+      'db-integration.sh test:leak',
+      'db-integration.sh',
+      'database: commands',
+    ],
+    [
+      'no audit at night',
+      NIGHTLY,
+      'dependency-policy --audit',
+      'dependency-policy',
+      'supply-chain: commands',
+    ],
+    ['a partial history scan', NIGHTLY, '--tree --history', '--tree', 'secret-history: commands'],
+    [
+      'no repeated runs',
+      NIGHTLY,
+      'db-integration.sh --no-gate test:unstable',
+      'db-integration.sh',
+      'stability: commands',
+    ],
+    [
+      'a shallow nightly scan',
+      NIGHTLY,
+      /( {2}secret-history:[\s\S]*?)fetch-depth: 0\n/,
+      '',
+      'secret-history: history',
+    ],
+    [
+      'escapes measured only on success',
+      POST_MERGE,
+      'if: failure()',
+      'if: success()',
+      'tests: step condition',
+    ],
+    [
+      'a skippable nightly job',
+      NIGHTLY,
+      '    name: database\n',
+      '    name: database\n    if: false\n',
+      'database: condition',
+    ],
+    [
+      'a job missing from the timing record',
+      NIGHTLY,
+      'needs: [static, ',
+      'needs: [',
+      'job-times: needs',
+    ],
   ])('rejects %s', (_, file, from, to, message) => {
     expect(problems(broken(file, from, to)).join('\n')).toContain(message);
   });

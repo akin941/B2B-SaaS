@@ -1,0 +1,88 @@
+# The full suite on what was actually merged. Not a required check; see docs/process/CI_GATES.md.
+# Caches, when there are any, are written only here; pull request jobs only read them.
+name: post-merge
+
+on:
+  push:
+    branches: [next, main]
+
+# One group per run: a newer push neither cancels this run nor replaces it in a queue.
+concurrency:
+  group: post-merge-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh typecheck lint format boundaries
+      - run: pnpm exec turbo run build --force
+
+  tests:
+    name: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node scripts/ci/run-tests.ts --out dist/test-reports
+      - if: failure()
+        run: |
+          node scripts/ci/select-targets.ts --base "$BASE_SHA" --head "$HEAD_SHA" --out dist/selection.json
+          node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+
+  database:
+    name: database
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      # The migration check builds from zero and from the commit before this push.
+      DB_CHECK_BASE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh test:leak
+
+  job-times:
+    name: job-times
+    needs: [static, tests, database]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/job-times.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

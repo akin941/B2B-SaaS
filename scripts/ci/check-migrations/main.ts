@@ -4,39 +4,50 @@
  * 2 could not check.
  */
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { localConnection, repositoryRoot } from '../../../packages/db/src/local-env.ts';
 import {
   discoverMigrations,
   findMigrationRoots,
   migrateToLatest,
+  MigrationError,
   type MigrationFile,
 } from '../../../packages/db/src/migrate/index.ts';
 import {
   createScratchDatabase,
+  disposedAfter,
+  localConnection,
+  repositoryRoot,
   type ScratchDb,
 } from '../../../packages/db/src/test-support/index.ts';
-import { differences, forbiddenViews, incompatibilities } from './compare.ts';
+import { differences, forbiddenViews, incompatibilities, type Finding } from './compare.ts';
 import { readBase, type Base } from './git.ts';
 import { takeSnapshot, type Snapshot } from './snapshot.ts';
 
-const CONTRACT = /^-- contract: (\S+\.sql) -- (\S.*?)\r?$/m;
+/** The first line of a file that removes something on purpose. */
+const CONTRACT = /^-- contract: (\S+\.sql) covers (.+?) -- (\S.*?)\r?$/;
 
 interface NewFile {
   file: MigrationFile;
   path: string;
-  /** The reason of a valid contract annotation on the first line. */
-  contract?: string;
+  /** A valid contract annotation. */
+  contract?: { text: string; covers: Set<string> };
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** A migration that fails is a finding. Anything else means the check could not run. */
+function finding(error: unknown): string {
+  if (error instanceof MigrationError && error.kind !== 'wrong-role') return error.message;
+  throw error;
+}
+
 async function apply(database: ScratchDb, roots: string[]): Promise<void> {
   const connection = localConnection({ role: 'app_owner', database: database.name });
-  await migrateToLatest({ connection, roots, log: () => undefined });
+  // Verbose: a scratch database holds nothing but what the repository's files put there.
+  await migrateToLatest({ connection, roots, log: () => undefined, verbose: true });
 }
 
 async function snapshotOf(database: ScratchDb): Promise<Snapshot> {
@@ -50,15 +61,15 @@ async function snapshotOf(database: ScratchDb): Promise<Snapshot> {
 
 async function withScratch<T>(work: (database: ScratchDb) => Promise<T>): Promise<T> {
   const database = await createScratchDatabase();
-  try {
-    return await work(database);
-  } finally {
-    await database.drop();
-  }
+  return disposedAfter(
+    () => work(database),
+    () => database.drop(),
+  );
 }
 
 /** Writes files by their repository paths under `directory`, and returns its migration roots. */
 async function stage(directory: string, files: Iterable<[string, Buffer]>): Promise<string[]> {
+  await mkdir(directory, { recursive: true });
   for (const [path, content] of files) {
     await mkdir(dirname(join(directory, path)), { recursive: true });
     await writeFile(join(directory, path), content);
@@ -66,8 +77,10 @@ async function stage(directory: string, files: Iterable<[string, Buffer]>): Prom
   return findMigrationRoots(directory);
 }
 
+const stamp = (path: string) => basename(path).slice(0, 14);
+
 /** Existing files are frozen; new ones come after everything the target branch has. */
-function staticProblems(base: Base, head: Map<string, Buffer>): string[] {
+function staticProblems(base: Base, head: Map<string, Buffer>, superseded: Set<string>): string[] {
   const problems: string[] = [];
   for (const [path, content] of base.previous) {
     const now = head.get(path);
@@ -76,14 +89,13 @@ function staticProblems(base: Base, head: Map<string, Buffer>): string[] {
       problems.push(`migration of the previous version was edited: ${path}`);
     }
   }
-  const stamp = (path: string) => basename(path).slice(0, 14);
   const latest = [...base.previous.keys(), ...base.tip.keys()].map(stamp).sort().at(-1) ?? '';
   for (const [path, content] of head) {
     if (base.previous.has(path)) continue;
     const onTip = base.tip.get(path);
     if (onTip?.equals(content)) continue;
     if (onTip) problems.push(`the target branch has a different file of this name: ${path}`);
-    else if (stamp(path) <= latest) {
+    else if (stamp(path) <= latest && !superseded.has(basename(path))) {
       problems.push(`new migration ${path} must have a timestamp later than ${latest}`);
     }
   }
@@ -91,63 +103,168 @@ function staticProblems(base: Base, head: Map<string, Buffer>): string[] {
 }
 
 /**
- * Which new file introduced each finding, found by applying the new files one at a time on top of
- * the previous version. A finding is always judged against the previous version, not the step.
+ * For each object, the new files that changed it in a way that matters: applied one at a time on
+ * top of the previous version, each step is judged against that version and against the step
+ * before it, so doing the same thing again counts again.
  */
-async function introducedBy(
+async function sourcesOf(
   directory: string,
   base: Base,
   added: NewFile[],
-): Promise<Map<string, NewFile>> {
+): Promise<Map<string, Set<NewFile>>> {
+  const latest = [...base.previous.keys()].map(stamp).sort().at(-1) ?? '';
+  const superseded = new Set(added.flatMap((next) => next.file.supersedes ?? []));
+  const content = (next: NewFile): [string, Buffer] => [next.path, Buffer.from(next.file.sql)];
   return withScratch(async (database) => {
-    const roots = await stage(directory, base.previous);
-    await apply(database, roots);
+    await apply(database, await stage(directory, base.previous));
     const previous = await snapshotOf(database);
-    const introduced = new Map<string, NewFile>();
+    const sources = new Map<string, Set<NewFile>>();
+    let before = previous;
     let seen = new Set<string>();
     for (const next of added) {
-      await apply(database, await stage(directory, [[next.path, Buffer.from(next.file.sql)]]));
-      const now = new Set(incompatibilities(previous, await snapshotOf(database)));
-      for (const finding of now) if (!seen.has(finding)) introduced.set(finding, next);
-      seen = now;
+      // The runner leaves this one out; it is staged with the file that supersedes it.
+      if (superseded.has(next.file.name) && stamp(next.path) <= latest) continue;
+      const staged = added.filter(
+        (other) => other === next || other.file.name === next.file.supersedes,
+      );
+      await apply(database, await stage(directory, staged.map(content)));
+      const after = await snapshotOf(database);
+      const total = incompatibilities(previous, after);
+      const changed = [
+        ...total.filter((f) => !seen.has(f.text)),
+        ...incompatibilities(before, after),
+      ];
+      for (const { object } of changed) {
+        sources.set(object, (sources.get(object) ?? new Set()).add(next));
+      }
+      seen = new Set(total.map((f) => f.text));
+      before = after;
     }
-    return introduced;
+    return sources;
   });
+}
+
+/** Contract annotations: each names an earlier migration and the objects it removes. */
+function annotate(base: Base, added: NewFile[], problems: string[]): void {
+  const previous = [...base.previous.keys()].map((path) => basename(path));
+  for (const next of added) {
+    const first = next.file.sql.split('\n', 1)[0] ?? '';
+    if (!first.startsWith('-- contract:')) continue;
+    const [, target, objects = '', reason = ''] = CONTRACT.exec(first) ?? [];
+    if (target === undefined) {
+      problems.push(
+        `${next.path}: malformed contract annotation, expected ` +
+          '"-- contract: <file> covers <object>[; <object>] -- <reason>"',
+      );
+      continue;
+    }
+    // On the base branch, or earlier in this change: a promotion carries both halves.
+    const earlier = added.some((o) => o.file.name === target && target < next.file.name);
+    if (!previous.includes(target) && !earlier) {
+      problems.push(
+        `${next.path}: contract annotation names ${target}, not in the previous version ` +
+          'nor earlier in this change',
+      );
+      continue;
+    }
+    const covers = new Set(objects.split(';').map((object) => object.trim()));
+    next.contract = { text: `${target} covers ${objects} -- ${reason}`, covers };
+  }
+}
+
+/** Accepted findings are never silent: the log and the CI job summary show them on every run. */
+async function report(accepted: string[]): Promise<void> {
+  for (const line of accepted) console.log(`db:check: accepted: ${line}`);
+  const summary = process.env['GITHUB_STEP_SUMMARY'];
+  if (accepted.length === 0 || summary === undefined || summary === '') return;
+  const list = accepted.map((line) => `- ${line}`).join('\n');
+  await appendFile(summary, `### db:check: accepted contract findings\n\n${list}\n`);
+}
+
+async function judge(
+  directory: string,
+  base: Base,
+  added: NewFile[],
+  findings: Finding[],
+  problems: string[],
+): Promise<void> {
+  const annotated = added.some((next) => next.contract !== undefined);
+  const sources = annotated
+    ? await sourcesOf(directory, base, added)
+    : new Map<string, Set<NewFile>>();
+  const accepted: string[] = [];
+  const open = new Set<string>();
+  for (const { object, text, never } of findings) {
+    const files = [...(sources.get(object) ?? [])];
+    const covered = files.length > 0 && files.every((f) => f.contract?.covers.has(object));
+    if (never || !covered) {
+      problems.push(text);
+      if (!never) open.add(object);
+    } else {
+      accepted.push(
+        `${text} (${files.map((f) => `${f.path}: ${String(f.contract?.text)}`).join(', ')})`,
+      );
+    }
+  }
+  await report(accepted);
+  if (open.size > 0) {
+    console.log(
+      'db:check: to remove on purpose, the first line of each file that does it reads ' +
+        '"-- contract: <earlier migration> covers <objects> -- <reason>"; objects: ' +
+        [...open].join('; '),
+    );
+  }
 }
 
 async function check(repository: string, ref: string, temporary: string): Promise<number> {
   const base = readBase(repository, ref);
   console.log(`db:check: base ${ref}, previous version ${base.mergeBase.slice(0, 12)}`);
   const problems: string[] = [];
+  const done = () => {
+    for (const problem of problems) console.log(`db:check: problem: ${problem}`);
+    if (problems.length > 0) {
+      console.log(`db:check: FAILED (${String(problems.length)} problem(s))`);
+    }
+    return problems.length > 0 ? 1 : 0;
+  };
 
-  const roots = await findMigrationRoots(repository);
-  const files = await discoverMigrations(roots);
+  let roots: string[];
+  let files: MigrationFile[];
+  try {
+    roots = await findMigrationRoots(repository);
+    files = await discoverMigrations(roots);
+  } catch (error) {
+    problems.push(finding(error));
+    return done();
+  }
   const pathOf = (file: MigrationFile) => relative(repository, file.path).split(sep).join('/');
   const head = new Map<string, Buffer>();
   for (const file of files) head.set(pathOf(file), await readFile(file.path));
-  problems.push(...staticProblems(base, head));
 
-  const previousNames = new Set([...base.previous.keys()].map((path) => basename(path)));
-  const added: NewFile[] = [];
-  for (const file of files) {
-    const path = pathOf(file);
-    if (base.previous.has(path)) continue;
-    const next: NewFile = { file, path };
-    const annotation = CONTRACT.exec(file.sql.split('\n', 1)[0] ?? '');
-    if (annotation) {
-      const [, target = '', reason = ''] = annotation;
-      if (previousNames.has(target)) next.contract = `${target} -- ${reason}`;
-      else
-        problems.push(`${path}: contract annotation names ${target}, not in the previous version`);
-    }
-    added.push(next);
+  // Comparing a commit with itself would pass anything it holds. Fine only while files are being
+  // written, or when there is no migration yet to protect.
+  const written =
+    head.size !== base.previous.size ||
+    [...head].some(([path, content]) => !base.previous.get(path)?.equals(content));
+  if (base.mergeBase === base.head && base.previous.size > 0 && !written) {
+    throw new Error(
+      `base ${ref} is the commit under check, so nothing would be compared; ` +
+        'name an earlier one (for example HEAD~1)',
+    );
   }
+
+  const added: NewFile[] = files
+    .filter((file) => !base.previous.has(pathOf(file)))
+    .map((file) => ({ file, path: pathOf(file) }));
+  const superseded = new Set(added.flatMap((next) => next.file.supersedes ?? []));
+  problems.push(...staticProblems(base, head, superseded));
+  annotate(base, added, problems);
 
   const fromZero = await withScratch(async (database) => {
     await apply(database, roots);
     return snapshotOf(database);
   }).catch((error: unknown) => {
-    problems.push(`from zero: ${message(error)}`);
+    problems.push(`from zero: ${finding(error)}`);
     return undefined;
   });
 
@@ -159,37 +276,42 @@ async function check(repository: string, ref: string, temporary: string): Promis
     const after = await snapshotOf(database);
 
     if (fromZero) {
-      for (const key of differences(fromZero, after)) {
+      const ignoreColumnOrder = superseded.size > 0;
+      for (const key of differences(fromZero, after, { ignoreColumnOrder })) {
         problems.push(`from zero and from the previous version differ: ${key}`);
       }
     }
     const listFile = join(repository, 'scripts/ci/check-migrations/allowed-views.txt');
     const listed = existsSync(listFile) ? (await readFile(listFile, 'utf8')).split(/\s+/) : [];
     problems.push(...forbiddenViews(after, listed));
-
-    const findings = incompatibilities(before, after);
-    const annotated = added.some((next) => next.contract !== undefined);
-    const introduced = annotated
-      ? await introducedBy(join(temporary, 'steps'), base, added)
-      : new Map<string, NewFile>();
-    for (const finding of findings) {
-      const source = introduced.get(finding);
-      if (source?.contract === undefined) problems.push(finding);
-      else console.log(`db:check: accepted: ${finding} (${source.path}: ${source.contract})`);
-    }
+    await judge(join(temporary, 'steps'), base, added, incompatibilities(before, after), problems);
   }).catch((error: unknown) => {
-    problems.push(`from the previous version: ${message(error)}`);
+    problems.push(`from the previous version: ${finding(error)}`);
   });
 
-  for (const problem of problems) console.log(`db:check: problem: ${problem}`);
-  if (problems.length > 0) {
-    console.log(`db:check: FAILED (${String(problems.length)} problem(s))`);
-    return 1;
+  // A repair must also work on the database it is for: one that ran everything but the file.
+  for (const name of superseded) {
+    const without = [...base.previous].filter(([path]) => basename(path) !== name);
+    if (without.length === base.previous.size || !fromZero) continue;
+    await withScratch(async (database) => {
+      await apply(database, await stage(join(temporary, `without-${name}`), without));
+      await apply(database, roots);
+      const repaired = await snapshotOf(database);
+      for (const key of differences(fromZero, repaired, { ignoreColumnOrder: true })) {
+        problems.push(`a database that never ran ${name} differs: ${key}`);
+      }
+    }).catch((error: unknown) => {
+      problems.push(`a database that never ran ${name}: ${finding(error)}`);
+    });
   }
-  console.log(
-    `db:check: passed (${String(files.length)} migration(s), ${String(added.length)} new)`,
-  );
-  return 0;
+
+  const status = done();
+  if (status === 0) {
+    console.log(
+      `db:check: passed (${String(files.length)} migration(s), ${String(added.length)} new)`,
+    );
+  }
+  return status;
 }
 
 const temporary = await mkdtemp(join(tmpdir(), 'db-check-'));

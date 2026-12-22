@@ -237,6 +237,13 @@ const violations: Violation[] = [
       },
     ];
   }),
+  ...['migrate', 'test-support'].map((subpath): Violation => ({
+    title: `a CI script beside the migration check -> ${subpath}`,
+    rule: `db-${subpath}-restricted`,
+    files: {
+      'scripts/ci/violation.ts': imports(`../../packages/db/src/${subpath}/index.ts`),
+    },
+  })),
   {
     title: 'apps/server -> @aibos/db/test-support',
     rule: 'db-test-support-restricted',

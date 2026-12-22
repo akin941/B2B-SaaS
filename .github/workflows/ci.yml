@@ -127,8 +127,9 @@ jobs:
     timeout-minutes: 20
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
-      # The migration check compares with the target branch of the pull request.
-      DB_CHECK_BASE: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'origin/next' }}
+      # The migration check compares with the target branch of a pull request, and after a push to
+      # next or main with the commit that was there before: the branch itself would be the head.
+      DB_CHECK_BASE: ${{ github.event_name == 'push' && (github.ref_name == 'next' || github.ref_name == 'main') && github.event.before || github.base_ref && format('origin/{0}', github.base_ref) || 'origin/next' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

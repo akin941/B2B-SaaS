@@ -26,9 +26,9 @@ pnpm db:migrate                  # app_owner olarak, doğrudan PostgreSQL'e (poo
 pnpm db:check --base origin/next # önceki sürümü bozacak bir değişiklik var mı?
 ```
 
-Koşucu PgBouncer portuna yönlendirilmemelidir (session düzeyi advisory lock transaction pooling'de çalışmaz); bunu kendisi algılamaz. `db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular; iki katalog aynı olmalıdır ve önceki sürümü bozan fark (silinen veya yeniden adlandırılan nesne, tip değişikliği, yeni zorunluluk veya kısıt, geri alınan yetki, `app` şemasında view) kırmızıdır. Bilinçli kaldırma (contract aşaması) için yeni dosyanın **ilk satırı** `-- contract: <önceki sürümdeki migration dosyasının adı> -- <gerekçe>` olur; yalnız o dosyanın bulguları kabul edilir ve her zaman yazdırılır. `app` şemasında view ancak `security_invoker = true` ise ve `scripts/ci/check-migrations/allowed-views.txt` içinde listeliyse geçer.
+Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt şeması `migrations` üzerinde herhangi bir değişiklik (yetki, satır, nesne, ona bağlanan view veya tablo) ve rol ya da veritabanı değişikliği (parola, rol özellikleri, üyelik, kayıtlı ayar). Hata mesajı yalnız dosya adını, SQLSTATE kodunu ve varsa satır/sütunu verir; sunucunun değer içerebilen metni için `pnpm db:migrate --verbose` kullanılır. Koşucu PgBouncer portuna yönlendirilmemelidir (session düzeyi advisory lock transaction pooling'de çalışmaz); bunu kendisi algılamaz.
 
-Denetim yalnız kataloğa bakar: fonksiyon gövdesi, view sorgusu, varsayılan değer veya trigger davranışındaki değişikliği ve veriye bağlı hataları (dolu tabloda başarısız olacak ifade) görmez. `FORCE` RLS altında `app_owner` tenant satırlarını görmez; tenant verisi taşıyan migration şimdilik yazılamaz.
+`db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular. Neyin kırmızı olduğu, bilinçli kaldırma (contract) sözdizimi, sırası bozulan migration'ın onarımı ve denetimin sınırları: [docs/process/CI_GATES.md](../docs/process/CI_GATES.md#dbcheck-kuralları).
 
 ## Roller ve nedenleri
 

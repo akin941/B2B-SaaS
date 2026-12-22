@@ -45,6 +45,13 @@ const GUARD_ENV = {
   EVENT_LABEL: 'github.event.label.name',
   GITHUB_TOKEN: 'github.token',
 };
+/**
+ * What the migration check compares with: the commit before a push to next or main, else the
+ * target branch. Exact, because a base equal to the head would compare nothing.
+ */
+const DB_CHECK_BASE =
+  "${{ github.event_name == 'push' && (github.ref_name == 'next' || github.ref_name == 'main') && " +
+  "github.event.before || github.base_ref && format('origin/{0}', github.base_ref) || 'origin/next' }}";
 const NAMES: Record<string, string> = {
   gate: "${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}",
   'promotion-guard': `\${{ ${GUARD_CONDITION} && 'promotion-guard' || 'promotion-guard (not applicable)' }}`,
@@ -181,6 +188,8 @@ function problems(files: Files): string[] {
   if (!database?.env?.['COMPOSE_PROJECT_NAME']?.endsWith('-ci')) {
     found.push('db-integration: project name');
   }
+
+  if (database?.env?.['DB_CHECK_BASE'] !== DB_CHECK_BASE) found.push('db-integration: base');
 
   const gate = ci.jobs['gate'];
   if (gate?.if !== 'always()') found.push('gate: must run always()');
@@ -341,6 +350,20 @@ describe('workflow structure', () => {
       /(?<=\n {2}db-integration:[\s\S]*?)fetch-depth: 0/,
       'fetch-depth: 1',
       'db-integration: history',
+    ],
+    [
+      'a database check against its own commit',
+      CI,
+      /DB_CHECK_BASE: .*/,
+      'DB_CHECK_BASE: HEAD',
+      'db-integration: base',
+    ],
+    [
+      'a push to next compared with itself',
+      CI,
+      'github.event.before ||',
+      'github.sha ||',
+      'db-integration: base',
     ],
     [
       'a database job on a developer project',

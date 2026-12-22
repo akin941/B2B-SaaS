@@ -1,0 +1,72 @@
+/** Runs the real db-integration.sh with a stubbed gate and database script. No Docker. */
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { ci, run } from './helpers.ts';
+
+const scratch = mkdtempSync(join(tmpdir(), 'db-integration-'));
+mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
+mkdirSync(join(scratch, 'scripts/dev'), { recursive: true });
+cpSync(join(ci, 'db-integration.sh'), join(scratch, 'scripts/ci/db-integration.sh'));
+const stubs = {
+  'scripts/ci/gate.sh': 'echo "gate $*" >>calls\nexit "${GATE_EXIT:-0}"\n',
+  'scripts/dev/db': 'echo "db $*" >>calls\n[ "$1" != "${DB_FAILS:-}" ]\n',
+};
+for (const [file, body] of Object.entries(stubs)) {
+  writeFileSync(join(scratch, file), `#!/usr/bin/env bash\n${body}`);
+  chmodSync(join(scratch, file), 0o755);
+}
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+function integration(env: Record<string, string>) {
+  writeFileSync(join(scratch, 'calls'), '');
+  const result = run('bash', [join(scratch, 'scripts/ci/db-integration.sh')], {
+    env: { COMPOSE_PROJECT_NAME: 'aibos-ci', ...env },
+  });
+  const calls = readFileSync(join(scratch, 'calls'), 'utf8').split('\n').filter(Boolean);
+  return { ...result, calls };
+}
+
+describe('db-integration.sh', () => {
+  it.each(['', 'aibos-dev', 'aibos', 'aibos-ci-copy'])(
+    'refuses project "%s" without running anything',
+    (project) => {
+      const result = integration({ COMPOSE_PROJECT_NAME: project });
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain('must end in -ci');
+      expect(result.calls).toEqual([]);
+    },
+  );
+
+  it('runs the database gate step and tears down', () => {
+    const result = integration({});
+    expect(result.status).toBe(0);
+    expect(result.calls).toEqual(['gate db', 'db reset']);
+  });
+
+  it.each(['1', '2', '3'])(
+    'exits with the status %s of the gate, shows the logs and tears down',
+    (status) => {
+      const result = integration({ GATE_EXIT: status });
+      expect(result.status).toBe(Number(status));
+      expect(result.calls).toEqual(['gate db', 'db logs', 'db reset']);
+    },
+  );
+
+  it.each(['logs', 'reset'])('keeps the status of the gate when "db %s" fails', (command) => {
+    const result = integration({ GATE_EXIT: '3', DB_FAILS: command });
+    expect(result.status).toBe(3);
+    expect(result.calls).toEqual(['gate db', 'db logs', 'db reset']);
+  });
+});

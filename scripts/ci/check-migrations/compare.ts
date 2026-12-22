@@ -27,8 +27,19 @@ const RESTRICTIONS: Record<string, string> = {
   i: 'unique index',
 };
 
-export function incompatibilities(base: Snapshot, head: Snapshot): string[] {
-  const found = new Set<string>();
+export interface Finding {
+  /** What a contract annotation must name to accept it. */
+  object: string;
+  text: string;
+  /** Tenant isolation got weaker: no annotation accepts that. */
+  never?: true;
+}
+
+export function incompatibilities(base: Snapshot, head: Snapshot): Finding[] {
+  const found = new Map<string, Finding>();
+  const add = (object: string, text: string, never?: true) => {
+    found.set(text, { object, text, ...(never && { never }) });
+  };
   const headByOid = new Map([...head.relations.values()].map((r) => [r.oid, r]));
 
   /** The relation of the new schema that the old application would be talking to. */
@@ -36,9 +47,9 @@ export function incompatibilities(base: Snapshot, head: Snapshot): string[] {
   for (const old of base.relations.values()) {
     const now = isTable(old) ? headByOid.get(old.oid) : head.relations.get(old.key);
     if (now?.key !== old.key) {
-      found.add(`dropped or renamed ${kindOf(old)} ${old.key}`);
+      add(old.key, `dropped or renamed ${kindOf(old)} ${old.key}`);
     } else if (now.kind !== old.kind) {
-      found.add(`${old.key} changed from a ${kindOf(old)} to a ${kindOf(now)}`);
+      add(old.key, `${old.key} changed from a ${kindOf(old)} to a ${kindOf(now)}`);
     } else {
       successors.set(old, now);
     }
@@ -55,23 +66,22 @@ export function incompatibilities(base: Snapshot, head: Snapshot): string[] {
         (isTable(relation) ? c.number === old.number : c.key === old.key),
     );
     if (now?.key !== old.key) {
-      found.add(`dropped or renamed column ${old.key}`);
+      add(old.key, `dropped or renamed column ${old.key}`);
       if (now) survivingColumns.add(now);
       continue;
     }
     survivingColumns.add(now);
     if (now.type !== old.type) {
-      found.add(`changed type of column ${old.key}: ${old.type} to ${now.type}`);
+      add(old.key, `changed type of column ${old.key}: ${old.type} to ${now.type}`);
     }
-    if (!old.notNull && now.notNull) found.add(`column ${old.key} became NOT NULL`);
-    if (old.notNull && old.hasDefault && now.notNull && !now.hasDefault) {
-      found.add(`NOT NULL column ${old.key} lost its default`);
-    }
+    if (!old.notNull && now.notNull) add(old.key, `column ${old.key} became NOT NULL`);
+    // Nullable too: the old application's inserts would start writing NULL.
+    if (old.hasDefault && !now.hasDefault) add(old.key, `column ${old.key} lost its default`);
   }
   for (const column of head.columns) {
     if (!existing.has(column.relation) || !isTable(column.relation)) continue;
     if (!survivingColumns.has(column) && column.notNull && !column.hasDefault) {
-      found.add(`new NOT NULL column without a default: ${column.key}`);
+      add(column.key, `new NOT NULL column without a default: ${column.key}`);
     }
   }
 
@@ -96,55 +106,115 @@ export function incompatibilities(base: Snapshot, head: Snapshot): string[] {
       ) &&
       now.nullSafe;
     if (!harmless) {
-      found.add(`new ${String(RESTRICTIONS[now.type])} ${now.name} on ${now.relation.key}`);
+      add(
+        `${now.relation.key}.${now.name}`,
+        `new ${String(RESTRICTIONS[now.type])} ${now.name} on ${now.relation.key}`,
+      );
     }
   }
-  // ON CONFLICT in the old application needs its unique rule.
+  // ON CONFLICT in the old application needs its unique rule, on the same columns.
   for (const old of base.restrictions) {
     const relation = successors.get(old.relation);
     if (!relation || !'upxi'.includes(old.type)) continue;
-    if (!head.restrictions.some((r) => r.relation === relation && r.name === old.name)) {
-      found.add(`dropped ${String(RESTRICTIONS[old.type])} ${old.name} on ${old.relation.key}`);
-    }
+    const now = head.restrictions.find((r) => r.relation === relation && r.name === old.name);
+    if (now && plain(now) === plain(old)) continue;
+    add(
+      `${old.relation.key}.${old.name}`,
+      `${now ? 'changed' : 'dropped'} ${String(RESTRICTIONS[old.type])} ${old.name} on ${old.relation.key}`,
+    );
   }
 
-  for (const [signature, result] of base.functions) {
+  for (const [signature, old] of base.functions) {
     const now = head.functions.get(signature);
-    if (now === undefined) found.add(`dropped or renamed function ${signature}`);
-    else if (now !== result) found.add(`changed result type of function ${signature}`);
+    if (!now) {
+      add(signature, `dropped or renamed function ${signature}`);
+      continue;
+    }
+    if (now.result !== old.result) add(signature, `changed result type of function ${signature}`);
+    if (now.arguments !== old.arguments) {
+      add(signature, `changed arguments of function ${signature}`);
+    }
+    const used = base.usedFunctions.has(signature) || head.usedFunctions.has(signature);
+    if (used && now.definition !== old.definition) {
+      add(signature, `changed function ${signature}, which a policy, CHECK or default uses`);
+    }
   }
 
   for (const [name, old] of base.types) {
     const now = head.types.get(name);
     if (!now) {
-      found.add(`dropped or renamed type ${name}`);
+      add(name, `dropped or renamed type ${name}`);
     } else if (old.kind === 'enum') {
       for (const label of old.members) {
-        if (!now.members.includes(label)) found.add(`removed value '${label}' of enum ${name}`);
+        if (!now.members.includes(label)) add(name, `removed value '${label}' of enum ${name}`);
       }
     } else if (
       now.members.some((c) => !old.members.includes(c)) &&
       base.columns.some((c) => c.dataType === name || c.dataType === `${name}[]`)
     ) {
-      found.add(`new constraint on domain ${name}, which existing columns use`);
+      add(name, `new constraint on domain ${name}, which existing columns use`);
     }
   }
 
+  // Triggers and rules decide what the old application's statements really do.
+  for (const [old, now] of successors) {
+    const before = base.hooks.filter((h) => h.relation === old);
+    const after = head.hooks.filter((h) => h.relation === now);
+    for (const hook of before) {
+      const same = after.find((h) => h.kind === hook.kind && h.name === hook.name);
+      if (same?.definition === hook.definition) continue;
+      const change = same ? 'changed' : 'dropped';
+      add(`${now.key}.${hook.name}`, `${change} ${hook.kind} ${hook.name} on ${now.key}`);
+    }
+    for (const hook of after) {
+      if (!before.some((h) => h.kind === hook.kind && h.name === hook.name)) {
+        add(`${now.key}.${hook.name}`, `new ${hook.kind} ${hook.name} on ${now.key}`);
+      }
+    }
+  }
+
+  // Tenant isolation, also of a table that was dropped and created again under its name.
+  for (const old of base.relations.values()) {
+    const now = successors.get(old) ?? head.relations.get(old.key);
+    if (!now || !isTable(old) || !old.rls) continue;
+    if (!now.rls) add(old.key, `row-level security switched off for ${old.key}`, true);
+    if (old.forceRls && !now.forceRls) {
+      add(old.key, `row-level security no longer forced on ${old.key}`, true);
+    }
+    const before = base.policies.filter((p) => p.relation === old);
+    const after = head.policies.filter((p) => p.relation === now);
+    for (const policy of after) {
+      // Permissive policies add up, so one more can only show more rows. A rename adds nothing.
+      const known = before.some(
+        (p) =>
+          p.permissive &&
+          (p.name === policy.name ||
+            (p.definition === policy.definition && !after.some((a) => a.name === p.name))),
+      );
+      if (policy.permissive && !known) {
+        add(
+          `${old.key}.${policy.name}`,
+          `new permissive policy ${policy.name} on ${old.key}`,
+          true,
+        );
+      }
+    }
+  }
   // Row-level security: switching it on, or narrowing it, hides rows or refuses writes.
   for (const [old, now] of successors) {
-    if (!old.rls && now.rls) found.add(`row-level security switched on for ${now.key}`);
-    if (!old.forceRls && now.forceRls) found.add(`row-level security forced on ${now.key}`);
+    if (!old.rls && now.rls) add(now.key, `row-level security switched on for ${now.key}`);
+    if (!old.forceRls && now.forceRls) add(now.key, `row-level security forced on ${now.key}`);
     const before = base.policies.filter((p) => p.relation === old);
     const after = head.policies.filter((p) => p.relation === now);
     for (const policy of before) {
       const same = after.find((p) => p.name === policy.name);
       if (same?.definition !== policy.definition || same.permissive !== policy.permissive) {
-        found.add(`dropped or changed policy ${policy.name} on ${now.key}`);
+        add(`${now.key}.${policy.name}`, `dropped or changed policy ${policy.name} on ${now.key}`);
       }
     }
     for (const policy of after) {
       if (!policy.permissive && !before.some((p) => p.name === policy.name)) {
-        found.add(`new restrictive policy ${policy.name} on ${now.key}`);
+        add(`${now.key}.${policy.name}`, `new restrictive policy ${policy.name} on ${now.key}`);
       }
     }
   }
@@ -155,34 +225,50 @@ export function incompatibilities(base: Snapshot, head: Snapshot): string[] {
       head.entries.has(object) ||
       ['relation', 'column', 'function', 'type'].some((k) => head.entries.has(`${k} ${object}`));
     if (stillThere && !head.privileges.has(privilege)) {
-      found.add(`privilege revoked: ${privilege}`);
+      add(object.replace(/^schema /, ''), `privilege revoked: ${privilege}`);
     }
   }
 
   const blockedBefore = new Set(base.blockedCalls.map((c) => c.text));
   for (const call of head.blockedCalls) {
-    if (existing.has(call.relation) && !blockedBefore.has(call.text)) found.add(call.text);
+    if (existing.has(call.relation) && !blockedBefore.has(call.text)) {
+      add(call.relation.key, call.text);
+    }
   }
-  return [...found].sort();
-}
-
-/** Objects that differ between two ways of building what should be the same schema. */
-export function differences(one: Snapshot, other: Snapshot): string[] {
-  const keys = new Set([...one.entries.keys(), ...other.entries.keys()]);
-  return [...keys].filter((key) => one.entries.get(key) !== other.entries.get(key)).sort();
+  return [...found.values()].sort((a, b) => (a.text < b.text ? -1 : 1));
 }
 
 /**
- * Views carry the default privileges of tables but cannot have row-level security, so one in the
- * application schema must run as its caller and be listed. A materialized view never can.
+ * Objects that differ between two ways of building what should be the same schema. A repair of an
+ * out-of-order migration adds its columns later, so there only their order may differ.
+ */
+export function differences(
+  one: Snapshot,
+  other: Snapshot,
+  { ignoreColumnOrder = false } = {},
+): string[] {
+  const comparable = (key: string, state: string | undefined) =>
+    ignoreColumnOrder && key.startsWith('column ')
+      ? state?.replace(/"position":"\d+",?/, '')
+      : state;
+  const keys = new Set([...one.entries.keys(), ...other.entries.keys()]);
+  return [...keys]
+    .filter((k) => comparable(k, one.entries.get(k)) !== comparable(k, other.entries.get(k)))
+    .sort();
+}
+
+/**
+ * A view carries the default privileges of tables, reads with its owner's rights unless told
+ * otherwise, and cannot have row-level security. So in every schema it must run as its caller and
+ * be listed. A materialized view never can.
  */
 export function forbiddenViews(snapshot: Snapshot, listed: readonly string[]): string[] {
   return [...snapshot.relations.values()]
-    .filter((r) => r.key.startsWith('app.') && (r.kind === 'v' || r.kind === 'm'))
+    .filter((r) => r.kind === 'v' || r.kind === 'm')
     .filter((r) => r.kind === 'm' || !r.securityInvoker || !listed.includes(r.key))
     .map((r) =>
       r.kind === 'm'
-        ? `materialized view ${r.key} is not allowed in schema app`
+        ? `materialized view ${r.key} is not allowed`
         : `view ${r.key} is not allowed: it needs security_invoker = true and an entry in allowed-views.txt`,
     )
     .sort();

@@ -53,6 +53,22 @@ export interface Policy {
   definition: string;
 }
 
+/** A trigger or a rule: both change what a statement of the application does. */
+export interface Hook {
+  kind: 'trigger' | 'rule';
+  relation: Relation;
+  name: string;
+  /** Including whether it is enabled. */
+  definition: string;
+}
+
+export interface FunctionShape {
+  result: string;
+  /** Names, modes and defaults, which calls depend on beyond the types. */
+  arguments: string;
+  definition: string;
+}
+
 export interface Snapshot {
   /** Everything compared between the two ways of building the schema. No object ids. */
   entries: Map<string, string>;
@@ -60,8 +76,11 @@ export interface Snapshot {
   columns: Column[];
   restrictions: Restriction[];
   policies: Policy[];
-  /** Function signature to result type. */
-  functions: Map<string, string>;
+  hooks: Hook[];
+  /** By signature. */
+  functions: Map<string, FunctionShape>;
+  /** Signatures a policy, CHECK or column default calls. */
+  usedFunctions: Set<string>;
   /** Enum or domain name to its enum labels, or its domain constraints. */
   types: Map<string, { kind: 'enum' | 'domain'; members: string[] }>;
   /** `role privilege object`, for the application roles, however it is granted. */
@@ -127,7 +146,8 @@ const QUERIES = {
     WHERE ${USER_SCHEMA}`,
   functions: `
     SELECT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes)) AS key,
-           pg_get_function_result(p.oid) AS result, r.rolname AS owner, p.proacl::text[] AS acl,
+           pg_get_function_result(p.oid) AS result, pg_get_function_arguments(p.oid) AS arguments,
+           r.rolname AS owner, p.proacl::text[] AS acl,
            CASE WHEN p.prokind = 'a' THEN
              (SELECT g::text FROM pg_aggregate g WHERE g.aggfnoid = p.oid)
            ELSE pg_get_functiondef(p.oid) END AS definition
@@ -144,13 +164,21 @@ const QUERIES = {
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
     JOIN pg_roles r ON r.oid = t.typowner
     WHERE ${USER_SCHEMA} AND t.typtype IN ('e', 'd', 'r')`,
+  usedFunctions: `
+    SELECT DISTINCT pg_catalog.format('%I.%I(%s)', n.nspname, p.proname,
+                                      oidvectortypes(p.proargtypes)) AS key
+    FROM pg_depend d JOIN pg_proc p ON p.oid = d.refobjid
+    JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE d.refclassid = 'pg_proc'::regclass AND ${USER_SCHEMA}
+      AND d.classid IN ('pg_attrdef'::regclass, 'pg_constraint'::regclass,
+                        'pg_policy'::regclass, 'pg_type'::regclass)`,
   triggers: `
-    SELECT 'trigger ' || ${RELATION_KEY} || '.' || pg_catalog.quote_ident(g.tgname) AS key,
+    SELECT ${RELATION_KEY} AS relation, pg_catalog.quote_ident(g.tgname) AS name,
            pg_get_triggerdef(g.oid) AS definition, g.tgenabled AS enabled
     FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA} AND NOT g.tgisinternal`,
   rules: `
-    SELECT 'rule ' || ${RELATION_KEY} || '.' || pg_catalog.quote_ident(w.rulename) AS key,
+    SELECT ${RELATION_KEY} AS relation, pg_catalog.quote_ident(w.rulename) AS name,
            pg_get_ruledef(w.oid) AS definition, w.ev_enabled AS enabled
     FROM pg_rewrite w JOIN pg_class c ON c.oid = w.ev_class
     JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -260,7 +288,9 @@ export async function takeSnapshot(client: Client): Promise<Snapshot> {
     columns: [],
     restrictions: [],
     policies: [],
+    hooks: [],
     functions: new Map(),
+    usedFunctions: new Set(),
     types: new Map(),
     privileges: new Map(),
     blockedCalls: [],
@@ -278,7 +308,7 @@ export async function takeSnapshot(client: Client): Promise<Snapshot> {
     return relation;
   };
 
-  for (const query of [QUERIES.schemas, QUERIES.triggers, QUERIES.rules, QUERIES.defaults]) {
+  for (const query of [QUERIES.schemas, QUERIES.defaults]) {
     for (const { key, ...state } of await read(query)) entry(text(key), state);
   }
   for (const { key, ...state } of await read(QUERIES.extensions)) entry(text(key), state);
@@ -366,10 +396,27 @@ export async function takeSnapshot(client: Client): Promise<Snapshot> {
     }
   }
 
+  for (const [kind, query] of [
+    ['trigger', QUERIES.triggers],
+    ['rule', QUERIES.rules],
+  ] as const) {
+    for (const row of await read(query)) {
+      const relation = relationOf(row['relation']);
+      const name = text(row['name']);
+      const definition = `${text(row['definition'])} enabled=${text(row['enabled'])}`;
+      entry(`${kind} ${relation.key}.${name}`, { definition });
+      snapshot.hooks.push({ kind, relation, name, definition });
+    }
+  }
   for (const { key, ...state } of await read(QUERIES.functions)) {
     entry(`function ${text(key)}`, state);
-    snapshot.functions.set(text(key), text(state['result']));
+    snapshot.functions.set(text(key), {
+      result: text(state['result']),
+      arguments: text(state['arguments']),
+      definition: text(state['definition']),
+    });
   }
+  for (const { key } of await read(QUERIES.usedFunctions)) snapshot.usedFunctions.add(text(key));
   for (const { key, ...state } of await read(QUERIES.types)) {
     entry(`type ${text(key)}`, state);
     if (state['kind'] === 'e') {

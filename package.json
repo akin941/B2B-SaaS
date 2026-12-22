@@ -23,11 +23,11 @@
     "sbom:generate": "node scripts/ci/sbom.ts",
     "typecheck:root": "tsc -p tsconfig.json",
     "lint:root": "eslint . --max-warnings 0 --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" --ignore-pattern \"modules/**\"",
-    "test:root": "vitest run --dir scripts",
+    "test:root": "vitest run --dir scripts --exclude '**/*.db.test.ts'",
     "db:up": "scripts/dev/db up",
     "db:down": "scripts/dev/db down",
     "db:reset": "scripts/dev/db reset",
-    "test:db": "pnpm --filter @aibos/db test:db",
+    "test:db": "pnpm --filter @aibos/db test:db && vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 .db.test.",
     "db:migrate": "node packages/db/src/migrate/cli.ts",
     "db:check": "node scripts/ci/check-migrations/main.ts"
   },

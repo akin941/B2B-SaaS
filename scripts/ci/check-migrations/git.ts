@@ -28,8 +28,13 @@ function migrationsAt(repository: string, commit: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   for (const entry of listing.toString('utf8').split('\0')) {
     const [meta = '', path = ''] = entry.split('\t');
-    if (!MIGRATION_PATH.test(path) || path.endsWith('/.gitkeep')) continue;
     const [mode = '', , object = ''] = meta.split(' ');
+    // A link (or a submodule) where a directory should be would hide the files behind it.
+    const link = mode === '120000' && /^(packages|modules)(\/[^/]+){0,2}$/.test(path);
+    if (link || /^(packages|modules)\/[^/]+\/migrations$/.test(path)) {
+      throw new GitError(`Not a directory at ${commit}: ${path}`);
+    }
+    if (!MIGRATION_PATH.test(path) || path.endsWith('/.gitkeep')) continue;
     if (!mode.startsWith('100')) throw new GitError(`Not a regular file at ${commit}: ${path}`);
     files.set(path, git(repository, ['cat-file', 'blob', object]));
   }
@@ -38,6 +43,8 @@ function migrationsAt(repository: string, commit: string): Map<string, Buffer> {
 
 export interface Base {
   mergeBase: string;
+  /** The commit under check; the files may differ from it while they are being written. */
+  head: string;
   /** Migrations of the previous version: the merge base with the target branch. */
   previous: Map<string, Buffer>;
   /** Migrations of the target branch now: new files must be later than these too. */
@@ -52,6 +59,7 @@ export function readBase(repository: string, ref: string): Base {
   const mergeBase = line(repository, ['merge-base', 'HEAD', tip]);
   return {
     mergeBase,
+    head: line(repository, ['rev-parse', 'HEAD']),
     previous: migrationsAt(repository, mergeBase),
     tip: migrationsAt(repository, tip),
   };

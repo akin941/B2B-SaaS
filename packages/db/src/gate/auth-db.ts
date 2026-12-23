@@ -24,8 +24,8 @@ export interface AuthDb {
   close(): Promise<void>;
 }
 
-/** The schema `auth` does not exist yet: the task that creates it (A1-03) adds it here. */
-const SEARCH_PATH = 'pg_catalog, app, pg_temp';
+/** `auth` holds the tables of the authentication library (ADR-0026). */
+const SEARCH_PATH = 'pg_catalog, app, auth, pg_temp';
 
 const STATE = `coalesce(pg_catalog.current_setting('app.user_id', true), '') AS person,
   pg_catalog.current_setting('search_path') AS path`;

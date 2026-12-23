@@ -472,6 +472,42 @@ describe('a table that has drifted', () => {
     expect((await open.auth()) === null).toBe(auth === null);
   });
 
+  it.each<[drift: string, seen: string]>([
+    ['GRANT USAGE ON SCHEMA auth TO app_runtime', 'auth-schema-privilege [auth]'],
+    ['GRANT USAGE ON SCHEMA auth TO PUBLIC', 'auth-schema-privilege [auth]'],
+    ['GRANT CREATE ON SCHEMA auth TO app_runtime', 'auth-schema-privilege [auth]'],
+    // Of no use without USAGE, and a step on the way all the same.
+    ...['SELECT', 'SELECT ("id")', 'INSERT', 'UPDATE ("updatedAt")', 'DELETE', 'TRUNCATE'].map(
+      (privilege): [string, string] => [
+        `GRANT ${privilege} ON auth.session TO app_runtime`,
+        'auth-schema-privilege [auth.session]',
+      ],
+    ),
+    ['GRANT SELECT ON auth.account TO PUBLIC', 'auth-schema-privilege [auth.account]'],
+    [
+      'CREATE VIEW auth.peek AS SELECT "id" FROM auth."user"; GRANT SELECT ON auth.peek TO app_runtime',
+      'auth-schema-privilege [auth.peek]',
+    ],
+    [
+      'CREATE SEQUENCE auth.ids; GRANT USAGE ON SEQUENCE auth.ids TO app_runtime',
+      'auth-schema-privilege [auth.ids]',
+    ],
+    [
+      `CREATE FUNCTION auth.peek() RETURNS int LANGUAGE sql RETURN 1;
+       GRANT EXECUTE ON FUNCTION auth.peek() TO app_runtime`,
+      'application-function [auth.peek()]',
+    ],
+  ])('in schema auth keeps the tenant pool from starting: %s', async (drift, seen) => {
+    await owner.query(drift);
+    expect(await open.runtime()).toContain(seen);
+  });
+
+  it('is not the business of the pre-login role in schema auth', async () => {
+    // Its own privileges there are the leak gate's: start-up does not compare them (ADR-0026).
+    await owner.query('GRANT UPDATE ON auth.session TO app_auth');
+    expect([await open.runtime(), await open.auth()]).toEqual([null, null]);
+  });
+
   it('stands beside what the file repairs, and each remedy is for its own part', async () => {
     const admin = await real.connect('superuser');
     await admin.query(`GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime;

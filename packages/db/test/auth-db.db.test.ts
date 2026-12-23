@@ -93,7 +93,7 @@ async function look(tx: AuthTx): Promise<Seen> {
   return rows[0] as Seen;
 }
 
-const PATH = 'pg_catalog, app, pg_temp';
+const PATH = 'pg_catalog, app, auth, pg_temp';
 const EVERYONE = [both, onlyB, alone].sort();
 const expected = (person: UserId | '', tenants: string[]) => ({
   person,

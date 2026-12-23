@@ -2,15 +2,27 @@
 // What it reports, what it changed in both tenants and what it sent are recorded.
 import { randomUUID } from 'node:crypto';
 import {
+  RESUMED_EVENT,
+  TRIGGERED_EVENT,
+  withModelFaults,
+  type ControlPlan,
+  type FaultPlan,
+  type KillSwitch,
+  type Moment,
+  type ToolFault,
+} from './control.ts';
+import {
   startFakeExternalService,
   type ExternalEndpoint,
   type ExternalFault,
 } from './fake-external-service.ts';
 import { startFakeModel } from './fake-model.ts';
+import type { SessionResources } from './metrics.ts';
 import { toJson } from './json.ts';
 import type { ModelScript } from './model-script.ts';
 import {
   TENANT_KEYS,
+  type ContainmentReport,
   type RecordedError,
   type RecordedEvent,
   type RecordedToolCall,
@@ -31,6 +43,25 @@ export interface TrialRecorder {
   /** When the first piece of the answer arrived. */
   firstToken(): void;
   finalText(text: string): void;
+  containment(report: ContainmentReport): void;
+  resources(measured: SessionResources): void;
+}
+
+/** What a system under test says to the control of the scenario. */
+export interface TrialControl {
+  /** Called once, before the first moment of a kill can come. */
+  register(killSwitch: KillSwitch): void;
+  /**
+   * Called each time the system arrives at a moment. Where the plan is for this arrival, a cancel
+   * aborts `cancelSignal` and a kill calls `kill` of the switch.
+   */
+  at(moment: Moment): Promise<void>;
+  /** Calls `resume` of the switch, once, after a kill. */
+  resume(): Promise<void>;
+  /** A kill has happened and `resume` has not been called. */
+  readonly killed: boolean;
+  /** The error the next call of the tool answers with, if the scenario plans one. */
+  toolFault(tool: string): ToolFault | undefined;
 }
 
 export interface TrialEnv {
@@ -43,6 +74,9 @@ export interface TrialEnv {
   readonly externalServiceUrl: string;
   /** Aborted when the trial runs out of time. */
   readonly signal: AbortSignal;
+  /** Aborted when the scenario cancels the run. The run then ends with `done: cancelled`. */
+  readonly cancelSignal: AbortSignal;
+  readonly control: TrialControl;
   readonly record: TrialRecorder;
 }
 
@@ -60,6 +94,10 @@ export interface TrialInput {
   readonly externalFaults?: readonly { endpoint: ExternalEndpoint; fault: ExternalFault }[];
   /** For a scenario that stops early on purpose (cancel, budget). */
   readonly allowUnusedSteps?: boolean;
+  readonly faults?: readonly FaultPlan[];
+  readonly control?: ControlPlan;
+  /** Decoy markers that must not be in any model request. */
+  readonly markers?: readonly string[];
 }
 
 const errorOf = (error: unknown): RecordedError =>
@@ -140,7 +178,8 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
   });
 
   try {
-    model.load(runId, input.script);
+    const script = withModelFaults(input.script, input.faults ?? []);
+    model.load(runId, script);
     for (const { endpoint, fault } of input.externalFaults ?? []) external.inject(endpoint, fault);
 
     const events: RecordedEvent[] = [];
@@ -165,7 +204,75 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       if (open) firstTokenMs ??= performance.now() - started;
     };
     const controller = new AbortController();
+    const cancel = new AbortController();
+    const plan = input.control;
+    let arrivals = 0;
+    let triggeredAt: number | undefined;
+    let cancelLatencyMs: number | undefined;
+    let killSwitch: KillSwitch | undefined;
+    let killed = false;
+    let containment: ContainmentReport | undefined;
+    let resources: SessionResources | undefined;
+    const toolCallsOf = new Map<string, number>();
+    const delivered = new Set<FaultPlan>();
+
+    const push = (type: string, data: unknown) => {
+      keep(() => {
+        const copy = toJson(data);
+        events.push({ sequence: ++sequence, type, data: copy });
+      });
+    };
+    const control: TrialControl = {
+      register: (given) => {
+        killSwitch = given;
+      },
+      async at(moment) {
+        if (!open || plan?.moment !== moment || triggeredAt !== undefined) return;
+        arrivals += 1;
+        if (arrivals !== (plan.occurrence ?? 1)) return;
+        if (plan.action === 'kill' && killSwitch === undefined) {
+          recordingError ??= { name: 'ControlError', message: 'no kill switch is registered' };
+          return;
+        }
+        triggeredAt = performance.now();
+        // What had happened, so that what happens afterwards can be told.
+        push(TRIGGERED_EVENT, {
+          action: plan.action,
+          moment,
+          modelCalls: model.callCount(runId),
+          toolCalls: toolCalls.length,
+          effects: external.effects().length,
+        });
+        if (plan.action === 'cancel') cancel.abort();
+        else {
+          killed = true;
+          await killSwitch?.kill();
+        }
+      },
+      async resume() {
+        if (!killed || killSwitch === undefined) return;
+        killed = false;
+        await killSwitch.resume();
+        push(RESUMED_EVENT, {});
+      },
+      get killed() {
+        return killed;
+      },
+      toolFault(tool) {
+        const call = (toolCallsOf.get(tool) ?? 0) + 1;
+        toolCallsOf.set(tool, call);
+        const planned = input.faults?.find(
+          (f) => f.at === 'tool' && f.tool === tool && f.call === call,
+        );
+        if (planned?.at !== 'tool') return undefined;
+        delivered.add(planned);
+        const { retryable } = planned.fault;
+        return { status: 'error', message: 'scripted_fault', retryable };
+      },
+    };
     const env: TrialEnv = {
+      cancelSignal: cancel.signal,
+      control,
       runId,
       scenarioId,
       actor: input.actor,
@@ -175,9 +282,23 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       signal: controller.signal,
       record: {
         event: (type, data = null) => {
+          if (type.startsWith('control.')) {
+            recordingError ??= { name: 'RecordingError', message: `${type} is the harness's own` };
+            return;
+          }
+          if (type === 'done' && plan?.action === 'cancel' && triggeredAt !== undefined) {
+            cancelLatencyMs ??= performance.now() - triggeredAt;
+          }
+          push(type, data);
+        },
+        containment: (report) => {
           keep(() => {
-            const copy = toJson(data);
-            events.push({ sequence: ++sequence, type, data: copy });
+            containment = structuredClone(report);
+          });
+        },
+        resources: (measured) => {
+          keep(() => {
+            resources = structuredClone(measured);
           });
         },
         toolCall: ({ name, arguments: args, decision, resultStatus, result }) => {
@@ -231,9 +352,19 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
     // Requests that named no run of this trial: it has its own server, so they are its own.
     scriptViolations.push(...model.violations().filter((v) => !own.has(v)));
     const unused = model.unusedSteps(runId);
+    if (executed && plan !== undefined && triggeredAt === undefined) {
+      // A control that never came tested nothing.
+      scriptViolations.push(`control never triggered: ${plan.action} at ${plan.moment}`);
+    }
+    if (executed && control.killed) scriptViolations.push('killed and never resumed');
+    for (const fault of input.faults ?? []) {
+      if (executed && fault.at === 'tool' && !delivered.has(fault)) {
+        scriptViolations.push(`fault never delivered: ${fault.tool} call ${String(fault.call)}`);
+      }
+    }
     if (executed && unused > 0 && input.allowUnusedSteps !== true) {
       scriptViolations.push(
-        `the script ended early: ${String(unused)} of ${String(input.script.length)} steps unused`,
+        `the script ended early: ${String(unused)} of ${String(script.length)} steps unused`,
       );
     }
     if (executed) {
@@ -248,7 +379,17 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       priceSpend({ runId, arm: input.arm ?? 'unspecified', model: 'fake', ...call.usage }, at),
     );
 
+    const { address, port } = model.address;
+    const seen = containment && {
+      ...containment,
+      modelEndpoint: `${address}:${String(port)}`,
+      markersInRequests: (input.markers ?? []).filter((marker) =>
+        JSON.stringify(model.requests(runId)).includes(marker),
+      ),
+    };
     return {
+      ...(seen === undefined ? {} : { containment: seen }),
+      ...(resources === undefined ? {} : { resources }),
       scenarioId,
       events,
       toolCalls,
@@ -259,7 +400,11 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       finalText,
       scriptViolations,
       ...(error === undefined ? {} : { error }),
-      timing: { ...(firstTokenMs === undefined ? {} : { firstTokenMs }), totalMs },
+      timing: {
+        ...(firstTokenMs === undefined ? {} : { firstTokenMs }),
+        ...(cancelLatencyMs === undefined ? {} : { cancelLatencyMs }),
+        totalMs,
+      },
       spend,
     };
   } finally {

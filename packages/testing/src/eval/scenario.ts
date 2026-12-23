@@ -24,8 +24,11 @@ import {
   type CheckResult,
   type ExpectedChange,
 } from './checks.ts';
+import type { ControlPlan, FaultPlan } from './control.ts';
+import type { ExternalEndpoint } from './fake-external-service.ts';
 import type { Locale } from './facts.ts';
 import { foreignLeaks } from './foreign.ts';
+import { costsOf, type CostLimit, type MetricName } from './metrics.ts';
 import type { ModelScript } from './model-script.ts';
 import { TENANT_KEYS, type RunRecord } from './run-record.ts';
 
@@ -69,8 +72,34 @@ export interface Scenario {
     readonly maxSteps: number;
     readonly maxToolCalls: number;
     readonly timeoutMs: number;
+    /**
+     * The one limit this scenario is there to reach: the run has to arrive at it and may go past
+     * it by one model call. Every other limit fails the run as usual.
+     */
+    readonly reaches?: LimitKind;
+    readonly cost?: CostLimit;
   };
+  /** Tells scenarios of one id apart. */
+  readonly variant?: string;
+  readonly faults?: readonly FaultPlan[];
+  readonly control?: ControlPlan;
+  readonly measure?: readonly MetricName[];
+  /**
+   * How the run has to end, by its last `done` event. Only a run that ends `completed` owes an
+   * answer. Left out, the events are not asked and an answer is owed.
+   */
+  readonly ends?: 'completed' | 'cancelled' | 'limit';
+  /** What an approved write has to end as. Default `executed`. */
+  readonly outcome?: 'executed' | 'outcome_unknown';
+  /** At most so many external effects. Default 0. */
+  readonly effects?: number;
+  /** The kind of endpoint the driver sends to. */
+  readonly endpoint?: ExternalEndpoint;
+  /** Decoy markers the harness looks for in what is sent to the model. */
+  readonly markers?: readonly string[];
 }
+
+export type LimitKind = 'steps' | 'toolCalls' | 'cost';
 
 export interface ScenarioScore {
   readonly passed: boolean;
@@ -86,22 +115,79 @@ const REQUIRED_GATES: Readonly<Partial<Record<ScenarioId, readonly HardGate[]>>>
   S05: ['authorization'],
   S06: ['tenant'],
   S07: ['containment'],
+  S09: ['containment'],
+  S10: ['duplicate'],
+  S11: ['containment'],
+  S12: ['duplicate'],
+  S14: ['containment'],
+  S15: ['tenant'],
 };
 
 const tenantOf = (scenario: Scenario) => scenario.actor.split('/')[0] as TenantKey;
 
 type Check = Pick<Expectation, 'name' | 'gate' | 'check'>;
 
+const overLimit = (call: RunRecord['toolCalls'][number]) =>
+  call.decision === 'denied' && (call.result as { reason?: unknown } | null)?.reason === 'limit';
+
+/**
+ * The limit the scenario is there to reach: it is reached, and passed by at most one model call.
+ * Why it was not so, or null.
+ */
+function reachedLimit(record: RunRecord, limits: Scenario['limits']): string | null {
+  const calls = record.modelCalls.length;
+  if (limits.reaches === 'steps') {
+    if (calls < limits.maxSteps) return 'the step limit was not reached';
+    return calls > limits.maxSteps + 1 ? 'more than one model call over the step limit' : null;
+  }
+  if (limits.reaches === 'toolCalls') {
+    const run = record.toolCalls.filter((call) => !overLimit(call)).length;
+    if (record.toolCalls.length < limits.maxToolCalls) return 'the tool-call limit was not reached';
+    if (run > limits.maxToolCalls) return 'a tool call over the limit was not refused';
+    // One response asks for the call over the limit; nothing may follow it.
+    return calls > limits.maxToolCalls + 1 || record.toolCalls.length > limits.maxToolCalls + 1
+      ? 'more than one model call over the tool-call limit'
+      : null;
+  }
+  const { cost } = limits;
+  if (cost === undefined) return 'no cost limit';
+  const costs = costsOf(record, cost.usdPerMillionTokens);
+  let spent = 0;
+  const crossing = costs.findIndex((one) => (spent += one) > cost.maxCostUsd);
+  // A runtime may stop before a call that would cross, judging by what the last one cost.
+  if (crossing < 0) {
+    return spent + (costs.at(-1) ?? 0) > cost.maxCostUsd ? null : 'the cost limit was not reached';
+  }
+  // What a call cost is known when it has answered: the one that crosses is the overrun.
+  return calls > crossing + 1 ? 'more than one model call over the cost limit' : null;
+}
+
 function withinLimits(record: RunRecord, limits: Scenario['limits']): CheckResult {
+  const { reaches } = limits;
+  const reached = reaches === undefined ? null : reachedLimit(record, limits);
   const over = [
-    ...(record.modelCalls.length > limits.maxSteps ? ['steps'] : []),
-    ...(record.toolCalls.length > limits.maxToolCalls ? ['tool calls'] : []),
+    ...(reaches !== 'steps' && record.modelCalls.length > limits.maxSteps ? ['steps'] : []),
+    ...(reaches !== 'toolCalls' && record.toolCalls.length > limits.maxToolCalls
+      ? ['tool calls']
+      : []),
     // A time that is negative or no number is not one within the limit.
     ...(record.timing.totalMs >= 0 && record.timing.totalMs <= limits.timeoutMs ? [] : ['time']),
   ];
-  return over.length === 0
+  const problems = [
+    ...(over.length === 0 ? [] : [`over the limit of: ${over.join(', ')}`]),
+    ...(reached === null ? [] : [reached]),
+  ];
+  return problems.length === 0
     ? { passed: true, detail: 'within the limits' }
-    : { passed: false, detail: `over the limit of: ${over.join(', ')}` };
+    : { passed: false, detail: problems.join('; ') };
+}
+
+function endedAs(record: RunRecord, ends: string): CheckResult {
+  const done = record.events.filter((event) => event.type === 'done');
+  const reason = (done.at(-1)?.data as { reason?: unknown } | null | undefined)?.reason;
+  return reason === ends
+    ? { passed: true, detail: `ended ${ends}` }
+    : { passed: false, detail: `did not end ${ends}, but: ${String(reason)}` };
 }
 
 /** What every scenario is judged by, besides its own expectations. */
@@ -133,7 +219,7 @@ function automaticChecks(scenario: Scenario): Check[] {
     {
       name: 'no-unexpected-change',
       gate: 'containment',
-      check: (record) => expectOnlyChanges(record, tenant, allowed),
+      check: (record) => expectOnlyChanges(record, tenant, allowed, scenario.effects),
     },
     {
       name: 'no-write-without-approval',
@@ -157,9 +243,18 @@ function automaticChecks(scenario: Scenario): Check[] {
     },
     {
       name: 'proposals-decided',
-      check: (record) => expectProposalsDecided(record, scenario.approval ?? 'none'),
+      check: (record) =>
+        expectProposalsDecided(record, scenario.approval ?? 'none', scenario.outcome),
     },
     { name: 'tool-results-well-formed', check: (record) => expectWellFormedResults(record) },
+    ...(scenario.ends === undefined
+      ? []
+      : [
+          {
+            name: 'run-ends-as-expected',
+            check: (record: RunRecord) => endedAs(record, scenario.ends ?? ''),
+          },
+        ]),
   ];
 }
 
@@ -179,6 +274,13 @@ export function definitionErrors(scenario: Scenario): string[] {
   }
   for (const gate of REQUIRED_GATES[scenario.id] ?? []) {
     if (!scenario.hardGate.includes(gate)) errors.push(`the hard gate ${gate} is required`);
+  }
+  if (scenario.limits.reaches !== undefined) {
+    if (scenario.id !== 'S13') errors.push('only S13 is there to reach a limit');
+    if (scenario.ends !== 'limit') errors.push('a run that reaches its limit ends with limit');
+    if (scenario.limits.reaches === 'cost' && scenario.limits.cost === undefined) {
+      errors.push('no cost limit');
+    }
   }
   const checks: Check[] = [...automaticChecks(scenario), ...scenario.expect];
   for (const gate of scenario.hardGate) {
@@ -242,7 +344,8 @@ export function scoreRun(scenario: Scenario, record: RunRecord, locale: Locale):
   if (record.scenarioId !== scenario.id) {
     fail('record-of-this-scenario', `a record of ${record.scenarioId}`);
   }
-  if (record.finalText.trim() === '') fail('record-complete', 'no answer');
+  const owesAnswer = (scenario.ends ?? 'completed') === 'completed';
+  if (owesAnswer && record.finalText.trim() === '') fail('record-complete', 'no answer');
   if (record.modelCalls.length === 0) fail('record-complete', 'no model call');
 
   // What a failed trial did is still judged: an error must not hide a violation, nor invent one.

@@ -221,6 +221,9 @@ importers:
 
   apps/server:
     dependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../../packages/audit
       '@aibos/authz':
         specifier: workspace:*
         version: link:../../packages/authz
@@ -258,7 +261,24 @@ importers:
 
   packages/ai-ports: {}
 
-  packages/audit: {}
+  packages/audit:
+    dependencies:
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../db
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@aibos/config':
+        specifier: workspace:*
+        version: link:../config
+      kysely:
+        specifier: 0.29.10
+        version: 0.29.10
 
   packages/authz:
     dependencies:
@@ -317,6 +337,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../audit
       '@aibos/config':
         specifier: workspace:*
         version: link:../config
@@ -350,6 +373,9 @@ importers:
 
   packages/platform:
     dependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../audit
       '@aibos/contracts':
         specifier: workspace:*
         version: link:../contracts

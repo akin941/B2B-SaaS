@@ -86,6 +86,7 @@ describe('defineRoute refuses', () => {
     ['a permission of two parts', { kind: 'tenant', permission: 'a.read' }],
     ['a permission of four parts', { kind: 'tenant', permission: 'a.b.c.read' }],
     ['a wildcard permission', { kind: 'tenant', permission: 'a.b.*' }],
+    ['a permission too long to audit', { kind: 'tenant', permission: `a.b.${'c'.repeat(97)}` }],
     ['an extra property', { kind: 'tenant', permission: 'a.b.read', optional: true }],
   ])('access: %s', (_, access) => {
     expect(() => define({ access })).toThrow('sample.thing.read');

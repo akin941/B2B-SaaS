@@ -10,3 +10,4 @@ export {
   UserId,
 } from './context.ts';
 export { AppError, ErrorBody, ErrorCode, type ErrorParams } from './errors.ts';
+export { MAX_PERMISSION_CHARS } from './limits.ts';

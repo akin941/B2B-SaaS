@@ -3,7 +3,7 @@
  * tenant context alone: an entry has no such field. `actor_id` is not even passed: the database
  * writes what the transaction was opened with.
  */
-import { newId, type Actor, type TenantContext } from '@aibos/contracts';
+import { MAX_PERMISSION_CHARS, newId, type Actor, type TenantContext } from '@aibos/contracts';
 import { isOpenedWith, type Db, type TenantTx } from '@aibos/db';
 import { z } from 'zod';
 import { AuditEntryError, MAX_FIELD_CHANGES, MAX_VALUE_CHARS, type FieldChange } from './diff.ts';
@@ -40,9 +40,15 @@ const value = z.union([
   z.strictObject({ length: z.int().positive(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
 ]);
 
+/** A field path such as `name` or `lines.0.amount`: never free text. */
+const field = z
+  .string()
+  .max(200)
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)*$/);
+
 const Change = z.union([
-  z.strictObject({ field: z.string().min(1).max(200), masked: z.literal(true) }),
-  z.strictObject({ field: z.string().min(1).max(200), old: value, new: value }),
+  z.strictObject({ field, masked: z.literal(true) }),
+  z.strictObject({ field, old: value, new: value }),
 ]);
 
 const Entry = z.strictObject({
@@ -53,7 +59,8 @@ const Entry = z.strictObject({
   outcome: z.enum(['succeeded', 'denied', 'failed']),
   reason: z
     .string()
-    .regex(/^[a-z][a-z0-9_.-]{0,99}$/)
+    .max(MAX_PERMISSION_CHARS)
+    .regex(/^[a-z][a-z0-9_.-]*$/)
     .optional(),
   fieldChanges: z.array(Change).max(MAX_FIELD_CHANGES).optional(),
   contentRefs: z

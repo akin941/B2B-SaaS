@@ -277,6 +277,14 @@ describe('the shape of the tree, as the application role inserts', () => {
     expect(await two(branch, branch)).toBe('23505 org_node_sibling_name_key');
     expect(await two(null, null)).toBe('23505 org_node_sibling_name_key');
     expect(await two(entity, branch)).toBe('ok');
+    // An archived node keeps its name, and another may take it.
+    const reused = w.inTenant(w.a, async () => {
+      const add = () => w.insert(w.runtime, w.a, { type: 'legal_entity', name: 'Reused' });
+      await add();
+      await w.runtime.query(`UPDATE app.org_node SET status = 'archived' WHERE name = 'Reused'`);
+      await add();
+    });
+    expect(await outcome(reused)).toBe('ok');
     // Another tenant may use a name this one uses.
     for (const tenant of [w.a, w.b]) {
       const named = w.inTenant(
@@ -347,13 +355,13 @@ describe('what the application roles may do with a node today', () => {
     `UPDATE app.org_node SET name = 'Renamed' WHERE id = $1`,
     `UPDATE app.org_node SET status = 'archived', version = version + 1, updated_at = now()
      WHERE id = $1`,
+    // Moving a node, for the tree service.
+    `UPDATE app.org_node SET parent_id = parent_id, parent_type = parent_type WHERE id = $1`,
   ])('app_runtime may: %s', async (sql) => {
     expect(await change(sql)).toBe('ok');
   });
 
   it.each([
-    `UPDATE app.org_node SET parent_id = parent_id WHERE id = $1`,
-    `UPDATE app.org_node SET parent_type = parent_type WHERE id = $1`,
     `UPDATE app.org_node SET type = type WHERE id = $1`,
     `UPDATE app.org_node SET tenant_id = tenant_id WHERE id = $1`,
     `UPDATE app.org_node SET id = id WHERE id = $1`,
@@ -369,7 +377,7 @@ describe('what the application roles may do with a node today', () => {
 });
 
 /**
- * The tree-change task will grant moving a node and changing its type. What must hold then are the
+ * Moving is granted to the tree service and changing a type to nobody. What must hold are the
  * constraints, so the statements run as the owner here. Row-level security is not forced in this
  * scratch database, or the owner would see no row and every statement would change none.
  */

@@ -393,12 +393,15 @@ const ORG_NODE: AllowlistEntry = {
   object: 'app.org_node',
   exempts: ['policy-exact'],
   reason:
-    'The tenant policy and no other. app_runtime adds nodes and renames or archives them; it never ' +
-    'deletes one, and cannot move one or change its type until the tree service comes with its ' +
-    'own review. app_auth has nothing here',
+    'The tenant policy and no other. app_runtime adds nodes and renames, moves or archives them; ' +
+    'it never deletes one and cannot change its type, tenant or id. app_auth has nothing here',
   replacement: [tenantPolicy('tenant_id')],
   privileges: {
-    app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,status,version,updated_at)'],
+    app_runtime: [
+      'SELECT',
+      'INSERT',
+      'UPDATE(name,status,parent_id,parent_type,version,updated_at)',
+    ],
     app_auth: [],
   },
 };

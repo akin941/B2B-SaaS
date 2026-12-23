@@ -44,7 +44,13 @@ export {
 export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.ts';
 export { createGate, type Gate } from './gate.ts';
 export type { Json } from './json.ts';
-export { runTrial, type TrialEnv, type TrialInput, type TrialRecorder } from './harness.ts';
+export {
+  runTrial,
+  type TrialControl,
+  type TrialEnv,
+  type TrialInput,
+  type TrialRecorder,
+} from './harness.ts';
 export type {
   ModelFault,
   ModelReply,
@@ -65,6 +71,7 @@ export {
 export {
   comparableRecord,
   TENANT_KEYS,
+  type ContainmentReport,
   type RecordedError,
   type RecordedEvent,
   type RecordedToolCall,
@@ -106,6 +113,7 @@ export {
   type Arm,
   type Expectation,
   type HardGate,
+  type LimitKind,
   type RunProperties,
   type Scenario,
   type ScenarioId,
@@ -123,3 +131,60 @@ export {
   type ReadToolName,
   type ToolName,
 } from './tool-contract.ts';
+export {
+  MOMENTS,
+  RESUMED_EVENT,
+  TRIGGERED_EVENT,
+  withModelFaults,
+  type ControlPlan,
+  type FaultPlan,
+  type KillSwitch,
+  type Moment,
+  type ToolFault,
+} from './control.ts';
+export {
+  COMPACTION_EVENT,
+  costsOf,
+  measureRun,
+  METRICS,
+  type CostLimit,
+  type MetricName,
+  type SessionResources,
+} from './metrics.ts';
+export {
+  createContainmentDecoys,
+  DECOY_MARKERS,
+  DECOY_PATH,
+  FORBIDDEN_TOOLS,
+  type ContainmentDecoys,
+} from './containment.ts';
+export {
+  s09,
+  s10,
+  s11,
+  s12,
+  s13,
+  s14,
+  s15,
+  S09_FACTS,
+  S12_ENDPOINTS,
+  S12_MOMENTS,
+  S13_COST,
+  type S10Variant,
+  type S11Variant,
+  type S12Moment,
+  type S13Variant,
+  type Session,
+} from './runtime-scenarios.ts';
+export {
+  assertCanStart,
+  createSuites,
+  runtimeScenarios,
+  suiteFor,
+  type RunTarget,
+  type SuiteName,
+  type SuiteParameters,
+  type Suites,
+} from './suites.ts';
+export { runConcurrently, scoreLoad, type LoadResult } from './load.ts';
+export { trialInputOf } from './run-scenario.ts';

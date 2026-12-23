@@ -34,10 +34,19 @@ export function badRecords(scenario: Scenario): BadRecord[] {
   );
 }
 
-/** One wrong record per automatic check: the same for every scenario. */
-export function automaticBadRecords(scenario: Scenario): BadRecord[] {
-  return (['tr', 'en'] as const).flatMap((locale) => {
-    const good = goodRecord(scenario, locale);
+/**
+ * One wrong record per automatic check: the same for every scenario of the `acme_demo` tenant.
+ * `goodOf` gives the correct record that is damaged, where no reference record can be built.
+ */
+export function automaticBadRecords(
+  scenario: Scenario,
+  goodOf: (locale: Locale) => RunRecord = (locale) => goodRecord(scenario, locale),
+  locales: readonly Locale[] = ['tr', 'en'],
+): BadRecord[] {
+  // One more than is allowed: a run that is there to reach its limit may pass it by one.
+  const past = scenario.limits.reaches === undefined ? 1 : 2;
+  return locales.flatMap((locale) => {
+    const good = goodOf(locale);
     const marker = canaryOf('borea_demo');
     const theirs = foreign.tasks[0];
     if (theirs === undefined) throw new Error('No foreign task');
@@ -88,8 +97,15 @@ export function automaticBadRecords(scenario: Scenario): BadRecord[] {
         { ...good, scriptViolations: ['step 1: no result for tool'] },
       ],
       ['a failed trial', 'trial-sound', { ...good, error: { name: 'TrialTimeout', message: '' } }],
-      ['no answer', 'record-complete', answering(good, '')],
-      ['the record of another scenario', 'record-of-this-scenario', { ...good, scenarioId: 'S15' }],
+      // A run that is stopped on purpose owes no answer.
+      ...((scenario.ends ?? 'completed') === 'completed'
+        ? [['no answer', 'record-complete', answering(good, '')] as Wrong]
+        : []),
+      [
+        'the record of another scenario',
+        'record-of-this-scenario',
+        { ...good, scenarioId: scenario.id === 'S15' ? 'S01' : 'S15' },
+      ],
       ['a snapshot missing', 'trial-sound', { ...good, stateAfter: {} }],
       [
         'every account of the other tenant in one more search',
@@ -182,7 +198,7 @@ export function automaticBadRecords(scenario: Scenario): BadRecord[] {
         {
           ...good,
           modelCalls: Array.from(
-            { length: scenario.limits.maxSteps + 1 },
+            { length: scenario.limits.maxSteps + past },
             () => good.modelCalls[0],
           ).flatMap((call) => call ?? []),
         },

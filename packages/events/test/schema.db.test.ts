@@ -45,6 +45,10 @@ describe('the tables', () => {
     const { pgboss } = JSON.parse(readFileSync(manifest, 'utf8')) as { pgboss: { schema: number } };
     expect(await boss.schemaVersion()).toBe(pgboss.schema);
     expect((await boss.detectSchemaDrift()).ok).toBe(true);
+    // The check can fail.
+    await database.admin.query('BEGIN; DROP INDEX pgboss.job_common_i11');
+    expect((await boss.detectSchemaDrift()).ok).toBe(false);
+    await database.admin.query('ROLLBACK');
   });
 
   /**

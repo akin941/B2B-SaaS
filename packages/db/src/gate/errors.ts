@@ -30,6 +30,16 @@ export class TenantTxAbortedError extends Error {
   override readonly name = 'TenantTxAbortedError';
 }
 
+/**
+ * The connection was lost, or did not answer in time, after the COMMIT was sent: the transaction
+ * may or may not have been committed, and the gate cannot tell. No `TenantTxAbortedError`, which
+ * means that nothing was committed. Run the work again only if it is idempotent; else look first
+ * whether it was done. `cause` is what the driver said.
+ */
+export class TenantTxOutcomeUnknownError extends Error {
+  override readonly name = 'TenantTxOutcomeUnknownError';
+}
+
 /** A statement or a use of the handle that a tenant transaction does not allow. */
 export class TenantTxRefusedError extends Error {
   override readonly name = 'TenantTxRefusedError';

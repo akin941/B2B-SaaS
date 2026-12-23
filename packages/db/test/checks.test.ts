@@ -8,6 +8,7 @@ import {
   type ProbeClient,
 } from '../src/gate/checks.ts';
 import { Secret } from '@aibos/config';
+import { commitRefused } from '../src/gate/transaction.ts';
 import { createDb, DbConfigError, type DbConfig } from '../src/bootstrap/index.ts';
 
 async function failure(work: Promise<unknown>): Promise<string> {
@@ -60,6 +61,27 @@ describe('a connection', () => {
     expect(known.message).toBe('Database check "connection" failed: ECONNREFUSED');
     expect(known.cause).toBeUndefined();
     expect(connectionFailure(new Error(text)).message).not.toContain('10.0.0.1');
+  });
+});
+
+describe('a COMMIT that fails', () => {
+  it.each<[string, unknown, boolean]>([
+    ['an error of the server', { severity: 'ERROR', code: '23505' }, true],
+    ['a cancelled one', { severity: 'ERROR', code: '57014' }, true],
+    // The backend can be ended after the commit was written.
+    ['the end of the session', { severity: 'FATAL', code: '57P01' }, false],
+    ['the limit for the transaction', { severity: 'FATAL', code: '25P04' }, false],
+    ['a crash', { severity: 'PANIC', code: 'XX000' }, false],
+    [
+      'resolution unknown, in the words of the standard',
+      { severity: 'ERROR', code: '08007' },
+      false,
+    ],
+    ['a broken socket', Object.assign(new Error('read'), { code: 'ECONNRESET' }), false],
+    ['a closed connection', new Error('Connection terminated unexpectedly'), false],
+    ['nothing', undefined, false],
+  ])('was refused, or nobody knows: %s', (_, error, refused) => {
+    expect(commitRefused(error)).toBe(refused);
   });
 });
 
@@ -166,6 +188,11 @@ describe('the config', () => {
     ['transactionTimeoutMs', 0],
     ['transactionTimeoutMs', 600_001],
     ['transactionTimeoutMs', Number.POSITIVE_INFINITY],
+    ['answerTimeoutMs', 0],
+    ['answerTimeoutMs', 99],
+    ['answerTimeoutMs', 30_001],
+    ['answerTimeoutMs', Number.NaN],
+    ['answerTimeoutMs', Number.POSITIVE_INFINITY],
   ])('refuses the %s %j without repeating it', async (name, value) => {
     await expect(createDb({ ...good, [name]: value })).rejects.toThrow(
       new DbConfigError(`Invalid database config: ${name}`),

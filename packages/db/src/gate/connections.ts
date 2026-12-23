@@ -1,12 +1,14 @@
 /** The connection pool. It never leaves this directory. */
 import pg from 'pg';
 import type { Secret } from '@aibos/config';
+import { answerWithin, destroy } from './answer.ts';
 import {
   checkConnection,
   connectionFailure,
   DbCheckError,
   probeSessionIsolation,
   type CheckClient,
+  type ProbeClient,
 } from './checks.ts';
 
 export interface ConnectionOptions {
@@ -27,21 +29,16 @@ export interface ConnectionOptions {
 /** For opening a connection, and for waiting until one of the pool is free. */
 export const TIMEOUT_MS = 10_000;
 
-/** For each statement of the role check: a connection that has gone silent never answers. */
+/**
+ * For each statement of the role check and of the start-up probe. More than the server gives itself
+ * for the check (checks.ts), so that this strikes only a connection that has gone silent.
+ */
 const CHECK_TIMEOUT_MS = 5_000;
 
 const ignore = (): void => undefined;
 
-/** The checks' statements, each with the driver's own time limit. */
 const bounded = (client: pg.PoolClient): CheckClient => ({
-  query: (text, values) => {
-    const query: pg.QueryConfig & { query_timeout: number } = {
-      text,
-      values,
-      query_timeout: CHECK_TIMEOUT_MS,
-    };
-    return client.query(query);
-  },
+  query: (text, values) => answerWithin(CHECK_TIMEOUT_MS, client, client.query(text, values)),
 });
 
 export class Connections {
@@ -80,7 +77,15 @@ export class Connections {
       const probe = new pg.Client(this.#client);
       probe.on('error', ignore);
       await probe.connect();
-      return probe;
+      return {
+        query: (text) => answerWithin(CHECK_TIMEOUT_MS, probe, probe.query(text)),
+        processID: (probe as ProbeClient).processID,
+        end: async () => {
+          const ended = probe.end();
+          destroy(probe);
+          await ended;
+        },
+      };
     });
   }
 
@@ -110,9 +115,14 @@ export class Connections {
     }
   }
 
+  /**
+   * Not reusable, or not needed any more because the pool is ending: closed here and now, so that
+   * whoever waits for its place, or for `end`, gets on.
+   */
   release(client: pg.PoolClient, reusable: boolean): void {
     client.release(!reusable);
     client.off('error', ignore);
+    if (!reusable || this.#ended) destroy(client);
   }
 
   end(): Promise<void> {

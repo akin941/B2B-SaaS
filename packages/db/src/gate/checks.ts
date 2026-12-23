@@ -108,7 +108,20 @@ const remedy = ({ violations }: RuntimeRoleError): string =>
         'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
       : '';
 
-/** Outside of any transaction, on a connection that is about to be used. */
+/**
+ * The server ends the check itself, before we give up on the connection (connections.ts), so that
+ * no backend is left behind: neither one that waits nor, where our side has gone silent, an open
+ * transaction.
+ */
+const BEGIN = `BEGIN;
+  SET LOCAL lock_timeout = 2000;
+  SET LOCAL statement_timeout = 4000;
+  SET LOCAL idle_in_transaction_session_timeout = 5000`;
+
+/**
+ * In a short transaction of its own, on a connection that is about to be used. A check that cannot
+ * be finished, whatever the reason, is a failed one, also where the connection passed it before.
+ */
 export async function checkConnection(
   client: CheckClient,
   allowedRoleSettings: readonly string[],
@@ -116,6 +129,7 @@ export async function checkConnection(
   openPolicies: readonly string[],
 ): Promise<void> {
   try {
+    await client.query(BEGIN, []);
     const { rows } = await client.query(STATE, []);
     const [state] = rows as {
       version: number;
@@ -135,6 +149,7 @@ export async function checkConnection(
       );
     }
     await assertRuntimeRole(client, allowedRoleSettings, functions, openPolicies);
+    await client.query('ROLLBACK', []);
   } catch (error) {
     if (error instanceof RuntimeRoleError) {
       throw new DbCheckError('role', `${error.message}${remedy(error)}`, error);
@@ -151,7 +166,7 @@ interface Answer {
 export interface ProbeClient {
   query(text: string): Promise<Answer | Answer[]>;
   /** The backend the server or the pooler named at login. */
-  processID?: number;
+  processID?: number | undefined;
   end(): Promise<void>;
 }
 

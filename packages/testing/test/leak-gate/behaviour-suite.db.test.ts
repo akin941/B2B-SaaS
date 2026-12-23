@@ -8,7 +8,9 @@ import {
   globalFactories,
   preLoginFactories,
   appendOnlyFactories,
+  personFactories,
   registerGlobalFactory,
+  registerPersonFactory,
   registerPreLoginFactory,
   registerRowFactory,
   rowFactories,
@@ -279,6 +281,26 @@ describe('the suites of the shared tables', () => {
     if (!factory) throw new Error('no factory');
     const stale = new Map([...appendOnlyFactories, ['app.gone', factory]]);
     expect(await found(stale)).toEqual(['stale-factory app.gone']);
+  });
+
+  it('need a factory for the table of a person, and none for another', async () => {
+    const ACTIVE = 'app.active_tenant';
+    const options = { ...(await copy.shared()), only: ACTIVE };
+    const found = async (factories: typeof personFactories) => {
+      const change = { ...options, personFactories: factories };
+      const { findings } = await runPreLoginBehaviour(change);
+      return findings.map(({ check, table }) => `${check} ${table}`);
+    };
+    expect(await found(personFactories)).toEqual([]);
+    expect(await found(new Map())).toEqual([`missing-factory ${ACTIVE}`]);
+    const factory = personFactories.get(ACTIVE);
+    if (!factory) throw new Error('no factory');
+    expect(await found(new Map([...personFactories, ['app.gone', factory]]))).toEqual([
+      'stale-factory app.gone',
+    ]);
+    expect(() => {
+      registerPersonFactory(ACTIVE, factory);
+    }).toThrow('Two factories for the table of a person');
   });
 
   it('refuse a second factory for a table', () => {

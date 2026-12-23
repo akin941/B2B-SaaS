@@ -1,7 +1,16 @@
 /** The worker as a process of its own: how it starts and ends, and what is left when it is killed. */
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { execFileSync, spawn } from 'node:child_process';
+import {
+  closeSync,
+  constants,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmdirSync,
+  unlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { newId } from '../../../packages/contracts/src/index.ts';
 import {
@@ -112,6 +121,43 @@ describe('main.ts worker', () => {
     await vi.waitFor(async () => {
       expect(await connections()).toBe(0);
     });
+  });
+
+  // Whoever has that role can be anybody who signs in, and a worker signs nobody in.
+  it('knows no secret of signing in, and opens none that is named', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'worker-'));
+    const pipe = join(directory, 'secret');
+    execFileSync('mkfifo', [pipe]);
+    const reading = (): boolean => {
+      try {
+        // Without waiting, this works only while somebody reads the pipe.
+        closeSync(openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK));
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENXIO') return false;
+        throw error;
+      }
+    };
+    try {
+      expect(Object.keys(workerEnv()).join()).not.toContain('AUTH');
+      // One that opened the pipe would wait there for good, and never say that it works.
+      const server = worker({
+        ...workerEnv(),
+        ...{ DB_AUTH_PASSWORD_FILE: pipe, AUTH_SECRET_FILE: pipe, AUTH_ORIGIN: 'no origin' },
+      });
+      await server.said('server: working for 0 consumer(s)');
+      expect(reading()).toBe(false);
+      const { rows } = await admin.query<{ role: string }>(
+        `SELECT DISTINCT usename::text AS role FROM pg_stat_activity
+         WHERE datname = current_database() AND pid <> pg_backend_pid() ORDER BY 1`,
+      );
+      expect(rows.map(({ role }) => role)).toEqual(['app_queue', 'app_runtime']);
+      server.signal('SIGTERM');
+      expect(await server.ended).toBe(0);
+    } finally {
+      unlinkSync(pipe);
+      rmdirSync(directory);
+    }
   });
 
   it.each<[string, () => Record<string, string>, RegExp]>([

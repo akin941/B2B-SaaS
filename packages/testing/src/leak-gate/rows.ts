@@ -110,6 +110,30 @@ export interface AppendOnlyFactory {
   values(): Readonly<Record<string, unknown>>;
 }
 
+/**
+ * For a table that belongs to a person (`person` in the allowlist): `app_auth` reads, adds, changes
+ * and removes the rows of the one person its transaction is for.
+ */
+export interface PersonFactory {
+  /** One column with a value of its own in every row. */
+  key: string;
+  /** A column `app_auth` may change, and another valid value. */
+  change: { readonly column: string; readonly value: unknown };
+  /**
+   * Makes what a row of this person refers to and returns the row WITHOUT inserting it and without
+   * the column that says whose it is: the suite adds both. The second value is a tenant it is in.
+   */
+  row(hands: Hands, person: string): Promise<[Readonly<Record<string, unknown>>, string]>;
+}
+
+const persons = new Map<string, PersonFactory>();
+export const personFactories: ReadonlyMap<string, PersonFactory> = persons;
+
+export function registerPersonFactory(table: string, factory: PersonFactory): void {
+  if (persons.has(table)) throw new Error(`Two factories for the table of a person ${table}`);
+  persons.set(table, factory);
+}
+
 const appendOnly = new Map<string, AppendOnlyFactory>();
 export const appendOnlyFactories: ReadonlyMap<string, AppendOnlyFactory> = appendOnly;
 

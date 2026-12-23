@@ -2,6 +2,7 @@
 export {
   defineRoute,
   isRouteDefinition,
+  type CookieRecorder,
   type HandlerArgs,
   type InputLocation,
   type NotRecordIdRef,

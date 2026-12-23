@@ -1,7 +1,7 @@
 /** People and memberships, against the real tables and through both kinds of `Db`. */
 import { recordPlatformAudit, type PlatformAuditPort } from '@aibos/audit';
 import { Secret } from '@aibos/config';
-import { MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
+import { MembershipId, newId, TenantId, UserId, type TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import {
@@ -72,12 +72,19 @@ const newTenant = (): Promise<Tenant> => {
 };
 const newUser = (email = `${newId()}@example.test`): Promise<User> =>
   auth.withAuthTx((tx) => createUser(tx, { email, displayName: 'Someone' }));
-const inTenant = <T>(tenantId: TenantId, fn: (tx: TenantTx) => Promise<T>): Promise<T> => {
+const inTenant = <T>(
+  tenantId: TenantId,
+  fn: (tx: TenantTx, ctx: TenantContext) => Promise<T>,
+  requestId = newId(),
+): Promise<T> => {
   const actor = { type: 'system', name: 'test' } as const;
-  return db.withTenantTx(issueTenantContext(db, { tenantId, actor, requestId: newId() }), fn);
+  const ctx = issueTenantContext(db, { tenantId, actor, requestId });
+  return db.withTenantTx(ctx, (tx) => fn(tx, ctx));
 };
 const join = (tenant: Tenant, user: User): Promise<Membership> =>
-  inTenant(tenant.id, (tx) => createMembership(tx, { tenantId: tenant.id, userId: user.id }));
+  inTenant(tenant.id, (tx, ctx) =>
+    createMembership(tx, ctx, { tenantId: tenant.id, userId: user.id }),
+  );
 
 describe('a person', () => {
   it('is created once per address, in whatever letter case', async () => {
@@ -149,7 +156,7 @@ describe('a person', () => {
       auth.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
     const emails = new Map([user, other].map(({ id, email }) => [id, email]));
     const link = (id: UserId, change: Partial<typeof identity> = {}) =>
-      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change });
+      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change }, newId());
 
     expect(await find(identity.issuer, identity.subject)).toBe(undefined);
     const linked = await link(user.id);
@@ -206,18 +213,18 @@ describe('a membership', () => {
   });
 
   it('is not made in another tenant, nor for a person who does not exist', async () => {
-    const elsewhere = inTenant(a.id, (tx) =>
-      createMembership(tx, { tenantId: b.id, userId: user.id }),
+    const elsewhere = inTenant(a.id, (tx, ctx) =>
+      createMembership(tx, ctx, { tenantId: b.id, userId: user.id }),
     );
     await expect(elsewhere).rejects.toThrow('row-level security');
-    const nobody = inTenant(a.id, (tx) =>
-      createMembership(tx, { tenantId: a.id, userId: UserId.parse(newId()) }),
+    const nobody = inTenant(a.id, (tx, ctx) =>
+      createMembership(tx, ctx, { tenantId: a.id, userId: UserId.parse(newId()) }),
     );
     await expect(nobody).rejects.toMatchObject({ code: 'NOT_FOUND', params: { field: 'userId' } });
     // A context of a tenant that is not there: nothing is wrong with the person.
     const gone = TenantId.parse(newId());
-    const nowhere = inTenant(gone, (tx) =>
-      createMembership(tx, { tenantId: gone, userId: user.id }),
+    const nowhere = inTenant(gone, (tx, ctx) =>
+      createMembership(tx, ctx, { tenantId: gone, userId: user.id }),
     );
     await expect(nowhere).rejects.toMatchObject({
       code: 'NOT_FOUND',
@@ -229,7 +236,7 @@ describe('a membership', () => {
   it('changes only at the version the caller has seen, and only in its own tenant', async () => {
     const { id } = await join(a, user);
     const set = (tenant: Tenant, member: MembershipId, version: number) =>
-      inTenant(tenant.id, (tx) => setMembershipStatus(tx, member, version, 'inactive'));
+      inTenant(tenant.id, (tx, ctx) => setMembershipStatus(tx, ctx, member, version, 'inactive'));
     await expect(set(b, id, 1)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(set(a, id, 2)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
     expect(await set(a, id, 1)).toMatchObject({ id, status: 'inactive', version: 2 });
@@ -242,8 +249,8 @@ describe('a membership', () => {
     [
       [
         'an inactive membership',
-        ({ id }) => inTenant(a.id, (tx) => setMembershipStatus(tx, id, 1, 'inactive')),
-        ({ id }) => inTenant(a.id, (tx) => setMembershipStatus(tx, id, 2, 'active')),
+        ({ id }) => inTenant(a.id, (tx, ctx) => setMembershipStatus(tx, ctx, id, 1, 'inactive')),
+        ({ id }) => inTenant(a.id, (tx, ctx) => setMembershipStatus(tx, ctx, id, 2, 'active')),
       ],
       [
         'a disabled person',
@@ -398,5 +405,129 @@ describe('a missing WHERE on the sign-in path', () => {
     const { id } = await newUser();
     const call = auth.withUserTx(id, (tx) => statement.execute(tx));
     await expect(call).rejects.toMatchObject({ code: '42501' });
+  });
+});
+
+describe('the audit of people and memberships', () => {
+  const tenantEvents = async (requestId: string) =>
+    (
+      await superuser.query<Record<string, unknown>>(
+        `SELECT tenant_id, action_key, resource_type, resource_id, outcome, field_changes
+         FROM app.audit_event WHERE request_id = $1 ORDER BY occurred_at`,
+        [requestId],
+      )
+    ).rows;
+  const platformEvents = async (user: { id: string }) =>
+    (
+      await superuser.query<Record<string, unknown>>(
+        `SELECT event_key, outcome, reason_code, request_id FROM app.platform_audit_event
+         WHERE user_id = $1 ORDER BY occurred_at`,
+        [user.id],
+      )
+    ).rows;
+
+  it('has a membership that is made, and each change of its status, in its own tenant', async () => {
+    const [tenant, user, requestId] = [await newTenant(), await newUser(), newId()];
+    const { id } = await inTenant(
+      tenant.id,
+      async (tx, ctx) => {
+        const made = await createMembership(tx, ctx, { tenantId: tenant.id, userId: user.id });
+        await setMembershipStatus(tx, ctx, made.id, 1, 'inactive');
+        return made;
+      },
+      requestId,
+    );
+    const of = { tenant_id: tenant.id, resource_type: 'membership', resource_id: id };
+    expect(await tenantEvents(requestId)).toEqual([
+      {
+        ...{ ...of, action_key: 'membership.create', outcome: 'succeeded' },
+        field_changes: [
+          { field: 'status', old: null, new: 'active' },
+          { field: 'userId', old: null, new: user.id },
+        ],
+      },
+      {
+        ...{ ...of, action_key: 'membership.set_status', outcome: 'succeeded' },
+        field_changes: [{ field: 'status', old: 'active', new: 'inactive' }],
+      },
+    ]);
+  });
+
+  it('has a person who is made, disabled and let in again, and no address', async () => {
+    const user = await newUser();
+    const requestId = newId();
+    await setUserStatus(accounts, user.id, 1, 'disabled', requestId);
+    // What does not change is no event.
+    await setUserStatus(accounts, user.id, 2, 'disabled');
+    await setUserStatus(accounts, user.id, 3, 'active');
+    const events = await platformEvents(user);
+    expect(events.map((event) => [event['event_key'], event['reason_code']])).toEqual([
+      ['user.created', null],
+      ['user.disabled', 'by_admin'],
+      ['user.enabled', 'by_admin'],
+    ]);
+    expect(events[1]?.['request_id']).toBe(requestId);
+    expect(JSON.stringify(events)).not.toContain('@');
+  });
+
+  it('has the first way to sign in of a person who was made without one', async () => {
+    const [user, requestId] = [await newUser(), newId()];
+    const credential = { issuer: 'local', subject: newId(), email: user.email };
+    await linkIdentity(auth, user.id, credential, requestId);
+    const again = linkIdentity(auth, user.id, { ...credential, subject: newId() }, newId());
+    await expect(again).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await platformEvents(user)).slice(1)).toEqual([
+      {
+        ...{ event_key: 'user.credential_given', outcome: 'succeeded', reason_code: null },
+        request_id: requestId,
+      },
+    ]);
+  });
+
+  it('is there with the change or not at all', async () => {
+    const [tenant, user, other] = [await newTenant(), await newUser(), await newUser()];
+    const { id } = await join(tenant, user);
+    const platform =
+      '(id, event_key, user_id, outcome, reason_code, request_id, client_ip_prefix) ' +
+      'ON app.platform_audit_event';
+    await superuser.query(`REVOKE INSERT ON app.audit_event FROM app_runtime;
+                           REVOKE INSERT ${platform} FROM app_auth`);
+    const email = `${newId()}@example.test`;
+    try {
+      const refused = { code: '42501' };
+      await expect(join(tenant, other)).rejects.toMatchObject(refused);
+      const leaving = inTenant(tenant.id, (tx, ctx) =>
+        setMembershipStatus(tx, ctx, id, 1, 'inactive'),
+      );
+      await expect(leaving).rejects.toMatchObject(refused);
+      await expect(newUser(email)).rejects.toMatchObject(refused);
+      const disabling = setUserStatus(accounts, user.id, 1, 'disabled');
+      await expect(disabling).rejects.toMatchObject(refused);
+      const linking = linkIdentity(
+        ...([auth, user.id, { issuer: 'local', subject: newId(), email: user.email }] as const),
+        newId(),
+      );
+      await expect(linking).rejects.toMatchObject(refused);
+    } finally {
+      const columns =
+        'tenant_id, id, actor_type, on_behalf_of, action_key, action_version, resource_type, ' +
+        'resource_id, outcome, reason, field_changes, content_refs, request_id, idempotency_key';
+      await superuser.query(`GRANT INSERT (${columns}) ON app.audit_event TO app_runtime;
+                             GRANT INSERT ${platform} TO app_auth`);
+    }
+    expect(await listMembershipsForUser(auth, other.id)).toEqual([]);
+    expect(await listMembershipsForUser(auth, user.id)).toHaveLength(1);
+    expect(await auth.withAuthTx((tx) => findUserByEmail(tx, email))).toBeUndefined();
+    const [found] = [await auth.withAuthTx((tx) => findUserByEmail(tx, user.email))];
+    expect(found).toMatchObject({ status: 'active', version: 1 });
+  });
+
+  it('takes no context but the one that the transaction was opened with', async () => {
+    const [tenant, user] = [await newTenant(), await newUser()];
+    const call = inTenant(tenant.id, (tx, ctx) =>
+      createMembership(tx, { ...ctx }, { tenantId: tenant.id, userId: user.id }),
+    );
+    await expect(call).rejects.toMatchObject({ problem: 'context' });
+    expect(await listMembershipsForUser(auth, user.id)).toEqual([]);
   });
 });

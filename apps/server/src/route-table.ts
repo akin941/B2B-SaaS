@@ -12,18 +12,22 @@ const described = (access: RouteAccess): string => {
   }
 };
 
+/** What a reviewer has to see beside the access: a route that no limit of a session counts. */
+const uncounted = ({ endsSession }: RouteDefinition): string =>
+  endsSession === undefined ? '' : `, not counted (${endsSession.reason})`;
+
 /** A reason is free text: nothing in it may start a line of its own or hide one. */
 const oneLine = (text: string): string => text.replaceAll(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ');
 
 const HEADINGS = ['ID', 'METHOD', 'PATH', 'ACCESS', 'NOT A RECORD ID'];
 
 export function routeTable(routes: readonly RouteDefinition[]): string {
-  const rows = routes.map(({ id, method, path, access, notRecordIds }) => [
-    id,
-    method,
-    path,
-    oneLine(described(access)),
-    notRecordIds
+  const rows = routes.map((route) => [
+    route.id,
+    route.method,
+    route.path,
+    oneLine(described(route.access) + uncounted(route)),
+    route.notRecordIds
       .map(({ in: location, field, reason }) => `${location}.${field} (${oneLine(reason)})`)
       .join('; '),
   ]);

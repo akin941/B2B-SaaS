@@ -34,9 +34,21 @@ defineRoute({
 - **Ne tanınmaz (sessizce kabul edilir):** yalnız `refine`, `superRefine` veya `z.custom` içinde denetlenen UUID, `transform` sonucunda ortaya çıkan UUID, UUID'ye benzemeyen biçimde yazılmış bir desen ve handler'da denetlenen metin. Böyle bir alan kayıt kimliğiyse adı `…Id` yapılır veya şema `z.uuid()` kullanır; aksi halde çapraz tenant testleri (A1-09) onu görmez.
 - Kayıt kimliği olmayan UUID (ör. idempotency anahtarı) gerekçesiyle `notRecordIds` içinde yazılır: `[{ in: 'body', field: 'requestKey', reason: 'idempotency key' }]`. Gerekçede görünür bir harf veya rakam bulunur; `pnpm routes:list` bunu yazdırır.
 
+## Cookie, başlık ve istemci adresi
+
+Üçü de yalnız route bildirirse handler'a verilir; bildirilmeyen hiçbir şey görünmez.
+
+| Alan | Handler'ın aldığı | Kural |
+|---|---|---|
+| `cookies: ['session']` (boş liste reddedilir) | `cookies.set(değerler, geriAl)`, `cookies.clear(değerler)` | giriş portunun verdiği `Set-Cookie` metinleri; sunucu onları **yalnız cevap şemasından geçtikten sonra**, olduğu gibi gönderir. Hata, ret veya şemaya uymayan cevap cookie taşımaz. Cookie gönderilmezse (hata, şemaya uymayan cevap, süresi dolduktan sonra gelen başarı) sunucu `geriAl`'ı bir kez çağırır. Ham response hiçbir handler'a verilmez |
+| `headers: ['if-match']` | `headers['if-match']` | küçük harfle, adıyla. Reddedilenler: `cookie` (`cookies` olmadan), `authorization`, yönlendirme başlıkları (`x-forwarded-*`, `forwarded`, …), tenant, aktör veya kullanıcı adı taşıyanlar |
+| `clientAddress: true` | `clientAddress` | güvenilen proxy'lerin ardından çözülmüş adres; istemcinin yazdığı `X-Forwarded-For` değil |
+
+**`endsSession: { reason }`**: oturumun dakikalık istek sınırından tek muafiyet. Yalnız `access: session` ve `cookies: ['session']` taşıyan `DELETE` route'unda ve gerekçesiyle kabul edilir; `pnpm routes:list` gösterir. Cookie bildirmek kendi başına muafiyet vermez.
+
 ## Handler kuralları
 
-- **Tenant ve aktör asla istekten gelmez.** Yalnız `ctx`'ten gelir; handler başlıkları görmez.
+- **Tenant ve aktör asla istekten gelmez.** Yalnız `ctx`'ten gelir; handler bildirilmemiş başlık görmez.
 - `ctx`, `TenantContextResolver`'dan gelir; o, composition root'un güvenilen kodudur ve yalnız kullanılan `Db` için `issueTenantContext`'in verdiği bağlamı döndürmelidir (guard bunu doğrulayamaz; veritabanı başkasını reddeder).
 - `db.withTenantTx(ctx, …)`'i handler açar, istek başına **bir kez**. Handler süresi tek transaction'ın sınırına göre hesaplanır.
 - **Eşzamanlı sorgu veya servis çağrıları `Promise.all` ile** çalıştırılır; ikisini başlatıp sırayla `await` etmek yasaktır.

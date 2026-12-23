@@ -19,3 +19,4 @@ export {
   type EventDefinition,
   type PayloadOf,
 } from './event.ts';
+export { ActiveTenantBody, SessionView, SignedOut, SignInBody, TenantView } from './session.ts';

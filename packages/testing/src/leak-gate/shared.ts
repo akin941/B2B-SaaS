@@ -1,12 +1,13 @@
 /**
  * Tables of which a reader sees a share that is not simply its tenant's:
  * - the global tables of the allowlist, of which a tenant sees what its rows elsewhere allow;
- * - the tenant tables that `app_auth` reads before a tenant is chosen, where the reader is a person.
+ * - the tenant tables that `app_auth` reads before a tenant is chosen, where the reader is a person;
+ * - the tables that belong to a person, which `app_auth` also writes, and `app_runtime` never touches.
  * Their policies look into other tables, so the rows are made for the case (rows.ts), and what each
  * reader sees is compared with its whole share: too few rows are a finding as well as too many.
  */
 import { randomUUID } from 'node:crypto';
-import type { GlobalTableRef, TableRef } from './catalog.ts';
+import type { GlobalTableRef, PersonTableRef, TableRef } from './catalog.ts';
 import {
   describeOutcome,
   oneLine,
@@ -25,10 +26,12 @@ import {
 import {
   appendOnlyFactories,
   globalFactories,
+  personFactories,
   preLoginFactories,
   type AppendOnlyFactory,
   type GlobalFactory,
   type Hands,
+  type PersonFactory,
   type PreLoginFactory,
   type SharedRows,
   type Tx,
@@ -218,6 +221,8 @@ export interface SharedOptions {
   /** Every one from `auditCatalog`, never written by hand. */
   tables: readonly TableRef[];
   globals: readonly GlobalTableRef[];
+  persons: readonly PersonTableRef[];
+  personFactories?: typeof personFactories;
   globalFactories?: typeof globalFactories;
   appendOnlyFactories?: typeof appendOnlyFactories;
   preLoginFactories?: typeof preLoginFactories;
@@ -439,12 +444,142 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
 }
 
 /**
- * The tenant tables `app_auth` may read: exactly what belongs to the person its transaction was
- * opened for, nothing without one, also with a tenant instead, and no write.
+ * `app_auth` does with the rows of the person its transaction is for what the application does, and
+ * nothing with anybody else's, not even without a condition; `app_runtime` does nothing at all.
  */
-export const runPreLoginBehaviour = (options: SharedOptions): Promise<BehaviourResult> => {
+async function tryPersonTable(
+  subject: Subject,
+  { personColumn }: PersonTableRef,
+  factory: PersonFactory,
+  options: SharedOptions,
+): Promise<void> {
+  const { hands, person, runtime, authWithTenant, owner } = options;
+  const whose = quote(personColumn);
+  const column = quote(factory.change.column);
+  const [x, y] = pair();
+  type Row = Awaited<ReturnType<PersonFactory['row']>>[0];
+  const insert = (row: Row, who: string) => {
+    const values = { ...row, [personColumn]: who };
+    const columns = Object.keys(values).map(quote).join(', ');
+    const places = Object.keys(values).map((_, i) => `$${String(i + 1)}`);
+    const text = `INSERT INTO $table (${columns}) VALUES (${places.join(', ')})`;
+    return { text, values: Object.values(values) };
+  };
+  const tried = async (
+    who: string,
+    run: Run,
+    text: string,
+    accepted: number | Refusal,
+    values: unknown[] = [],
+  ) => {
+    const outcome = await outcomeOf(run((tx) => tx.query(subject.sql(text), values)));
+    subject.judge(who, text, outcome, accepted);
+  };
+  const as =
+    (who: string): Run =>
+    (work) =>
+      person.runAs(who, work);
+  const NOBODY: [string, Run, Refusal | undefined][] = [
+    ['nobody', (work) => person.runWith(null, work), undefined],
+    ['nobody on a used connection', person.runUnset, undefined],
+    ['an empty reader', (work) => person.runWith('', work), undefined],
+    ['a malformed reader', (work) => person.runWith(MALFORMED, work), 'malformed'],
+  ];
+
+  const [mine, tenant] = await factory.row(hands, x);
+  const [theirs] = await factory.row(hands, y);
+  const [spare] = await factory.row(hands, x);
+  for (const [who, row] of [
+    [x, mine],
+    [y, theirs],
+  ] as const) {
+    const { text, values } = insert(row, who);
+    await tried('a person', as(who), text, 1, values);
+  }
+  const [own, other] = [String(mine[factory.key]), String(theirs[factory.key])];
+  const all = [own, other];
+  await subject.sees('a person', (work) => person.runAs(x, work), [own], all);
+  await subject.sees('the other person', (work) => person.runAs(y, work), [other], all);
+  // Where a person misses their own row, hiding it from others proves nothing.
+  if (subject.isBlind) return;
+  await subject.hidden(person, all);
+  await subject.sees('a tenant', (work) => authWithTenant(tenant, work), [], all);
+
+  const everyone = `UPDATE $table SET ${column} = $1`;
+  const { value } = factory.change;
+  const added = insert(spare, x);
+  for (const [who, run, refusal] of NOBODY) {
+    await tried(who, run, added.text, refusal ?? 'rls', added.values);
+    await tried(who, run, everyone, refusal ?? 0, [value]);
+    await tried(who, run, 'DELETE FROM $table', refusal ?? 0);
+  }
+  await tried('a person, for the other one', as(y), added.text, 'rls', added.values);
+  await tried('a person', as(x), everyone, 1, [value]);
+  await tried('a person', as(x), `${everyone} WHERE $key = $2`, 0, [value, other]);
+  await tried('a person', as(x), 'SELECT $key FROM $table WHERE $key = $1 FOR UPDATE', 0, [other]);
+  for (const fixed of [whose, '$key']) {
+    const text = `UPDATE $table SET ${fixed} = ${fixed}`;
+    await tried('a person', as(x), text, 'denied');
+  }
+  await tried('a person', as(x), 'DELETE FROM $table WHERE $key = $1', 0, [other]);
+  await tried('app_auth', (work) => person.runWith(x, work), 'TRUNCATE $table', 'denied');
+
+  // The very tenant and person of the row, and still nothing.
+  const asTenant: Run = (work) => runtime.runAs(tenant, work);
+  for (const text of [
+    'SELECT $key FROM $table',
+    `SELECT count(${column}) FROM $table`,
+    'DELETE FROM $table',
+  ]) {
+    await tried('app_runtime', asTenant, text, 'denied');
+  }
+  // With a value that is given: one read from the row would be refused for want of SELECT.
+  await tried('app_runtime', asTenant, everyone, 'denied', [value]);
+  await tried('app_runtime', asTenant, added.text, 'denied', added.values);
+  await tried('app_runtime', (work) => runtime.runWith(tenant, work), 'TRUNCATE $table', 'denied');
+  await tried('app_owner', (work) => owner(x, work), 'SELECT $key FROM $table', 0);
+
+  // Last, because it is what a forgotten condition would do: it takes the own row and no other.
+  await tried('a person', as(x), 'DELETE FROM $table', 1);
+  await tried('the other person', as(y), 'SELECT $key FROM $table', 1);
+}
+
+async function runPersons(options: SharedOptions): Promise<BehaviourResult> {
+  const { only, persons } = options;
+  const factories = options.personFactories ?? personFactories;
+  const findings: Finding[] = [];
+  const checked: string[] = [];
+  const add = (check: Check, table: string, detail: string) => {
+    findings.push({ check, table, kind: 'violation', detail: `${detail} (of a person)` });
+  };
+  const names = persons.map(tableName);
+  for (const name of factories.keys()) {
+    if (!names.includes(name)) add('stale-factory', name, 'a factory for no such table');
+  }
+  for (const ref of persons) {
+    const name = tableName(ref);
+    if (only !== undefined && only !== name) continue;
+    const factory = factories.get(name);
+    if (!factory) {
+      add('missing-factory', name, 'no factory says what a row of it is');
+      continue;
+    }
+    const subject = new Subject(ref, factory.key, 'auth-access');
+    await tryPersonTable(subject, ref, factory, options);
+    findings.push(...subject.findings);
+    checked.push(name);
+  }
+  return { checked, findings };
+}
+
+/**
+ * The tenant tables `app_auth` may read: exactly what belongs to the person its transaction was
+ * opened for, nothing without one, also with a tenant instead, and no write. And the tables that
+ * belong to a person, which it writes as well.
+ */
+export const runPreLoginBehaviour = async (options: SharedOptions): Promise<BehaviourResult> => {
   const { tables, person, authWithTenant } = options;
-  return eachShared(
+  const result = await eachShared(
     options,
     tables.filter(({ auth }) => auth.length > 0),
     options.preLoginFactories ?? preLoginFactories,
@@ -471,4 +606,8 @@ export const runPreLoginBehaviour = (options: SharedOptions): Promise<BehaviourR
       }
     },
   );
+  const ofPersons = await runPersons(options);
+  result.findings.push(...ofPersons.findings);
+  result.checked.push(...ofPersons.checked);
+  return result;
 };

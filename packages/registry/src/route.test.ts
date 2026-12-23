@@ -71,6 +71,104 @@ describe('a route that is declared', () => {
   });
 });
 
+describe('a route that handles the session cookie', () => {
+  it('says so, and which headers and what of the client it reads', () => {
+    const route = define({ cookies: ['session'], headers: ['cookie', 'if-match'] });
+    expect([route.cookies, route.headers]).toEqual([['session'], ['cookie', 'if-match']]);
+    expect(Object.isFrozen(route.cookies) && Object.isFrozen(route.headers)).toBe(true);
+    expect(define({ clientAddress: true }).clientAddress).toBe(true);
+  });
+
+  it('is otherwise one that gets none of it', () => {
+    const { cookies, headers, clientAddress } = define({});
+    expect([cookies, headers, clientAddress]).toEqual([[], [], false]);
+  });
+
+  it('gives its handler exactly what it declared, for the compiler as well', () => {
+    defineRoute({
+      ...base(),
+      cookies: ['session'],
+      headers: ['cookie'],
+      clientAddress: true,
+      handler: ({ cookies, headers, clientAddress }) => {
+        cookies.set([], () => Promise.resolve());
+        expect([headers.cookie, clientAddress]).toEqual([]);
+        // @ts-expect-error a header that was not declared
+        expect(headers.referer).toBeUndefined();
+        return {};
+      },
+    });
+    defineRoute({
+      ...base(),
+      handler: (args) => {
+        // @ts-expect-error no cookies without the word of the route
+        expect(args.cookies).toBeUndefined();
+        // @ts-expect-error no headers
+        expect(args.headers).toBeUndefined();
+        // @ts-expect-error no address
+        expect(args.clientAddress).toBeUndefined();
+        return {};
+      },
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['no cookie at all, but the word', { cookies: [] }, 'cookies'],
+    ['another cookie', { cookies: ['theme'] }, 'cookies'],
+    ['the cookie twice', { cookies: ['session', 'session'] }, 'cookies'],
+    ['cookies that are no list', { cookies: 'session' }, 'cookies'],
+    ['cookies: true', { cookies: true }, 'cookies'],
+    ['the cookie header alone', { headers: ['cookie'] }, 'only for a route with cookies'],
+    ['a header in capitals', { headers: ['If-Match'] }, 'lower case'],
+    ['every header', { headers: ['*'] }, 'lower case'],
+    ['a header twice', { headers: ['if-match', 'if-match'] }, 'different names'],
+    ['headers that are no list', { headers: 'cookie' }, 'different names'],
+    ['a forwarded address', { headers: ['x-forwarded-for'] }, 'clientAddress'],
+    ['a forwarded address, new style', { headers: ['forwarded'] }, 'clientAddress'],
+    ['the address of a proxy vendor', { headers: ['cf-connecting-ip'] }, 'clientAddress'],
+    ['a tenant', { headers: ['x-tenant-id'] }, 'never come from the request'],
+    ['a person', { headers: ['x-user'] }, 'never come from the request'],
+    ['a token of its own', { headers: ['authorization'] }, 'who is calling'],
+    ['an address that is "yes"', { clientAddress: 'yes' }, 'clientAddress'],
+  ])('refuses %s', (_, change, message) => {
+    expect(() => define(change)).toThrow(message);
+  });
+});
+
+describe('the exemption of the route that ends a session', () => {
+  const reason = 'a session that is to end must end';
+  const ending = {
+    ...{ method: 'DELETE', access: { kind: 'session' }, cookies: ['session'] },
+    endsSession: { reason },
+  };
+
+  it('is kept with its reason, and there is none without the word', () => {
+    const route = define(ending);
+    expect(route.endsSession).toEqual({ reason });
+    expect(Object.isFrozen(route.endsSession)).toBe(true);
+    expect(define({ ...ending, endsSession: undefined })).not.toHaveProperty('endsSession');
+  });
+
+  it.each<[string, object]>([
+    ...(['GET', 'POST', 'PUT', 'PATCH'] as const).map((method): [string, object] => [
+      method,
+      { method },
+    ]),
+    ['a route without the cookie', { cookies: undefined }],
+    ['a public route', { access: { kind: 'public', reason: 'x' } }],
+    ['a tenant route', { access: { kind: 'tenant', permission: 'sample.thing.read' } }],
+  ])('is refused for %s', (_, change) => {
+    expect(() => define({ ...ending, ...change })).toThrow('only for the DELETE');
+  });
+
+  it.each([true, 'because', {}, { reason: ' ' }, { reason: '\u200B' }, { reason: 'x', more: 1 }])(
+    'is refused without a reason: %j',
+    (endsSession) => {
+      expect(() => define({ ...ending, endsSession })).toThrow('says why');
+    },
+  );
+});
+
 describe('defineRoute refuses', () => {
   it.each<[string, unknown]>([
     ['no access block', undefined],

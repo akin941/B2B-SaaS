@@ -11,6 +11,7 @@ import {
   type LibrarySchemaEntry,
   type ReplacementPolicy,
   type RuleId,
+  personCondition,
 } from '../../src/leak-gate/allowlist.ts';
 import { auditCatalog, type Violation } from '../../src/leak-gate/catalog.ts';
 import { findMigrationRoots } from '@aibos/db/migrate';
@@ -29,6 +30,7 @@ const USERS = 'app.app_user';
 const MEMBERS = 'app.membership';
 const JOBS = 'pgboss.job_common';
 const EVENTS = 'app.audit_event';
+const ACTIVE = 'app.active_tenant';
 const PLATFORM = 'app.platform_audit_event';
 const REFUSE = 'app.refuse_audit_change()';
 /** What every database here holds beside what a case adds. */
@@ -781,6 +783,9 @@ const RED: Red[] = [
     [USERS, 'UPDATE (id)'],
     [USERS, 'UPDATE (email)'],
     [USERS, 'DELETE'],
+    [ACTIVE, 'SELECT'],
+    [ACTIVE, 'UPDATE (user_id)'],
+    [ACTIVE, 'UPDATE (session_ref)'],
   ].map(([name = '', privilege = '']): Red => ({
     name: `${privilege} on ${name} granted to app_auth`,
     owner: `GRANT ${privilege} ON ${name} TO app_auth`,
@@ -809,6 +814,11 @@ const RED: Red[] = [
     [USERS, 'INSERT'],
     [USERS, 'UPDATE (email)'],
     [USERS, 'DELETE'],
+    [ACTIVE, 'SELECT'],
+    [ACTIVE, 'SELECT (session_ref)'],
+    [ACTIVE, 'INSERT'],
+    [ACTIVE, 'UPDATE'],
+    [ACTIVE, 'DELETE'],
   ].map(([name = '', privilege = '']): Red => ({
     name: `${privilege} on ${name} granted to app_runtime`,
     owner: `GRANT ${privilege} ON ${name} TO app_runtime`,
@@ -825,6 +835,8 @@ const RED: Red[] = [
     [USERS, 'own_account', `${PERSON.replace('user_id', 'id')} OR email LIKE '%.test'`],
     [USERS, 'tenant_members', 'true'],
     [USERS, 'tenant_members', `EXISTS (SELECT FROM ${MEMBERS})`],
+    [ACTIVE, 'own_active_tenant', 'true'],
+    [ACTIVE, 'own_active_tenant', `${PERSON} OR session_ref = 'x'`],
   ].map(([name = '', which = '', using = '']): Red => ({
     name: `${which} on ${name} USING (${using})`,
     owner: `ALTER POLICY ${which} ON ${name} USING (${using})`,
@@ -878,6 +890,8 @@ const RED: Red[] = [
     [MEMBERS, 'SELECT'],
     [MEMBERS, 'SELECT (status)'],
     ['app.processed_event', 'DELETE'],
+    [ACTIVE, 'SELECT'],
+    [ACTIVE, 'SELECT (session_ref)'],
     [TENANTS, 'SELECT'],
     [USERS, 'SELECT (email)'],
   ].map(([name = '', privilege = '']): Red => ({
@@ -2070,6 +2084,106 @@ describe('an isolation column', () => {
     ]);
     expect(tenantTables).toHaveLength(TABLES.length - 1);
     expect(globalTables.map(({ name }) => name)).toContain('tenant');
+  });
+});
+
+describe('the table of a person', () => {
+  const own = ALLOWLIST.find(
+    (item): item is AllowlistEntry => 'object' in item && item.object === ACTIVE,
+  );
+  const rest = ALLOWLIST.filter((item) => item !== own);
+  const audited = async (change: Partial<AllowlistEntry>) => {
+    if (!own) throw new Error('no entry for the active tenant');
+    return database.audit([...rest, { ...own, ...change }]);
+  };
+
+  it('is neither a tenant table nor a global one', async () => {
+    const { tenantTables, globalTables, personTables, violations } = await audited({});
+    expect(violations).toEqual([]);
+    expect(personTables).toEqual([
+      { schema: 'app', name: 'active_tenant', personColumn: 'user_id' },
+    ]);
+    const others = [...tenantTables, ...globalTables].map(({ name }) => name);
+    expect(others).not.toContain('active_tenant');
+  });
+
+  it('is a tenant table, to be tried as one, without the word of its entry', async () => {
+    if (!own) throw new Error('no entry for the active tenant');
+    const { person, ...ordinary } = own;
+    expect(person).toBe('user_id');
+    const { tenantTables, personTables } = await database.audit([...rest, ordinary]);
+    expect(personTables).toEqual([]);
+    expect(tenantTables.map(({ name }) => name)).toContain('active_tenant');
+  });
+
+  it.each<[string, () => Partial<AllowlistEntry>, string]>([
+    [
+      'with a privilege for app_runtime',
+      () => ({
+        privileges: { app_runtime: ['SELECT(session_ref)'], app_auth: [], app_queue: [] },
+      }),
+      'app_runtime has nothing',
+    ],
+    [
+      'with a privilege for app_queue',
+      () => ({
+        privileges: { app_runtime: [], app_auth: [], app_queue: ['SELECT(session_ref)'] },
+      }),
+      'app_queue has nothing',
+    ],
+    [
+      'with a policy for app_runtime',
+      () => ({
+        replacement: (own?.replacement ?? []).map((policy) => ({
+          ...policy,
+          roles: ['app_auth', 'app_runtime'],
+        })),
+      }),
+      'for app_auth alone',
+    ],
+    ['without a tenant_id', () => ({ exempts: ['tenant-column', 'policy-exact'] }), 'is global'],
+    ...['nope', 'tenant_id', 'session_ref', ''].map((person): [string, () => object, string] => [
+      `with the person column "${person}", which its policy does not name`,
+      () => ({ person }),
+      'compare its person column',
+    ]),
+  ])('is not accepted %s', async (_, change, detail) => {
+    const { violations } = await audited(change());
+    const stale = violations.find(({ rule }) => rule === 'stale-allowlist');
+    expect(stale?.object).toBe(ACTIVE);
+    expect(stale?.detail).toContain(detail);
+  });
+});
+
+describe('the column that says whose a row is', () => {
+  it.each<[string, string]>([
+    ['may be NULL', 'ALTER COLUMN user_id DROP NOT NULL'],
+    [
+      'may have been NULL before its constraint',
+      `ALTER COLUMN user_id DROP NOT NULL,
+         ADD CONSTRAINT whose NOT NULL user_id NOT VALID`,
+    ],
+  ])('is refused where it %s', async (_, change) => {
+    await database.owner.query(`ALTER TABLE ${ACTIVE} ${change}`);
+    expect(pairs((await database.audit()).violations)).toEqual([`tenant-column ${ACTIVE}`]);
+  });
+
+  it('is refused where the table has none of that name', async () => {
+    const items = ALLOWLIST.map((item) =>
+      'object' in item && item.object === ACTIVE
+        ? {
+            ...item,
+            person: 'nope',
+            replacement: (item.replacement ?? []).map((policy) => ({
+              ...policy,
+              ...{ using: personCondition('nope'), check: personCondition('nope') },
+            })),
+          }
+        : item,
+    );
+    expect(pairs((await database.audit(items)).violations)).toEqual([
+      ...[`policy-exact ${ACTIVE}`, `tenant-column ${ACTIVE}`],
+    ]);
   });
 });
 

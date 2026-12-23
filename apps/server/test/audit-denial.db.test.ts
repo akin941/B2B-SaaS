@@ -73,13 +73,15 @@ async function serving(change: Partial<GuardPorts> = {}, limits: Partial<DbConfi
     ],
     ports: {
       sessions: {
-        resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }),
+        resolve: () =>
+          Promise.resolve({ userId: userId as never, sessionId: 's', expiresAt: new Date() }),
       },
       tenants: { resolve: ({ requestId }) => Promise.resolve(contextOf(requestId)) },
       policy: {
         assertServes: () => undefined,
         authorize: () => Promise.resolve({ allowed: false, reason: 'test' }),
       },
+      limited: () => Promise.reject(new Error('no limit is reached here')),
       ...change,
       db,
       log: (entry) => logs.push(entry),
@@ -87,6 +89,8 @@ async function serving(change: Partial<GuardPorts> = {}, limits: Partial<DbConfi
     config: {
       ...{ bodyLimitBytes: 1_000, maxJsonDepth: 4, headersTimeoutMs: 5_000 },
       ...{ requestTimeoutMs: 5_000, portTimeoutMs: PORT_LIMIT, trustedProxies: [] },
+      ...{ allowedOrigins: ['https://app.example.test'] },
+      ...{ requestsPerMinute: 1_000, denialsPerMinute: 1_000 },
       ...{ transactionTimeoutMs: 60_000, handlerMarginMs: 15_000 },
     },
   });

@@ -47,6 +47,7 @@ describe('readiness', () => {
       ports: {
         sessions: { resolve: none },
         tenants: { resolve: none },
+        limited: () => Promise.resolve(),
         policy: {
           assertServes: () => undefined,
           authorize: () => Promise.resolve({ allowed: false, reason: 'no' }),
@@ -63,6 +64,9 @@ describe('readiness', () => {
         transactionTimeoutMs: 60_000,
         handlerMarginMs: 15_000,
         trustedProxies: [],
+        allowedOrigins: ['https://app.example.test'],
+        requestsPerMinute: 100_000,
+        denialsPerMinute: 100_000,
       },
     });
     const ready = async () => (await server.inject({ url: '/api/v1/health/ready' })).statusCode;

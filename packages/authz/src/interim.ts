@@ -18,6 +18,12 @@ export function createInterimPolicy(options: {
   const decision = (value: boolean, reason: string) =>
     Promise.resolve({ allowed: value, reason: `interim: ${reason}` });
   return Object.freeze({
+    // The name of a permission does not say what a route does: its method does.
+    assertServes: ({ id, method, permission }) => {
+      if (method !== 'GET' && allowed.has(permission)) {
+        throw new Error(`Route ${id}: ${method} with the interim member permission ${permission}`);
+      }
+    },
     authorize: ({ ctx, permission }) => {
       if (ctx.actor.type !== 'human') return decision(false, 'only a person is allowed anything');
       if (!allowed.has(permission)) return decision(false, 'not a member permission');

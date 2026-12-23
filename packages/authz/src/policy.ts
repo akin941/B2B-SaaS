@@ -18,7 +18,19 @@ export interface PolicyDecision {
   readonly reason: string;
 }
 
+/** A tenant route, as far as a policy may judge it before any request. */
+export interface ServedRoute {
+  readonly id: string;
+  readonly method: string;
+  readonly permission: PermissionKey;
+}
+
 export interface PolicyPort {
+  /**
+   * Called for every tenant route before the server starts.
+   * @throws when this policy cannot protect the route
+   */
+  assertServes?(route: ServedRoute): void;
   /** Anything but a well-formed decision with `allowed: true` denies, a rejection included. */
   authorize(request: PolicyRequest): Promise<PolicyDecision>;
 }

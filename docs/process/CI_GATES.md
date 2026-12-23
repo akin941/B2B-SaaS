@@ -35,7 +35,7 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 - Yereldeki `pnpm test` ve `pnpm gate` değişmez: `test` = `test:packages` + `//#test:root` (test zorlar).
 - Kök betikler (`test:root`, `test:db`) tek tanım olmayı sürdürür; `suite-shards.ts` listeyi onlardan okur. Koşmadan önce parçaların birleşimini parçalanmamış kümeyle karşılaştırır: eksik, tekrarlı, silinmiş ama hâlâ adı yazılı dosya veya komut ve boş parça kırmızıdır (çıkış 2); bilinmeyen parça adı da. Birleşim kanıtı `leak-shards.ts` ile ortaktır (`scripts/ci/shards.ts`).
 - `scripts/ci/__tests__/test-distribution.test.ts`, iş akışı dosyalarındaki komutlardan hareketle Vitest'e her işin dosyalarını listeletir: hiçbir işin koşmadığı ya da iki işin koştuğu dosya kırmızıdır. `leak-gate/` altındaki veritabanı istemeyen bir testi hem `test` hem `db-leak` koşar: parça listesine yazılmamışsa `leak-shards` denetimi, yazılmışsa bu test kırmızıdır. Yeri `packages/testing/test/`'tir (mutation dağıtım kodu `shard.ts` de oradadır: sızıntı kapısının dışından içine import yasaktır).
-- **Bölmeyi koruyan denetimler, koruduğu parçaların dışında da durur** (`scripts/ci/gate-contract.ts`): her `ci-selftest` parçası, `ci.yml`'deki `ci-selftest` işi beklenenden (matrix = parça adları, komut ve adımlar) farklıysa test koşmadan kırmızıdır; `gate`'in birleştiricisi (`aggregate-gate.ts`) aynı denetimi yapar (iş silinse ya da adımı boşaltılsa bile) ve zorunlu işlerin kapalı listesini tutar: listedeki bir iş `needs`'te yoksa veya `needs`'te listede olmayan bir iş varsa kırmızıdır. İşe ya da listeye dokunan değişiklik `gate-contract.ts`'i de değiştirir. **Açık kalan:** `ci.yml`'yi ve birleştiriciyi (veya `gate-contract.ts`'i) birlikte değiştiren bir düzenleme; ikisi de kapı dosyasıdır ve kritik inceleme ile terfide owner onayı ister.
+- **Bölmeyi koruyan denetimler, koruduğu parçaların dışında da durur** (`scripts/ci/gate-contract.ts`): her `ci-selftest` parçası, `ci.yml`'deki `ci-selftest` işi beklenenden (matrix = parça adları, komut ve adımlar) farklıysa test koşmadan kırmızıdır; `gate`'in birleştiricisi (`aggregate-gate.ts`) aynı denetimi yapar (iş silinse ya da adımı boşaltılsa bile) ve zorunlu işlerin kapalı listesini tutar: listedeki bir iş `needs`'te yoksa veya `needs`'te listede olmayan bir iş varsa kırmızıdır. İşe ya da listeye dokunan değişiklik `gate-contract.ts`'i de değiştirir. **Açık kalan:** `gate` işinin kendisini ya da iş akışının geneline etki eden çalıştırma ayarlarını (`defaults`, `run-name` gibi) değiştiren her `ci.yml` düzenlemesi; `ci.yml`'yi ve birleştiriciyi (veya `gate-contract.ts`'i) birlikte değiştiren düzenleme. Denetim metin karşılaştırmasıdır, bilerek kurulmuş bir aldatmayı durdurmaz. Bunların hepsi kapı dosyasıdır ve kritik inceleme ile terfide owner onayı ister.
 - `selection-record` kök testlerin sonucunu `ci-selftest` işinden alır.
 - Merge sonrası `tests` işi ve gecelik `stability` paketleri ve kök testleri `run-tests.ts` ile parçasız koşar. Gecelik `stability` her şeyi bilerek üç kez tekrarlar; "tam bir kez" kuralı orada yanındaki işler için geçerlidir.
 
@@ -150,14 +150,19 @@ Yeni adlı parça eklerken üç iş akışındaki matrix (`ci-selftest` yalnız 
 
 Önce (PR #20 koşumu, 2026-12-23): `test` 504 ve 520 s, `ci-selftest` 324 s, `db-tests` 373 ve 454 s, bütün koşum yaklaşık 12 dakika.
 
-<!-- H-15: the coordinator fills in the durations of this pull request's runs. -->
+Sonra (PR #21, 2026-12-23; aynı commit'in dal ve PR koşumu):
 
 | İş | Süre |
 |---|---|
-| `test` | ölçülecek |
-| `ci-selftest (scans)`, `(gates)` | ölçülecek |
-| `db-tests (db-package)`, `(other-suites)` | ölçülecek |
-| bütün koşum | ölçülecek |
+| `test` | 40 ve 45 s |
+| `ci-selftest (scans)` | 157 ve 173 s |
+| `ci-selftest (gates)` | 234 ve 312 s |
+| `db-tests (db-package)` | 185 ve 190 s |
+| `db-tests (other-suites)` | 213 ve 285 s |
+| `db-leak (catalog-and-behaviour)` | 233 ve 249 s |
+| bütün PR koşumu | 7 dk 18 s |
+
+En uzun iş 312 s iken koşumun 7 dakikayı aşması kuyruktandır: aynı commit'in dal ve PR koşumları aynı koşucu sınırını paylaşır; bir iş başlamak için 4 dakikaya kadar bekledi.
 
 ## Sızıntı kapısı (`test:leak`)
 

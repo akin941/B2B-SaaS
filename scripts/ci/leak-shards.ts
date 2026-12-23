@@ -102,16 +102,19 @@ function main(): void {
     throw new Error(`the shard would run other files than it lists: ${selected.join(', ')}`);
   }
   console.log(`leak-shards: ${name}: ${selected.join(', ')} (cases: ${cases ?? 'all'})`);
-  // The command of package.json, narrowed: the shards cannot drift from it.
+  // Vitest itself, not `pnpm test:leak`, which clears the variable: that script is for the whole
+  // suite. A test holds the two to the same command.
   const filters = files.map((file) => join(root, file));
   const env = { ...process.env };
   delete env['LEAK_MUTATION_SHARD'];
   if (cases !== undefined) env['LEAK_MUTATION_SHARD'] = cases;
-  const run = spawnSync('pnpm', ['run', 'test:leak', ...filters], {
+  const run = spawnSync('pnpm', ['exec', 'vitest', 'run', '--config', LEAK_CONFIG, ...filters], {
     cwd: root,
     stdio: 'inherit',
     env,
   });
+  // A shard of the mutation cases is marked by partial-reporter.ts; this one has no reporter line.
+  if (cases === undefined) console.log(`PARTIAL: shard ${name} runs no mutation case`);
   process.exitCode = run.status ?? 1;
 }
 

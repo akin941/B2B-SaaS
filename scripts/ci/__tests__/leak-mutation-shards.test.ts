@@ -3,9 +3,11 @@
  * file, collected by Vitest with no database (packages/testing/test/leak-gate/listing/). The dealing
  * itself is tested in packages/testing/test/leak-gate/shard.test.ts.
  */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MUTATION_SHARDS } from '../leak-shards.ts';
-import { run } from './helpers.ts';
+import { LEAK_CONFIG, MUTATION_SHARDS } from '../leak-shards.ts';
+import { root, run } from './helpers.ts';
 
 const CONFIG = 'packages/testing/test/leak-gate/listing/vitest.config.ts';
 const COVERAGE = 'every check about the database was turned red by some break';
@@ -72,7 +74,46 @@ describe('the cases of the mutation suite', { timeout: 300_000 }, () => {
     ).toContain('twice: ');
   });
 
-  it.each(['', '5/4', '0/4', 'mutation-1'])(
+  // The very script, with the listing in place of the run: the variable is cleared, so all of the
+  // cases are there.
+  it('are all there for `pnpm test:leak`, whatever the surroundings say', () => {
+    const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>;
+    };
+    const whole = `vitest run --config ${LEAK_CONFIG}`;
+    const listing = `vitest list --json --no-static-parse --config ${CONFIG}`;
+    const command = scripts['test:leak']?.replace(whole, listing) ?? '';
+    expect(command).toContain(listing);
+    const count = (script: string) => {
+      const { status, stdout } = run('pnpm', ['exec', 'sh', '-c', script], {
+        env: { LEAK_MUTATION_SHARD: '1/4' },
+      });
+      expect(status).toBe(0);
+      return (JSON.parse(stdout.slice(stdout.indexOf('['))) as unknown[]).length;
+    };
+    const all = list(undefined).names.length;
+    expect(count(command)).toBe(all);
+    // Without the clearing, the same surroundings would leave most of them out.
+    expect(count(listing)).toBeLessThan(all / 2);
+  });
+
+  it('a shard says PARTIAL in the last line of its run, the whole suite does not', () => {
+    // Every case is filtered out, so nothing needs a database.
+    const last = (shard: string[]) => {
+      const { stdout } = run('env', [
+        ...shard,
+        ...['pnpm', 'exec', 'vitest', 'run', '--config', CONFIG, '-t', 'no case has this name'],
+      ]);
+      return stdout.trim().split('\n').at(-1);
+    };
+    const all = list(undefined).names.length;
+    expect(last(['LEAK_MUTATION_SHARD=2/4'])).toMatch(
+      new RegExp(`^PARTIAL: mutation shard 2 of 4, \\d+ of ${String(all)} cases$`),
+    );
+    expect(last(['-u', 'LEAK_MUTATION_SHARD'])).not.toContain('PARTIAL');
+  });
+
+  it.each(['', '1/3', '5/4', '0/4', 'mutation-1'])(
     'collects nothing and fails for LEAK_MUTATION_SHARD=%j',
     (value) => {
       const result = list(value);

@@ -10,17 +10,32 @@
  */
 export const SHARD_VARIABLE = 'LEAK_MUTATION_SHARD';
 
+/**
+ * The only n there is: `MUTATION_SHARDS` of scripts/ci/leak-shards.ts, which may not be imported
+ * here nor import this. The completeness test fails when the two differ.
+ */
+export const MUTATION_PARTS = 4;
+
 export interface Shard {
   index: number;
   of: number;
 }
 
-/** `undefined`: the whole suite. Anything but unset or `i/n` with 1 <= i <= n is an error. */
-export function readShard(value = process.env[SHARD_VARIABLE]): Shard | undefined {
+/**
+ * `undefined`: the whole suite. Anything but unset or `i/n` with 1 <= i <= n is an error, and so
+ * is another n than the one the shards are made with: a value set by hand takes no third.
+ */
+export function readShard(
+  value = process.env[SHARD_VARIABLE],
+  parts = MUTATION_PARTS,
+): Shard | undefined {
   if (value === undefined) return undefined;
   const [, index, of] = /^([1-9]\d?)\/([1-9]\d?)$/.exec(value) ?? [];
-  if (index === undefined || of === undefined || Number(index) > Number(of)) {
-    throw new Error(`${SHARD_VARIABLE} must be i/n with 1 <= i <= n, not ${JSON.stringify(value)}`);
+  if (index === undefined || Number(of) !== parts || Number(index) > parts) {
+    throw new Error(
+      `${SHARD_VARIABLE} must be i/n with 1 <= i <= n and n = ${String(parts)}, ` +
+        `not ${JSON.stringify(value)}`,
+    );
   }
   return { index: Number(index), of: Number(of) };
 }
@@ -67,10 +82,12 @@ export function sharded(units: readonly Unit[], shard = readShard()) {
       return part === shard.index;
     },
     takesCoverage: shard === undefined || shard.index === 1,
+    /** Counts the test over all checks as a case. partial-reporter.ts reads this line. */
     summary: () => {
-      const taken = shard ? units.filter(({ key }) => parts?.get(key) === shard.index) : units;
+      const listed = shard ? units.filter(({ key }) => parts?.get(key) === shard.index) : units;
+      const taken = listed.length + (!shard || shard.index === 1 ? 1 : 0);
       const name = shard ? `${String(shard.index)}/${String(shard.of)}` : 'all';
-      return `mutation shard ${name}: ${String(taken.length)} of ${String(units.length)} cases`;
+      return `mutation shard ${name}: ${String(taken)} of ${String(units.length + 1)} cases`;
     },
   };
 }

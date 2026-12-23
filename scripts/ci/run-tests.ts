@@ -73,6 +73,8 @@ function commands(database: boolean): Command[] {
 }
 
 function main(): void {
+  // The whole suites, always: a value left in the surroundings must not leave cases out.
+  delete process.env['LEAK_MUTATION_SHARD'];
   const { values } = parseArgs({
     options: { runs: { type: 'string' }, db: { type: 'boolean' }, out: { type: 'string' } },
   });

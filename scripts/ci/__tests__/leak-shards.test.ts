@@ -59,11 +59,13 @@ describe('the shards of the leak gate', { timeout: 120_000 }, () => {
     }
   });
 
-  it('narrows the very command the gate runs', () => {
+  it('narrows the very command the gate runs, which clears the shard variable', () => {
     const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       scripts: Record<string, string>;
     };
-    expect(scripts['test:leak']).toBe(`vitest run --config ${LEAK_CONFIG}`);
+    expect(scripts['test:leak']).toBe(
+      `env -u LEAK_MUTATION_SHARD vitest run --config ${LEAK_CONFIG}`,
+    );
   });
 
   const all = ['a.test.ts', 'b.test.ts', 'c.test.ts'];
@@ -99,7 +101,7 @@ describe('leak-shards.ts', () => {
     `#!/usr/bin/env node
 import fs from 'node:fs';
 const args = process.argv.slice(2);
-if (args[0] === 'exec') {
+if (args[2] === 'list') {
   const filters = args.slice(args.indexOf('--config') + 2);
   const files = JSON.parse(process.env.LIST).map((file) => process.cwd() + '/' + file);
   const some = files.filter((file) => filters.length === 0 || filters.includes(file));
@@ -129,17 +131,20 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
     return { ...result, calls: readFileSync(join(scratch, 'calls'), 'utf8') };
   }
 
-  it.each(Object.entries(LEAK_SHARDS))('runs test:leak on the files of %s', (name, shard_) => {
+  it.each(Object.entries(LEAK_SHARDS))('runs Vitest on the files of %s', (name, shard_) => {
     // Whatever the surroundings say, the shard decides which cases run.
     const result = shard([name], { LEAK_MUTATION_SHARD: '9/9' });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     const words = result.calls.trim().split(' ');
-    expect(words.slice(0, 2)).toEqual(['run', 'test:leak']);
+    const command = ['exec', 'vitest', 'run', '--config', LEAK_CONFIG];
+    expect(words.slice(0, 5)).toEqual(command);
     expect(words.pop()).toBe(`cases=${shard_.cases ?? 'all'}`);
-    expect(words.slice(2).map((path) => path.slice(path.indexOf('packages/')))).toEqual(
+    expect(words.slice(5).map((path) => path.slice(path.indexOf('packages/')))).toEqual(
       shard_.files,
     );
+    // A run without mutation cases says so last; a shard of them is marked by the reporter.
+    expect(result.stdout.includes(`PARTIAL: shard ${name} `)).toBe(shard_.cases === undefined);
   });
 
   it('keeps the exit code of the tests', () => {

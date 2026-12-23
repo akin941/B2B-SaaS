@@ -1,6 +1,6 @@
 /** How the mutation cases are dealt to shards. The real case list: scripts/ci/__tests__. */
 import { describe, expect, it } from 'vitest';
-import { deal, readShard, sharded } from './shard.ts';
+import { deal, MUTATION_PARTS, readShard, sharded } from './shard.ts';
 
 describe('readShard', () => {
   it('takes everything when the variable is not set', () => {
@@ -8,11 +8,10 @@ describe('readShard', () => {
   });
 
   it.each([
-    ['1/1', 1, 1],
-    ['3/4', 3, 4],
-    ['12/12', 12, 12],
-  ])('reads %s', (value, index, of) => {
-    expect(readShard(value)).toEqual({ index, of });
+    ['1/4', 1],
+    ['4/4', 4],
+  ])('reads %s', (value, index) => {
+    expect(readShard(value)).toEqual({ index, of: MUTATION_PARTS });
   });
 
   it.each(['', ' ', '1', '1/', '/4', '0/4', '5/4', '1/0', '01/4', '1/4 ', '1/4/4', '-1/4', 'a/b'])(
@@ -21,6 +20,20 @@ describe('readShard', () => {
       expect(() => readShard(value)).toThrow('must be i/n');
     },
   );
+
+  it.each(['1/1', '1/3', '2/5', '12/12'])('refuses %j, another n than the shards have', (value) => {
+    expect(() => readShard(value)).toThrow('n = 4');
+  });
+
+  it('says what a run takes, the test over all checks counted', () => {
+    const units = 'abcdefg'.split('').map((key) => ({ key, checks: key === 'a' ? ['only'] : [] }));
+    expect(sharded(units, undefined).summary()).toBe('mutation shard all: 8 of 8 cases');
+    const counts = [1, 2, 3, 4].map((index) => {
+      const line = sharded(units, { index, of: 4 }).summary();
+      return Number(/: (\d+) of 8 cases$/.exec(line)?.[1]);
+    });
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(8);
+  });
 });
 
 describe('deal', () => {

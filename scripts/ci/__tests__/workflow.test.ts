@@ -436,6 +436,8 @@ function problems(files: Files): string[] {
     }
     found.push(...tierProblems(file, text));
     if (/\bsecrets\b/.test(text)) found.push(`${file}: secrets`);
+    // Only leak-shards.ts sets it, from DB_SHARD: anywhere else it would narrow a whole run.
+    if (/LEAK_MUTATION_SHARD/i.test(text)) found.push(`${file}: names the mutation shard variable`);
     const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
     found.push(...shellProblems(file, doc));
     if (doc.runs) {
@@ -1416,6 +1418,41 @@ describe('workflow structure', () => {
       'db-leak, db-check]',
       'db-check]',
       'job-times: needs',
+    ],
+    [
+      'the mutation shard set for a whole workflow',
+      CI,
+      "PROMPT: '0'\n",
+      "PROMPT: '0'\n  LEAK_MUTATION_SHARD: 1/4\n",
+      'ci.yml: names the mutation shard variable',
+    ],
+    [
+      'the mutation shard set for the whole night',
+      NIGHTLY,
+      "PROMPT: '0'\n",
+      "PROMPT: '0'\n  LEAK_MUTATION_SHARD: 1/4\n",
+      'nightly.yml: names the mutation shard variable',
+    ],
+    [
+      'the mutation shard in the environment of another job',
+      NIGHTLY,
+      /( {2}stability:[\s\S]*?)COMPOSE_PROJECT_NAME: aibos-ci\n/,
+      'COMPOSE_PROJECT_NAME: aibos-ci\n      LEAK_MUTATION_SHARD: 1/4\n',
+      'nightly.yml: names the mutation shard variable',
+    ],
+    [
+      'the mutation shard in the environment of a step',
+      CI,
+      'run: bash scripts/ci/db-integration.sh db-tests\n',
+      'run: bash scripts/ci/db-integration.sh db-tests\n        env:\n          LEAK_MUTATION_SHARD: 1/4\n',
+      'ci.yml: names the mutation shard variable',
+    ],
+    [
+      'the mutation shard written for later steps',
+      POST_MERGE,
+      'run: pnpm exec turbo run build --force',
+      'run: echo LEAK_MUTATION_SHARD=1/4 >> "$GITHUB_ENV"',
+      'post-merge.yml: names the mutation shard variable',
     ],
   ])('rejects %s', (_, file, from, to, message) => {
     expect(problems(broken(file, from, to)).join('\n')).toContain(message);

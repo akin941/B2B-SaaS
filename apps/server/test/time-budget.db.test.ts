@@ -84,7 +84,10 @@ async function serving(workMs: number, requestTimeoutMs: number) {
     ports: {
       sessions: { resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }) },
       tenants: { resolve: ({ requestId }) => Promise.resolve(context(requestId)) },
-      policy: { authorize: () => Promise.resolve({ allowed: true, reason: 'test' }) },
+      policy: {
+        assertServes: () => undefined,
+        authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
+      },
       db,
       log: () => undefined,
     },

@@ -68,7 +68,10 @@ function build(config: Partial<HttpConfig> = {}) {
     ports: {
       sessions: { resolve: none },
       tenants: { resolve: none },
-      policy: { authorize: () => Promise.resolve({ allowed: false, reason: 'no' }) },
+      policy: {
+        assertServes: () => undefined,
+        authorize: () => Promise.resolve({ allowed: false, reason: 'no' }),
+      },
       db: {} as Db,
       log: () => undefined,
     },

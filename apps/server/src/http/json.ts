@@ -20,15 +20,40 @@ export function isDeeperThan(text: string, limit: number): boolean {
 
 /**
  * The paths at which a value, or a name, is text that PostgreSQL cannot take as sent: with a NUL
- * character, which it refuses, or a lone surrogate, which it would silently replace.
+ * character, which it refuses, or a lone surrogate, which it would silently replace. Without
+ * recursion: what a transform parsed out of a string can be deeper than the stack.
  */
 export function unstorableText(value: unknown, path: readonly string[] = []): string[] {
   const bad = (text: string) => text.includes('\u0000') || !text.isWellFormed();
-  if (typeof value === 'string') return bad(value) ? [path.join('.')] : [];
-  if (typeof value !== 'object' || value === null) return [];
-  return Object.entries(value).flatMap(([key, child]) => {
-    // Such a name is no part of any path: it is not repeated.
-    if (bad(key)) return [path.join('.')];
-    return unstorableText(child, [...path, key]);
-  });
+  /** A link to the node above: a copy of the whole path at every level would cost its square. */
+  type At = { readonly name: string; readonly up: At | undefined } | undefined;
+  const written = (at: At): string => {
+    const names: string[] = [];
+    for (let link = at; link; link = link.up) names.push(link.name);
+    return [...path, ...names.reverse()].join('.');
+  };
+  const found = new Set<string>();
+  const seen = new Set<object>();
+  const open: [unknown, At][] = [[value, undefined]];
+  for (let next = open.pop(); next && found.size < MAX_PATHS; next = open.pop()) {
+    const [node, at] = next;
+    if (typeof node === 'string') {
+      if (bad(node)) found.add(written(at));
+      continue;
+    }
+    if (typeof node !== 'object' || node === null || seen.has(node)) continue;
+    seen.add(node);
+    const entries: [unknown, unknown][] =
+      node instanceof Map || node instanceof Set ? [...node.entries()] : Object.entries(node);
+    // Reversed, so that the paths come out in the order of the value.
+    for (const [key, child] of entries.reverse()) {
+      // Such a name is no part of any path: it is not repeated.
+      if (typeof key === 'string' && bad(key)) found.add(written(at));
+      else open.push([child, { name: typeof key === 'string' ? key : '<key>', up: at }]);
+    }
+  }
+  return [...found];
 }
+
+/** As many as a refusal reports. */
+const MAX_PATHS = 10;

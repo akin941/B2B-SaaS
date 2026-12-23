@@ -2,7 +2,7 @@
 import { createInterimPolicy } from '@aibos/authz';
 import { AppError, ErrorBody, newId, TenantContext, type ErrorCode } from '@aibos/contracts';
 import { TenantTxAbortedError, TenantTxRefusedError, type Db } from '@aibos/db';
-import { DbCheckError } from '@aibos/db/bootstrap';
+import { DbCheckError, POOL_WAIT_MS } from '@aibos/db/bootstrap';
 import { defineRoute, type RouteDefinition } from '@aibos/registry';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,6 @@ import { z } from 'zod';
 import type { LogEntry } from './log.ts';
 import {
   buildServer,
-  GATE_POOL_WAIT_MS,
   handlerTimeoutMs,
   shutdownLimitMs,
   type HttpConfig,
@@ -48,11 +47,18 @@ function ports(change: Partial<Record<keyof ServerPorts, unknown>> = {}) {
     tenants: {
       resolve: ({ requestId }: { requestId: string }) => Promise.resolve(contextFor(requestId)),
     },
-    policy: { authorize: () => Promise.resolve({ allowed: true, reason: 'test' }) },
+    policy: {
+      assertServes: () => undefined,
+      authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
+    },
     db,
     log: (entry: LogEntry) => logs.push(entry),
     ...change,
   } as ServerPorts;
+  // A test that changes the policy changes its answer; it still serves every route.
+  if (change.policy) {
+    Object.assign(all, { policy: { assertServes: () => undefined, ...change.policy } });
+  }
   return { all, logs };
 }
 
@@ -716,7 +722,7 @@ describe('time limits', () => {
 
   it('gives a handler the transaction limit and a margin above the wait for a connection', () => {
     expect(HANDLER_MS).toBe(CONFIG.transactionTimeoutMs + CONFIG.handlerMarginMs);
-    expect(CONFIG.handlerMarginMs).toBeGreaterThan(GATE_POOL_WAIT_MS);
+    expect(CONFIG.handlerMarginMs).toBeGreaterThan(POOL_WAIT_MS);
   });
 
   it.each<[keyof HttpConfig, number]>([
@@ -724,7 +730,7 @@ describe('time limits', () => {
     ['handlerMarginMs', -500],
     ['handlerMarginMs', Number.NaN],
     ['handlerMarginMs', Number.POSITIVE_INFINITY],
-    ['handlerMarginMs', GATE_POOL_WAIT_MS],
+    ['handlerMarginMs', POOL_WAIT_MS],
     ['requestTimeoutMs', 0],
     ['portTimeoutMs', -1],
     ['portTimeoutMs', 1.5],
@@ -739,7 +745,7 @@ describe('time limits', () => {
   });
 
   it('starts with the smallest margin that is above the wait', () => {
-    expect(() => server({}, { handlerMarginMs: GATE_POOL_WAIT_MS + 1 })).not.toThrow();
+    expect(() => server({}, { handlerMarginMs: POOL_WAIT_MS + 1 })).not.toThrow();
   });
 
   it('counts the time of a handler from when it is called, not from the request', async () => {
@@ -890,6 +896,48 @@ describe('text that the database cannot take', () => {
     expect(calls).toEqual([]);
   });
 
+  const transformed = (schema: z.ZodType) => {
+    const seen: unknown[] = [];
+    const route = defineRoute({
+      id: 'sample.parse',
+      method: 'POST',
+      path: '/api/v1/parse',
+      access: { kind: 'public', reason: 'test' },
+      body: z.strictObject({ text: schema }),
+      response: z.strictObject({}),
+      handler: ({ input }) => {
+        seen.push(input.body.text);
+        return {};
+      },
+    });
+    const { app } = serving(route, { bodyLimitBytes: 500_000 });
+    const post = (text: string) =>
+      app.inject({ method: 'POST', url: '/api/v1/parse', payload: { text } });
+    return { post, seen };
+  };
+  const parsedJson = z.string().transform((text) => JSON.parse(text) as unknown);
+
+  it.each<[string, z.ZodType, string, string]>([
+    ['JSON.parse', parsedJson, '{"a":"\\u0000"}', '"clean"'],
+    ['JSON.parse, in a name', parsedJson, '{"canary\\u0000":1}', '{"a":1}'],
+    ['JSON.parse, far down', parsedJson, '{"canary":["\\ud800"]}', '{"canary":["x"]}'],
+    ['decodeURIComponent', z.string().transform(decodeURIComponent), 'a%00b', 'a%20b'],
+  ])('refuses what %s makes of harmless text', async (_, schema, bad, good) => {
+    const { post, seen } = transformed(schema);
+    const reply = await post(bad);
+    expect(expectError(reply, 400, 'VALIDATION_FAILED').params).toEqual({ fields: 'body.text' });
+    expect(reply.body).not.toContain('canary');
+    expect(seen).toEqual([]);
+    expect((await post(good)).statusCode).toBe(200);
+    expect(seen).toHaveLength(1);
+  });
+
+  it('looks through a result that is deeper than the stack', async () => {
+    const { post } = transformed(parsedJson);
+    const reply = await post(`${'['.repeat(100_000)}"\\u0000"${']'.repeat(100_000)}`);
+    expectError(reply, 400, 'VALIDATION_FAILED');
+  });
+
   it('takes other text as it is', async () => {
     const { app, calls } = server();
     const reply = await app.inject({ ...tenantRequest, payload: { name: 'İş \u{1F600}' } });
@@ -936,6 +984,20 @@ describe('the interim policy', () => {
       expect(() => build(method, ['crm.account.read'])).toThrow('interim member permission');
     },
   );
+
+  it('does not start with a wrapper that passes authorize on alone', () => {
+    const inner = createInterimPolicy({ memberPermissions: ['crm.account.read'] });
+    const wrapper = { authorize: inner.authorize.bind(inner) };
+    const { all } = ports();
+    const start = () =>
+      buildServer({
+        routes: [route('DELETE', 'crm.account.read')],
+        // @ts-expect-error a policy without assertServes does not compile either
+        ports: { ...all, policy: wrapper } satisfies ServerPorts,
+        config: CONFIG,
+      });
+    expect(start).toThrow('no assertServes');
+  });
 
   it('serves a GET route on a member permission, and a write route on one that nobody has', () => {
     expect(() => build('GET', ['crm.account.read'])).not.toThrow();
@@ -992,6 +1054,12 @@ describe('on a socket', () => {
     const answer = await raw(await listening(server().app), text);
     expect(answer).toMatch(new RegExp(`^HTTP/1\\.1 ${String(status)} `));
     expect(answer).not.toMatch(/canary|fastify|node|api\/v1|\d+\.\d+\.\d+|server:/i);
+  });
+
+  it.each(['localhost', 'ip6-localhost', ''])('does not listen on the name %j', async (host) => {
+    const { app } = server();
+    await expect(app.listen({ host, port: 0 })).rejects.toThrow('IP address');
+    await app.close();
   });
 
   it('runs the handler for a body that arrives slowly but within the limit', async () => {

@@ -98,7 +98,10 @@ describe('the limits of a handler', () => {
                 }),
               ),
           },
-          policy: { authorize: () => Promise.resolve({ allowed: true, reason: 'test' }) },
+          policy: {
+            assertServes: () => undefined,
+            authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
+          },
         }),
         routes: () => [
           defineRoute({

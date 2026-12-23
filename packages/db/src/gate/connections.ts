@@ -21,7 +21,7 @@ export interface ConnectionOptions {
 }
 
 /** For opening a connection, and for waiting until one of the pool is free. */
-const TIMEOUT_MS = 10_000;
+export const TIMEOUT_MS = 10_000;
 
 /** For each statement of the role check: a connection that has gone silent never answers. */
 const CHECK_TIMEOUT_MS = 5_000;

@@ -236,6 +236,11 @@ describe('api', () => {
       /HTTP_TRUSTED_PROXIES is not valid/,
     ],
     [
+      'on a host name',
+      () => ({ ...apiEnv(scratch.name), HTTP_HOST: 'localhost' }),
+      /HTTP_HOST is not valid/,
+    ],
+    [
       'with a handler margin that the wait for a connection fills',
       () => ({ ...apiEnv(scratch.name), HTTP_HANDLER_MARGIN_MS: '10000' }),
       /HTTP_HANDLER_MARGIN_MS is not valid/,

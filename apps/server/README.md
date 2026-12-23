@@ -12,6 +12,10 @@
 | `DB_TRANSACTION_TIMEOUT_MS` | tek transaction (`createDb`'ye de verilir) | 60000 | 1000–600000 | gate geri alır |
 | `HTTP_HANDLER_MARGIN_MS` | handler süresi = transaction sınırı + bu pay; handler çağrılınca başlar | 15000 | 10001–120000 (gate'in bağlantı bekleme süresinden büyük) | 503, `Retry-After` **yok** (sonuç bilinmez) |
 
+**Sınır:** handler payı yalnız bağlantı bekleme süresini kesin olarak karşılar. Rol denetimi, `BEGIN`, açıcı ve `COMMIT` bunun üstüne eklenir; veritabanı yeterince yavaşsa 503'ten sonra commit olabilir. Bu cevap `Retry-After` taşımaz: sonuç bilinmez.
+
+`HTTP_HOST` bir IP adresidir (varsayılan `127.0.0.1`); ad (`localhost` dahil) açılışta reddedilir.
+
 ## Kapanış
 
 `SIGTERM` veya `SIGINT`: yeni istek alınmaz; boşta olan veya hâlâ istek gönderen bağlantılar `HTTP_REQUEST_TIMEOUT_MS` sonunda kapatılır; alınmış istekler handler süresi içinde biter; sonra havuz kapanır. İkinci sinyal (hangisi olursa olsun) süreci hemen sonlandırır.
@@ -20,4 +24,4 @@
 
 ## Proxy
 
-`HTTP_TRUSTED_PROXIES` virgülle ayrılmış adres listesidir; boşsa hiçbir yönlendirme başlığına güvenilmez. **Proxy'lerin tam adreslerini yazın.** IPv4'te /8'den, IPv6'da /16'dan geniş ağ (ve bütün IPv4'ü kapsayan IPv6 ağı) açılışta reddedilir.
+`HTTP_TRUSTED_PROXIES` virgülle ayrılmış adres listesidir; boşsa hiçbir yönlendirme başlığına güvenilmez. **Proxy'lerin tam adreslerini yazın.** IPv4'te /8'den, IPv6'da /16'dan geniş ağ, bütün IPv4'ü kapsayan IPv6 ağı ve IPv4-mapped aralıkta /104'ten geniş ağ açılışta reddedilir.

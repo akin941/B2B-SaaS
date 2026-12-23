@@ -13,7 +13,10 @@ function serving(ping: () => Promise<void>, timeoutMs?: number, log: Log = () =>
     ports: {
       sessions: { resolve: none },
       tenants: { resolve: none },
-      policy: { authorize: () => Promise.resolve({ allowed: false, reason: newId() }) },
+      policy: {
+        assertServes: () => undefined,
+        authorize: () => Promise.resolve({ allowed: false, reason: newId() }),
+      },
       db: {} as Db,
       log,
     },

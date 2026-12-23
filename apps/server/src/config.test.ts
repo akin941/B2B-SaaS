@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ApiEnv, isProxy } from './config.ts';
 
 describe('a trusted proxy', () => {
-  it.each(['10.0.0.7', '10.0.0.0/8', '192.168.1.0/24', '10.1.2.3/32', 'fd00::1', 'fd00::/16'])(
-    'may be %s',
-    (value) => {
-      expect(isProxy(value)).toBe(true);
-    },
-  );
+  it.each([
+    ...['10.0.0.7', '10.0.0.0/8', '192.168.1.0/24', '10.1.2.3/32', 'fd00::1', 'fd00::/16'],
+    ...['::ffff:10.0.0.0/104', '::ffff:10.1.2.3', '2001:db8::/32'],
+  ])('may be %s', (value) => {
+    expect(isProxy(value)).toBe(true);
+  });
 
   it.each([
     '0.0.0.0/0',
@@ -20,6 +20,10 @@ describe('a trusted proxy', () => {
     // Narrow enough by its length, and holds all of IPv4 in its mapped form.
     '::/16',
     '::ffff:0:0/96',
+    // Two of these would trust every IPv4 address.
+    '::ffff:0.0.0.0/97',
+    '::ffff:128.0.0.0/97',
+    '::ffff:10.0.0.0/103',
     '10.0.0.0/33',
     '10.0.0.0/08',
     '10.0.0.0/8/8',
@@ -45,4 +49,23 @@ describe('the time limits of the environment', () => {
       expect(field(name, wrong).success, wrong).toBe(false);
     }
   });
+});
+
+describe('the host to listen on', () => {
+  const host = (value: string | undefined) => ApiEnv.shape.HTTP_HOST.safeParse(value);
+
+  it('defaults to the loopback address', () => {
+    expect(host(undefined).data).toBe('127.0.0.1');
+  });
+
+  it.each(['127.0.0.1', '0.0.0.0', '::1', '::'])('may be the address %s', (value) => {
+    expect(host(value).success).toBe(true);
+  });
+
+  it.each(['localhost', 'ip6-localhost', 'server.example.test', '127.0.0.1:80', ''])(
+    'may not be %j',
+    (value) => {
+      expect(host(value).success).toBe(false);
+    },
+  );
 });

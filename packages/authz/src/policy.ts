@@ -27,10 +27,11 @@ export interface ServedRoute {
 
 export interface PolicyPort {
   /**
-   * Called for every tenant route before the server starts.
+   * Called for every tenant route before the server starts. Required while the interim policy
+   * exists: a wrapper that left it out would drop that policy's refusal of write routes.
    * @throws when this policy cannot protect the route
    */
-  assertServes?(route: ServedRoute): void;
+  assertServes(route: ServedRoute): void;
   /** Anything but a well-formed decision with `allowed: true` denies, a rejection included. */
   authorize(request: PolicyRequest): Promise<PolicyDecision>;
 }

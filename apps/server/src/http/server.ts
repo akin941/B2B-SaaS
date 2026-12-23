@@ -6,6 +6,7 @@
  */
 import { AppError, newId, RequestId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
+import { POOL_WAIT_MS } from '@aibos/db/bootstrap';
 import {
   isRouteDefinition,
   type InputLocation,
@@ -18,7 +19,7 @@ import Fastify, {
   type InjectOptions,
   type LightMyRequestResponse,
 } from 'fastify';
-import type { AddressInfo, Socket } from 'node:net';
+import { isIP, type AddressInfo, type Socket } from 'node:net';
 import { failureOf, sendFailure, type Failure } from './errors.ts';
 import { authorize, type Grant, type GuardPorts } from './guard.ts';
 import { isDeeperThan, unstorableText } from './json.ts';
@@ -47,13 +48,14 @@ export interface HttpConfig {
   readonly trustedProxies: readonly string[];
 }
 
-/** For how long the database gate waits for a connection (packages/db, connections.ts). */
-export const GATE_POOL_WAIT_MS = 10_000;
-
 /**
  * For how long a handler may run, counted from when it is called: the longest transaction and a
- * margin above the wait for a connection. So the database ends the transaction before the server
- * gives up on the handler, and nothing commits after the client was told that it failed.
+ * margin above the wait for a connection.
+ *
+ * That makes a commit after the 503 unlikely, not impossible. The margin is certain to cover the
+ * wait for a connection only: the role check, `BEGIN`, the opener and `COMMIT` take their time on
+ * top, so with a slow enough database a transaction can still commit after the client was told
+ * that the request failed. Such an answer invites no retry: the outcome is unknown.
  */
 export const handlerTimeoutMs = (config: HttpConfig): number =>
   config.transactionTimeoutMs + config.handlerMarginMs;
@@ -87,7 +89,7 @@ function assertConfig(config: HttpConfig): void {
   const wrong = Object.entries(numbers).flatMap(([name, value]) =>
     Number.isSafeInteger(value) && value > 0 ? [] : [name],
   );
-  if (handlerMarginMs <= GATE_POOL_WAIT_MS) wrong.push('handlerMarginMs');
+  if (handlerMarginMs <= POOL_WAIT_MS) wrong.push('handlerMarginMs');
   // Node's timers take no more than this; a longer one would fire at once.
   if (!(shutdownLimitMs(config) < 2 ** 31)) wrong.push('the sum of the time limits');
   if (wrong.length > 0) {
@@ -134,8 +136,16 @@ async function parsedInput(route: RouteDefinition, request: FastifyRequest): Pro
     const result = await schema.safeParseAsync(value);
     if (result.success) {
       input[location] = result.data;
-      // Only now: every name in it is one that the schema declares.
-      for (const path of unstorableText(value, [location])) wrong.add(path);
+      // Only now: every name in what was sent is one that the schema declares.
+      const sent = unstorableText(value, [location]);
+      for (const path of sent) wrong.add(path);
+      // A transform can make such text from harmless text. Below the field, the names may be the
+      // client's own, so the field is all that is named.
+      if (sent.length === 0) {
+        for (const path of unstorableText(result.data, [location])) {
+          wrong.add(path.split('.').slice(0, 2).join('.'));
+        }
+      }
     } else {
       for (const { path } of result.error.issues) wrong.add([location, ...path].join('.'));
     }
@@ -159,6 +169,10 @@ function mismatched(issues: readonly { code: string; path: PropertyKey[] }[]) {
 }
 
 function assertRoutes(routes: readonly RouteDefinition[], policy: ServerPorts['policy']): void {
+  // A wrapper that passes `authorize` on alone would drop the policy's refusal of a route.
+  if (typeof (policy as Partial<ServerPorts['policy']>).assertServes !== 'function') {
+    throw new Error('The policy has no assertServes');
+  }
   const ids = new Set<string>();
   const places = new Set<string>();
   for (const route of routes) {
@@ -171,7 +185,7 @@ function assertRoutes(routes: readonly RouteDefinition[], policy: ServerPorts['p
     places.add(place);
     const { id, method, access } = route;
     if (access.kind === 'tenant') {
-      policy.assertServes?.({ id, method, permission: access.permission });
+      policy.assertServes({ id, method, permission: access.permission });
     }
   }
 }
@@ -410,6 +424,9 @@ export function buildServer(options: {
   let closed: Promise<void> | undefined;
   return Object.freeze<HttpServer>({
     listen: async ({ host, port }) => {
+      // A name can stand for two addresses, and Fastify then opens a second server that the
+      // shutdown does not see.
+      if (isIP(host) === 0) throw new Error('The host to listen on is an IP address');
       await app.listen({ host, port });
       return (app.server.address() as AddressInfo).port;
     },

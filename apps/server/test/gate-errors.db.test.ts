@@ -65,7 +65,10 @@ async function serving(work: (tx: TenantTx) => Promise<unknown>, limits: Partial
             }),
           ),
       },
-      policy: { authorize: () => Promise.resolve({ allowed: true, reason: 'test' }) },
+      policy: {
+        assertServes: () => undefined,
+        authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
+      },
       db,
       log: () => undefined,
     },

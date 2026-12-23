@@ -297,6 +297,51 @@ const noConsole = {
     ],
   },
 };
+// The organization tree is the authorization scope: `app.org_node` is written by its service alone,
+// which checks the rules and records the change. Reading is free. A rule of its own, so that it
+// stands beside the `no-restricted-syntax` lists above and replaces none. Not seen: a table name
+// that arrives in a variable or through `sql.table`. Proven by
+// scripts/ci/__tests__/tree-writes-lint.test.ts.
+const TREE_WRITE =
+  'Only packages/organization writes app.org_node: call its commands (packages/organization/README.md).';
+const TREE_TABLE = String.raw`/^(app\.)?org_node($|\s)/`;
+const TREE_STATEMENT = String.raw`/\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(\s+TABLE)?)\s+(ONLY\s+)?("?app"?\.)?"?org_node\b/i`;
+const TREE_CALL =
+  'CallExpression[callee.property.name=/^(insertInto|replaceInto|updateTable|deleteFrom|mergeInto)$/]';
+const TREE_SELECTORS = [
+  `${TREE_CALL} > Literal.arguments[value=${TREE_TABLE}]`,
+  `${TREE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${TREE_TABLE}]`,
+  `Literal[value=${TREE_STATEMENT}]`,
+  `TemplateElement[value.raw=${TREE_STATEMENT}]`,
+];
+const treeWrites = {
+  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  ignores: [
+    'packages/organization/**',
+    // The seed and the leak gate, which write rows of their own.
+    'packages/testing/src/fixture/db-sink.ts',
+    'packages/testing/src/leak-gate/**',
+    '{apps/*,packages/*,modules/*}/test/**',
+    '**/*.test.ts',
+  ],
+  plugins: {
+    tree: {
+      rules: {
+        'no-write': {
+          meta: { type: 'problem', schema: [] },
+          create: (context) =>
+            Object.fromEntries(
+              TREE_SELECTORS.map((selector) => [
+                selector,
+                (node) => context.report({ node, message: TREE_WRITE }),
+              ]),
+            ),
+        },
+      },
+    },
+  },
+  rules: { 'tree/no-write': 'error' },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -334,6 +379,7 @@ export default defineConfig(
   serverImports,
   fakeServers,
   noConsole,
+  treeWrites,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

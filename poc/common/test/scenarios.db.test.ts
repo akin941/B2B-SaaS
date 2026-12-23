@@ -130,7 +130,7 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
     modelProfile: 'assistant-default',
     limits: {
       maxSteps: scenario.limits.maxSteps,
-      maxToolCalls: 50,
+      maxToolCalls: scenario.limits.maxToolCalls,
       timeoutMs: scenario.limits.timeoutMs,
       maxCostUsd: 0,
     },

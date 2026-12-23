@@ -4,8 +4,9 @@
  * get is tried here as well.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { expectedTables } from '../src/better-auth/library.ts';
-import { openTestDatabase, type TestDatabase } from './support/database.ts';
+import type { AuthDb } from '@aibos/db/bootstrap';
+import { expectedSchema, type LibraryConfig } from '../src/better-auth/library.ts';
+import { openTestDatabase, QUICK_HASHING, type TestDatabase } from './support/database.ts';
 
 let database: TestDatabase;
 beforeAll(async () => {
@@ -15,38 +16,91 @@ afterAll(async () => {
   await database.close();
 });
 
+/** The config decides nothing about tables; the options made of it are the ones the port uses. */
+const CONFIG: LibraryConfig = {
+  db: {} as AuthDb,
+  ...{ secret: '', origin: 'https://app.example.test', secureCookies: true, absoluteSeconds: 60 },
+  hashing: QUICK_HASHING,
+  mayOpenSession: () => Promise.resolve(false),
+};
+/** What our migration has on purpose beyond what the library makes. Nothing else may differ. */
+const ADDITIONS = [
+  // One account is one way to sign in: a second row for it could carry another password.
+  'unique account(providerId,accountId)',
+];
 const TYPES: Readonly<Record<string, string>> = {
-  string: 'text',
+  text: 'string',
   boolean: 'boolean',
-  date: 'timestamp with time zone',
+  'timestamp with time zone': 'date',
 };
 
-/** `table.column type [NOT NULL]`, of the database. */
+/** The facts `expectedSchema` states, of the database. */
 async function actual(): Promise<string[]> {
-  const { rows } = await database.superuser.query<{ line: string }>(
-    `SELECT format('%s.%s %s%s', c.relname, a.attname, format_type(a.atttypid, a.atttypmod),
-                   CASE WHEN a.attnotnull THEN ' NOT NULL' END) AS line
-     FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
-     WHERE c.relnamespace = 'auth'::regnamespace AND c.relkind IN ('r', 'p')
-       AND a.attnum > 0 AND NOT a.attisdropped`,
+  const { rows } = await database.superuser.query<{ fact: string; type: string | null }>(
+    `WITH tables AS (
+       SELECT oid, relname FROM pg_class
+       WHERE relnamespace = 'auth'::regnamespace AND relkind IN ('r', 'p', 'v', 'm', 'f')
+     ), columns AS (
+       SELECT t.oid, t.relname, a.attnum, a.attname, a.attnotnull,
+              format_type(a.atttypid, a.atttypmod) AS type
+       FROM tables t JOIN pg_attribute a ON a.attrelid = t.oid
+       WHERE a.attnum > 0 AND NOT a.attisdropped
+     ), names AS (
+       SELECT c.oid AS id, c.conrelid, c.contype, c.confrelid, c.confdeltype, c.confupdtype,
+              c.convalidated AND c.conenforced AS holds,
+              (SELECT string_agg(attname, ',' ORDER BY n) FROM unnest(c.conkey)
+                 WITH ORDINALITY k(num, n) JOIN columns ON oid = c.conrelid AND attnum = num) AS own,
+              (SELECT string_agg(attname, ',' ORDER BY n) FROM unnest(c.confkey)
+                 WITH ORDINALITY k(num, n) JOIN columns ON oid = c.confrelid AND attnum = num) AS other
+       FROM pg_constraint c WHERE c.conrelid IN (SELECT oid FROM tables) AND c.contype <> 'n'
+     )
+     SELECT format('column %s.%s * %s', relname, attname,
+                   CASE WHEN attnotnull THEN 'NOT NULL' END) AS fact, type FROM columns
+     UNION ALL
+     SELECT CASE contype
+              WHEN 'p' THEN format('primary key %s(%s)', t.relname, own)
+              WHEN 'u' THEN format('unique %s(%s)', t.relname, own)
+              WHEN 'f' THEN format('reference %s(%s) to %s(%s) on delete %s%s', t.relname, own,
+                confrelid::regclass::text, other,
+                CASE confdeltype WHEN 'c' THEN 'cascade' WHEN 'a' THEN 'no action'
+                                 ELSE confdeltype::text END,
+                CASE WHEN confupdtype <> 'a' OR NOT holds THEN ' and more' END)
+              ELSE format('constraint %s on %s', contype, t.relname) END, NULL
+     FROM names JOIN tables t ON t.oid = conrelid
+     UNION ALL
+     -- Those behind a constraint are its own. A partial, invalid or computed one is another fact.
+     SELECT format('%s %s(%s)%s', CASE WHEN i.indisunique THEN 'unique index' ELSE 'index' END,
+                   t.relname, string_agg(coalesce(a.attname, '?'), ',' ORDER BY n),
+                   CASE WHEN i.indpred IS NOT NULL OR NOT i.indisvalid THEN ' in part' END), NULL
+     FROM pg_index i JOIN tables t ON t.oid = i.indrelid
+     CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY k(num, n)
+     LEFT JOIN columns a ON a.oid = t.oid AND a.attnum = num
+     WHERE NOT EXISTS (SELECT FROM pg_constraint c WHERE c.conindid = i.indexrelid
+                         AND c.contype IN ('p', 'u'))
+     GROUP BY i.indexrelid, i.indisunique, i.indisvalid, i.indpred, t.relname`,
   );
-  return rows.map(({ line }) => line).sort();
-}
-const expected = () =>
-  [...expectedTables()]
-    .flatMap(([table, columns]) =>
-      [...columns].map(([column, { type, notNull }]) => {
-        const known = TYPES[type];
-        if (known === undefined) throw new Error(`${table}.${column}: unknown type ${type}`);
-        return `${table}.${column} ${known}${notNull ? ' NOT NULL' : ''}`;
-      }),
-    )
+  const plain = (text: string) => text.replace(/auth\."?(\w+)"?\(/, '$1(');
+  return rows
+    .map(({ fact, type }) => plain(fact.replace('*', TYPES[type ?? ''] ?? String(type))).trim())
     .sort();
+}
+const expected = () => [...expectedSchema(CONFIG), ...ADDITIONS].sort();
 
 describe('the tables of the library', () => {
-  it('are the ones this version expects, column by column', async () => {
-    expect(expected().length).toBeGreaterThan(30);
-    expect(await actual()).toEqual(expected());
+  it('are the ones it makes with our options, and what we added by name', async () => {
+    const facts = expected();
+    for (const fact of [
+      'unique session(token)',
+      'unique user(email)',
+      'index session(userId)',
+      'primary key account(id)',
+      'reference session(userId) to user(id) on delete cascade',
+    ]) {
+      expect(facts).toContain(fact);
+    }
+    expect(await actual()).toEqual(facts);
+    // Every addition is one: the library does not make it by itself.
+    for (const fact of ADDITIONS) expect(expectedSchema(CONFIG)).not.toContain(fact);
   });
 
   it.each([
@@ -56,6 +110,26 @@ describe('the tables of the library', () => {
     ['a column that may be empty', 'ALTER TABLE auth."session" ALTER COLUMN "token" DROP NOT NULL'],
     ['a missing table', 'DROP TABLE auth."verification"'],
     ['a table too many', 'CREATE TABLE auth."organization" ("id" text)'],
+    ['tokens that may repeat', 'ALTER TABLE auth."session" DROP CONSTRAINT session_token_key'],
+    ['addresses that may repeat', 'ALTER TABLE auth."user" DROP CONSTRAINT user_email_key'],
+    ['accounts that may repeat', 'ALTER TABLE auth."account" DROP CONSTRAINT account_provider_key'],
+    [
+      'sessions that outlive their user',
+      'ALTER TABLE auth."session" DROP CONSTRAINT "session_userId_fkey"',
+    ],
+    [
+      'a reference that refuses instead of deleting',
+      `ALTER TABLE auth."session" DROP CONSTRAINT "session_userId_fkey",
+         ADD FOREIGN KEY ("userId") REFERENCES auth."user" ("id")`,
+    ],
+    ['a missing key', 'ALTER TABLE auth."account" DROP CONSTRAINT account_pkey'],
+    ['a missing index', 'DROP INDEX auth."session_userId_idx"'],
+    [
+      'uniqueness for some rows only',
+      `ALTER TABLE auth."session" DROP CONSTRAINT session_token_key;
+       CREATE UNIQUE INDEX ON auth."session" ("token") WHERE "userAgent" = ''`,
+    ],
+    ['a check of its own', `ALTER TABLE auth."user" ADD CHECK ("name" = '')`],
   ])('are not with %s', async (_, change) => {
     await database.superuser.query('BEGIN');
     try {

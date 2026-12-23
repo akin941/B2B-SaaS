@@ -27,6 +27,8 @@ describe('what signing in reads from the environment', () => {
       allowInsecureLoopback: false,
       idleTimeoutMs: 12 * 60 * 60_000,
       absoluteTimeoutMs: 7 * 24 * 60 * 60_000,
+      maxParallelHashes: 2,
+      hashWaitMs: 3_000,
     });
     const changed = load({
       ...good,
@@ -45,6 +47,11 @@ describe('what signing in reads from the environment', () => {
     [{ AUTH_ORIGIN: '' }, 'AUTH_ORIGIN is missing'],
     [{ AUTH_ORIGIN: 'app.example.test' }, 'AUTH_ORIGIN is not valid'],
     [{ AUTH_ALLOW_INSECURE_LOOPBACK: 'yes' }, 'AUTH_ALLOW_INSECURE_LOOPBACK is not valid'],
+    [{ AUTH_ORIGIN: 'http://app.example.test' }, 'AUTH_ORIGIN must be https'],
+    [{ AUTH_ORIGIN: 'https://app.example.test/x' }, 'AUTH_ORIGIN is not a plain origin'],
+    [{ AUTH_SESSION_ABSOLUTE_MINUTES: '5' }, 'AUTH_SESSION_IDLE_MINUTES is above'],
+    [{ AUTH_MAX_PARALLEL_HASHES: '0' }, 'AUTH_MAX_PARALLEL_HASHES is not valid'],
+    [{ AUTH_HASH_WAIT_MS: '60000' }, 'AUTH_HASH_WAIT_MS is not valid'],
     [{ AUTH_SESSION_IDLE_MINUTES: '0' }, 'AUTH_SESSION_IDLE_MINUTES is not valid'],
   ])('refuses %j', (change, message) => {
     expect(() => load({ ...good, ...change })).toThrow(message);

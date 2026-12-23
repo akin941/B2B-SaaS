@@ -2,7 +2,6 @@
 import { newId } from '@aibos/contracts';
 import type { AuthDb } from '@aibos/db/bootstrap';
 import { Secret } from '@aibos/config';
-import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createUser,
@@ -12,11 +11,16 @@ import {
   type Accounts,
   type AuthPort,
 } from '../src/index.ts';
+import * as identity from '../src/index.ts';
 import { createBetterAuthPort } from '../src/better-auth/index.ts';
+import { linkIdentity } from '../src/users.ts';
 import {
+  failing,
   openTestDatabase,
+  QUICK_HASHING,
   randomEmail,
   randomPassword,
+  testSettings,
   type TestDatabase,
 } from './support/database.ts';
 
@@ -28,10 +32,8 @@ let accounts: Accounts;
 beforeAll(async () => {
   database = await openTestDatabase();
   db = database.auth;
-  auth = await createBetterAuthPort(db, {
-    secret: new Secret(randomBytes(32).toString('hex')),
-    ...{ origin: 'https://app.example.test', allowInsecureLoopback: false },
-    ...{ idleTimeoutMs: 60_000, absoluteTimeoutMs: 600_000 },
+  auth = await createBetterAuthPort(db, testSettings(), {
+    hashing: QUICK_HASHING,
   });
   accounts = { db, auth };
 });
@@ -56,24 +58,6 @@ const credentials = async (email: string): Promise<{ id: string; accounts: numbe
     )
   ).rows;
 
-/** `db` whose nth transaction ends in `failure`: before it began, or after it was committed. */
-function failing(nth: number, when: 'before' | 'after', failure: Error, last = nth): AuthDb {
-  let calls = 0;
-  const wrap = async <T>(run: () => Promise<T>): Promise<T> => {
-    calls += 1;
-    const fails = calls >= nth && calls <= last;
-    if (fails && when === 'before') throw failure;
-    const result = await run();
-    if (fails) throw failure;
-    return result;
-  };
-  return {
-    withAuthTx: (fn) => wrap(() => db.withAuthTx(fn)),
-    withUserTx: (id, fn) => wrap(() => db.withUserTx(id, fn)),
-    ping: () => db.ping(),
-    close: () => db.close(),
-  };
-}
 const lost = () => new Error('the connection was lost');
 
 describe('making a person', () => {
@@ -119,7 +103,7 @@ describe('making a person', () => {
   // The person's transaction is the second: the first looks the address up.
   it('takes the credential back when the person could not be written', async () => {
     const [wanted, failure] = [input(), lost()];
-    const own = { auth, db: failing(2, 'before', failure) };
+    const own = { auth, db: failing(db, 2, 'before', failure) };
     await expect(provisionUser(own, wanted)).rejects.toBe(failure);
     expect(await person(wanted.email)).toBeUndefined();
     expect(await credentials(wanted.email)).toEqual([]);
@@ -131,14 +115,14 @@ describe('making a person', () => {
 
   it('finds the person whose commit went unanswered, instead of making one again', async () => {
     const wanted = input();
-    const user = await provisionUser({ auth, db: failing(2, 'after', lost()) }, wanted);
+    const user = await provisionUser({ auth, db: failing(db, 2, 'after', lost()) }, wanted);
     expect(user).toEqual(await person(wanted.email));
     expect(await canSignIn(wanted)).toBe(true);
   });
 
   it('leaves a credential that is nobody’s when nothing answers any more', async () => {
     const [wanted, failure] = [input(), lost()];
-    const own = { auth, db: failing(2, 'before', failure, Infinity) };
+    const own = { auth, db: failing(db, 2, 'before', failure, Infinity) };
     await expect(provisionUser(own, wanted)).rejects.toBe(failure);
     expect(await credentials(wanted.email)).toHaveLength(1);
     expect(await person(wanted.email)).toBeUndefined();
@@ -149,7 +133,7 @@ describe('making a person', () => {
     const [wanted, failure] = [input(), lost()];
     const own = {
       auth: { ...auth, deleteCredential: () => Promise.reject(new Error('neither')) },
-      db: failing(2, 'before', failure),
+      db: failing(db, 2, 'before', failure),
     };
     await expect(provisionUser(own, wanted)).rejects.toBe(failure);
     expect(await canSignIn(wanted)).toBe(false);
@@ -190,10 +174,8 @@ describe('making a person', () => {
   it('leaves no credential of which only the first half was written', async () => {
     const [wanted, failure] = [input(), lost()];
     // The look-up of the address, the user, the account.
-    const own = await createBetterAuthPort(failing(3, 'before', failure), {
-      secret: new Secret(randomBytes(32).toString('hex')),
-      ...{ origin: 'https://app.example.test', allowInsecureLoopback: false },
-      ...{ idleTimeoutMs: 60_000, absoluteTimeoutMs: 600_000 },
+    const own = await createBetterAuthPort(failing(db, 3, 'before', failure), testSettings(), {
+      hashing: QUICK_HASHING,
     });
     await expect(own.createCredential(wanted)).rejects.toBe(failure);
     expect(await credentials(wanted.email)).toEqual([]);
@@ -222,24 +204,49 @@ describe('a person without a way to sign in', () => {
 
   it('keeps no credential when the link could not be written, and one when it was', async () => {
     const [refused, unanswered, failure] = [await half(), await half(), lost()];
-    const before = { auth, db: failing(2, 'before', failure) };
+    const before = { auth, db: failing(db, 2, 'before', failure) };
     await expect(finishUser(before, refused.user.id, refused.password)).rejects.toBe(failure);
     expect(await credentials(refused.email)).toEqual([]);
     expect(await canSignIn(refused)).toBe(false);
 
-    const after = { auth, db: failing(2, 'after', failure) };
+    const after = { auth, db: failing(db, 2, 'after', failure) };
     const user = await finishUser(after, unanswered.user.id, unanswered.password);
     expect(user).toEqual({ ...unanswered.user, version: 2 });
     expect(await canSignIn(unanswered)).toBe(true);
   });
 
-  it('is made with an identity in one statement, or refused for one that is taken', async () => {
-    const identity = { issuer: 'https://issuer.example.test', subject: newId() };
-    const make = (change: object = {}) =>
-      db.withAuthTx((tx) => createUser(tx, { ...input(), identity, ...change }));
-    await make();
-    await expect(make()).rejects.toMatchObject({ code: 'CONFLICT', params: { field: 'identity' } });
-    const empty = make({ identity: { ...identity, subject: '' } });
+  it('is made with a credential in one statement, or refused for one that is taken', async () => {
+    const wanted = input();
+    const credential = {
+      ...{ issuer: 'https://issuer.example.test', subject: newId() },
+      email: wanted.email,
+    };
+    const make = (email: string, change: object = {}) =>
+      db.withAuthTx((tx) =>
+        createUser(tx, { ...wanted, email, credential: { ...credential, email, ...change } }),
+      );
+    await make(wanted.email);
+    const taken = make(randomEmail());
+    await expect(taken).rejects.toMatchObject({ code: 'CONFLICT', params: { field: 'identity' } });
+    const empty = make(randomEmail(), { subject: '' });
     await expect(empty).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    const foreign = make(randomEmail(), { email: wanted.email });
+    await expect(foreign).rejects.toMatchObject({ params: { field: 'email' } });
+  });
+
+  it('does not get the credential of another address', async () => {
+    const [victim, attacker] = [await half(), input()];
+    const credential = await auth.createCredential(attacker);
+    const cross = linkIdentity(db, victim.user.id, credential);
+    await expect(cross).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { field: 'email' },
+    });
+    expect(await canSignIn(attacker)).toBe(false);
+    // The package offers no such link at all, and the right one still works.
+    expect(Object.keys(identity)).not.toContain('linkIdentity');
+    expect(Object.keys(identity)).toEqual(expect.arrayContaining(['provisionUser', 'finishUser']));
+    await finishUser(accounts, victim.user.id, victim.password);
+    expect(await canSignIn(victim)).toBe(true);
   });
 });

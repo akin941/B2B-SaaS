@@ -11,49 +11,87 @@ export interface RateLimit {
 }
 
 export interface SignInLimits {
-  readonly perIp: RateLimit;
+  /** Of one client for one address. */
+  readonly perPair: RateLimit;
+  /** Of all clients together for one address. */
   readonly perEmail: RateLimit;
+  /** Of one client for all addresses. */
+  readonly perIp: RateLimit;
 }
 
-/** Many people can share an office's address; few mistype their own password ten times. */
+const WINDOW_MS = 15 * 60_000;
+/** Few mistype their own password ten times; an office shares one address of the network. */
 export const DEFAULT_SIGN_IN_LIMITS: SignInLimits = {
-  perIp: { max: 50, windowMs: 15 * 60_000 },
-  perEmail: { max: 10, windowMs: 15 * 60_000 },
+  perPair: { max: 10, windowMs: WINDOW_MS },
+  perEmail: { max: 100, windowMs: WINDOW_MS },
+  perIp: { max: 50, windowMs: WINDOW_MS },
 };
 
-/** Keys kept at most. Beyond it the oldest go, so that nobody can fill the memory. */
+/** Keys kept at most, of each kind. */
 const MAX_KEYS = 100_000;
 
-class Counter {
+interface Window {
+  count: number;
+  readonly until: number;
+}
+
+/**
+ * Its memory is bounded: with `maxKeys` keys the oldest one that is below its limit goes. One that
+ * has reached it never does, or whoever is locked out could be freed by making enough others. If
+ * all have, nobody new is let in; that takes `maxKeys` times `max` password hashes in one window.
+ */
+export class Counter {
   readonly #limit: RateLimit;
-  readonly #windows = new Map<string, { count: number; readonly until: number }>();
+  readonly #maxKeys: number;
+  readonly #windows = new Map<string, Window>();
 
-  constructor(limit: RateLimit) {
+  constructor(limit: RateLimit, maxKeys = MAX_KEYS) {
     this.#limit = limit;
+    this.#maxKeys = maxKeys;
   }
 
-  /** Counts one, and says whether it is within the limit. */
-  take(key: string): boolean {
-    const now = Date.now();
-    let window = this.#windows.get(key);
-    if (!window || window.until <= now) {
-      this.#windows.delete(key);
-      window = { count: 0, until: now + this.#limit.windowMs };
-      this.#windows.set(key, window);
-      // In the order they began, which is the order they end.
-      for (const [old, { until }] of this.#windows) {
-        if (until > now && this.#windows.size <= MAX_KEYS) break;
-        this.#windows.delete(old);
-      }
-    }
-    if (window.count >= this.#limit.max) return false;
-    window.count += 1;
-    return true;
+  get size(): number {
+    return this.#windows.size;
   }
 
-  giveBack(key: string): void {
+  /** Whether another one would be within the limit. Counts and keeps nothing. */
+  allows(key: string): boolean {
+    this.#forgetOver();
     const window = this.#windows.get(key);
-    if (window && window.count > 0) window.count -= 1;
+    if (window) return window.count < this.#limit.max;
+    return this.#windows.size < this.#maxKeys || this.#oldestOpen() !== undefined;
+  }
+
+  /** Counts one that `allows` has just let through, and returns what takes it back. */
+  take(key: string): () => void {
+    let counted = this.#windows.get(key);
+    if (!counted) {
+      const old = this.#windows.size < this.#maxKeys ? undefined : this.#oldestOpen();
+      if (old !== undefined) this.#windows.delete(old);
+      counted = { count: 0, until: Date.now() + this.#limit.windowMs };
+      this.#windows.set(key, counted);
+    }
+    const mine = counted;
+    mine.count += 1;
+    return () => {
+      mine.count -= 1;
+      // Not another window that has begun under the same key meanwhile.
+      if (mine.count === 0 && this.#windows.get(key) === mine) this.#windows.delete(key);
+    };
+  }
+
+  /** In the order they began, which is the order they end. */
+  #forgetOver(): void {
+    const now = Date.now();
+    for (const [key, { until }] of this.#windows) {
+      if (until > now) break;
+      this.#windows.delete(key);
+    }
+  }
+
+  #oldestOpen(): string | undefined {
+    for (const [key, { count }] of this.#windows) if (count < this.#limit.max) return key;
+    return undefined;
   }
 }
 
@@ -94,26 +132,32 @@ function groupsOf(address: string): number[] {
 }
 
 export class SignInLimiter {
-  readonly #ips: Counter;
+  readonly #pairs: Counter;
   readonly #emails: Counter;
+  readonly #ips: Counter;
 
-  constructor({ perIp, perEmail }: SignInLimits) {
-    this.#ips = new Counter(perIp);
+  constructor({ perPair, perEmail, perIp }: SignInLimits) {
+    this.#pairs = new Counter(perPair);
     this.#emails = new Counter(perEmail);
+    this.#ips = new Counter(perIp);
   }
 
   /**
    * Counts an attempt before it is made, so that many at once cannot pass together. `undefined`
-   * when there were too many; otherwise what to call when it was no failure after all, because only
+   * when there were too many, and then it leaves no trace: every key that is kept has cost its
+   * maker a password hash. Otherwise what to call when it was no failure after all, because only
    * failures count.
    */
   attempt(ip: string, email: string | undefined): (() => void) | undefined {
     const client = clientKey(ip);
-    if (!this.#ips.take(client)) return undefined;
-    if (email !== undefined && !this.#emails.take(email)) return undefined;
+    const counters: [Counter, string][] = [[this.#ips, client]];
+    if (email !== undefined) {
+      counters.push([this.#emails, email], [this.#pairs, `${client} ${email}`]);
+    }
+    if (!counters.every(([counter, key]) => counter.allows(key))) return undefined;
+    const takeBack = counters.map(([counter, key]) => counter.take(key));
     return () => {
-      this.#ips.giveBack(client);
-      if (email !== undefined) this.#emails.giveBack(email);
+      for (const undo of takeBack) undo();
     };
   }
 }

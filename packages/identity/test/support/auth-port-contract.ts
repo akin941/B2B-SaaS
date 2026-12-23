@@ -135,7 +135,7 @@ export function describeAuthPort(name: string, open: () => Promise<AuthPortHarne
       expect(await later(absolute + 1000, () => verify(cookie))).toBeNull();
 
       const [unused, just] = [await signedIn(email, password), await signedIn(email, password)];
-      expect(await later(idle - 10_000, () => verify(just.cookie))).toEqual(just.session);
+      expect(await later(idle * 0.9, () => verify(just.cookie))).toEqual(just.session);
       expect(await later(idle + 1000, () => verify(unused.cookie))).toBeNull();
       // For good, also for a clock that is set back.
       expect(await verify(unused.cookie)).toBeNull();
@@ -197,10 +197,28 @@ export function describeAuthPort(name: string, open: () => Promise<AuthPortHarne
       expect((await attempt(known.email, known.password)).ok).toBe(true);
     });
 
+    it('refuses what is no address, password or client the same way, without a throw', async () => {
+      const { email, password } = await person();
+      const good = { email, password: password.reveal(), clientIp: clientIp() };
+      const signIn = (input: unknown) => harness.accounts.auth.signIn(input as typeof good);
+      for (const field of Object.keys(good)) {
+        for (const wrong of [undefined, null, 7, true, {}, [good.email], () => 'x']) {
+          const result = await signIn({ ...good, [field]: wrong });
+          expect(result, `${field}: ${typeof wrong}`).toStrictEqual({ ok: false });
+        }
+      }
+      for (const cookie of [null, 7, {}, ['a=b']]) {
+        expect(await verify(cookie as unknown as string)).toBeNull();
+      }
+      expect((await signIn(good)).ok).toBe(true);
+    });
+
     it('opens no session for a credential that is nobody’s', async () => {
       const { auth, db } = harness.accounts;
       const [email, password] = [randomEmail(), randomPassword()];
-      const identity = await auth.createCredential({ email, password });
+      const { issuer, subject, ...rest } = await auth.createCredential({ email, password });
+      expect(rest).toEqual({ email });
+      const identity = { issuer, subject };
       expect(await attempt(email, password)).toEqual({ ok: false });
       // Nor did trying make a person.
       const session = { ...identity, sessionRef: 'x', expiresAt: new Date() };

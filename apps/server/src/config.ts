@@ -58,7 +58,7 @@ export const ApiEnv = z.object({
   DB_USER: z.string().min(1),
   DB_PASSWORD: secret(),
   DB_TRANSACTION_TIMEOUT_MS: integer(1_000, 600_000).default(60_000),
-  /** Read, and required, before anything uses it: A1-04b opens the auth port with it. */
+  /** Required and checked before anything uses it: A1-04b opens the auth port with it. */
   ...AuthEnv,
   // An address, not a name: a name can stand for several.
   HTTP_HOST: z

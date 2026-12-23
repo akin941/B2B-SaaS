@@ -1,7 +1,8 @@
 // Auth port, users, memberships, service identities and delegation.
 export { finishUser, provisionUser, setUserStatus, type Accounts } from './accounts.ts';
-export type { AuthPort, SignInResult, VerifiedSession } from './auth-port.ts';
-export { AuthEnv, authSettings, type AuthSettings } from './config.ts';
+export type { AuthPort, Credential, SignInResult, VerifiedSession } from './auth-port.ts';
+export { AuthConfigError, AuthEnv, authSettings, type AuthSettings } from './config.ts';
+export { AuthBusyError } from './hash-slots.ts';
 export {
   createMembership,
   listMembershipsForUser,
@@ -14,10 +15,8 @@ export {
   createUser,
   findUserByEmail,
   findUserByIdentity,
-  linkIdentity,
   normalizeEmail,
   resolveUser,
-  type Identity,
   type NewUser,
   type User,
   type UserStatus,

@@ -2,13 +2,16 @@
  * The server as a process of its own: what each mode starts with, what it refuses, and how it ends.
  */
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   constants,
   mkdtempSync,
   openSync,
   readFileSync,
   rmSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { connect } from 'node:net';
@@ -113,6 +116,11 @@ let scratch: ScratchDb;
 const directory = mkdtempSync(join(tmpdir(), 'server-'));
 /** A read of it blocks for good: who starts beside it has not opened it. */
 const pipe = join(directory, 'owner-password');
+const filler = join(directory, 'filler');
+writeFileSync(filler, 'a'.repeat(40));
+const open = join(directory, 'open');
+writeFileSync(open, randomBytes(32).toString('hex'));
+chmodSync(open, 0o666);
 
 beforeAll(async () => {
   scratch = await createScratchDatabase();
@@ -234,6 +242,21 @@ describe('api', () => {
       'with a secret of the sessions that is not there',
       () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: join(directory, 'absent') }),
       /AUTH_SECRET_FILE names a file that cannot be read/,
+    ],
+    [
+      'with a secret of the sessions that is a filler',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: filler }),
+      /AUTH_SECRET must have at least 8 different characters/,
+    ],
+    [
+      'with a secret of the sessions that others can write',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: open }),
+      /AUTH_SECRET_FILE names a file that others than its owner can write/,
+    ],
+    [
+      'with cookies that would travel in the clear',
+      () => ({ ...apiEnv(scratch.name), AUTH_ORIGIN: 'http://app.example.test' }),
+      /AUTH_ORIGIN must be https/,
     ],
     [
       'with the secret as a plain value',

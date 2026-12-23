@@ -6,7 +6,6 @@ Kişiler (`app.app_user`) ve üyelikler (`app.membership`). Karar ve kabul edile
 |---|---|
 | `findUserByIdentity`, `findUserByEmail`, `createUser` | `AuthTx`; kimsenin adlandırılması gerekmez |
 | `resolveUser` | `AuthDb` ve doğrulanmış oturum; yalnız etkin kişinin kimliğini verir, hiçbir şey oluşturmaz |
-| `linkIdentity` | `AuthDb`; kendi transaction'ını o kişi için açar, çünkü veritabanı başkasını değiştirmez |
 | `provisionUser`, `finishUser`, `setUserStatus` | `Accounts` (`AuthDb` ve `AuthPort`): kişi ile giriş yolunu birlikte değiştirir |
 | `listMembershipsForUser` | `AuthDb`; yalnız etkin kişi, etkin tenant, etkin ve `internal` üyelik |
 | `createMembership`, `setMembershipStatus` | `TenantTx`; üyelik silinmez, `inactive` olur |
@@ -30,7 +29,7 @@ const session = await auth.verifySession(cookieHeader); // her istekte; önbelle
 const userId = session && (await resolveUser(authDb, session));
 ```
 
-- **Reddedilen promise "giriş yok" demek değildir:** veritabanı cevap vermedi demektir. `null` ve `{ ok: false }` yalnız gerçek rettir.
+- **Reddedilen promise "giriş yok" demek değildir:** veritabanı cevap vermedi demektir. `null` ve `{ ok: false }` yalnız gerçek rettir. `AuthBusyError` (`UNAVAILABLE`): aynı anda çok fazla parola denetleniyor, sonra yeniden denenebilir.
 - `setCookies` ve `clearCookies` olduğu gibi gönderilir; port hiçbir cookie'yi kendisi yazmaz.
 - `clientIp` güvenilen proxy'den çözülmüş adrestir. Adres olmayan değerler tek bir sayacı paylaşır.
 - Açık bir transaction içinde çağrılmaz (`NestedTenantTxError`).
@@ -38,11 +37,13 @@ const userId = session && (await resolveUser(authDb, session));
 
 | Ayar (`AuthEnv`) | Anlamı | Varsayılan |
 |---|---|---|
-| `AUTH_SECRET_FILE` | cookie'leri imzalayan sırrın dosyası, en az 32 karakter | zorunlu |
+| `AUTH_SECRET_FILE` | cookie'leri imzalayan sırrın dosyası; en az 32 karakter, en az 8 farklı karakter, sahibinden başkası yazamaz | zorunlu |
 | `AUTH_ORIGIN` | tarayıcının gördüğü adres, yolsuz: `https://…` | zorunlu |
 | `AUTH_ALLOW_INSECURE_LOOPBACK` | `true`: yalnız geliştirmede, loopback `http` adresi | `false` |
 | `AUTH_SESSION_IDLE_MINUTES` | kullanılmayan oturumun ömrü | 720 |
 | `AUTH_SESSION_ABSOLUTE_MINUTES` | oturumun en uzun ömrü | 10080 |
+| `AUTH_MAX_PARALLEL_HASHES` | süreçte aynı anda hesaplanan parola özeti; her biri 128 MiB | 2 |
+| `AUTH_HASH_WAIT_MS` | özet sırası için en uzun bekleme | 3000 |
 
 `BETTER_AUTH_` ile başlayan bir ortam değişkeni varsa port açılmaz: kütüphane onu koddaki ayardan üstün tutar.
 

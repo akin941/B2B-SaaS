@@ -14,7 +14,7 @@ ADR-0014, Better Auth seçiminin M1'in başında kısa bir denemeyle doğrulanma
 **Öneri: kabul.** `better-auth` 1.7.31 yalnız e-posta ve parola ile, `AuthPort`'un arkasında kullanılır. İncelenen kaynaklarda bu sürümü etkileyen açık bir advisory bulunmadı; GitHub'ın kendi advisory listesine bu makineden ulaşılamadı ([doğrulanamayanlar](#doğrulanamayanlar)).
 
 1. **Port** (`packages/identity/src/auth-port.ts`) kütüphanenin hiçbir tipini taşımaz. Kütüphaneyi yalnız `packages/identity/src/better-auth/` içe aktarır (sınır kuralı `auth-library-restricted`); o klasör de yalnız beş girişini kullanabilir: veritabanı açan veya migration yapan giriş yasaktır (`auth-library-entries`). Bağdaştırıcı ayrı bir giriştir (`@aibos/identity/better-auth`) ve yalnız `apps/server` kullanabilir.
-2. **Veritabanına tek yol giriş öncesi kapıdır.** Kütüphaneye havuz, bağlantı metni veya Kysely nesnesi verilmez; bağdaştırıcı arayüzünü biz yazdık. Her işlem Kysely ile kurulan tek deyimdir ve kendi `withAuthTx` transaction'ında çalışır. Bilinmeyen tablo, sütun, operatör ve koşulsuz değişiklik reddedilir. Parola özeti transaction dışında hesaplanır.
+2. **Veritabanına tek yol giriş öncesi kapıdır.** Kütüphaneye havuz, bağlantı metni veya Kysely nesnesi verilmez; bağdaştırıcı arayüzünü biz yazdık. Her işlem Kysely ile kurulan tek deyimdir ve kendi `withAuthTx` transaction'ında çalışır. Bilinmeyen tablo, sütun, operatör ve koşulsuz değişiklik reddedilir; değer olarak yalnız metin, mantıksal değer, sonlu sayı ve tarih kabul edilir (Kysely bir fonksiyonu SQL ifadesine, bir diziyi listeye çevirirdi). Parola özeti transaction dışında hesaplanır.
 3. **Kütüphane çalışırken migration yapmaz.** Şema `auth`, kütüphanenin üretecinin yazdığı SQL'in incelenmiş hâlidir. Bir test, kurulu sürümün beklediği tabloları migration'ın kurduklarıyla sütun sütun karşılaştırır: yükseltme sessizce sapamaz.
 4. **Hiçbir HTTP yolu yoktur.** Kütüphanenin istek işleyicisi dışa verilmez; kendi kayıt (sign-up) fonksiyonu da kapalıdır.
 
@@ -60,6 +60,8 @@ Yayıncının listelerindeki `sso`, `scim`, `oauth-provider`, `expo`, `electron`
 
 **Sürüm sıklığı.** 251 kararlı sürüm. Son dört ayda (2026-08-18 – 2026-12-18) 1.7 hattında 32 sürüm: ortalama dört günde bir. **Yalnız en son sürüm desteklenir** (yayıncının `SECURITY.md` dosyası): geride kalmak, yamasız kalmaktır.
 
+**Kaldırılan iki kenar.** Paket `vitest` ve `pg`'yi isteğe bağlı peer olarak adlandırır; pnpm bunları bizim kopyalarımıza bağlardı. `pnpm-workspace.yaml` ikisini kaldırır: test araçları gönderilen kodda sayılmaz ve kütüphane bir veritabanı sürücüsü yükleyemez. Bağımlılık kapısı bu biçimi yalnız kapalı listesindeki iki çift için kabul eder ([CI_GATES](../../process/CI_GATES.md)).
+
 **1.7.31.** 2026-12-18'de, kaynak kanıtıyla (provenance) yayımlandı. 18 dolaylı paket getirir (yalnız bu paketle gelenler); hepsi MIT, hiçbirinin kurulum betiği yok.
 
 ### Doğrulanamayanlar
@@ -74,14 +76,18 @@ Yayıncının listelerindeki `sso`, `scim`, `oauth-provider`, `expo`, `electron`
 | Oturum | Veritabanında. Kullanılmadan 12 saat, en çok 7 gün `[Ruling]`; ikisi de ayardır (`AUTH_SESSION_IDLE_MINUTES`, `AUTH_SESSION_ABSOLUTE_MINUTES`). Mutlak sınır kütüphanenindir, boşta kalma sınırını biz ekledik: kütüphanede ikisi birlikte yoktur. Son kullanım en çok 5 dakikada bir yazılır |
 | Cookie önbelleği | **Kapalı**: önbellekteki oturum iptalden sonra yaşardı |
 | Cookie | `__Host-session`: `HttpOnly`, `Secure`, `SameSite=Lax`, yol `/`, alan adı yok. Tarayıcı bu öneki başka biçimde kabul etmez. İçeriği rastgele belirteç ve imzadır. `Secure` yalnız `AUTH_ALLOW_INSECURE_LOOPBACK=true` **ve** loopback `http` adresiyle kalkar |
-| Sır | `AUTH_SECRET_FILE`; yoksa süreç başlamaz, 32 karakterden kısaysa port açılmaz. Değişmesi bütün oturumları bitirir |
+| Sır | `AUTH_SECRET_FILE`; yoksa, 32 karakterden kısaysa, 8'den az farklı karakter taşıyorsa (`aaaa…` gibi bir dolgu; rastgele 32 onaltılık basamakta ortalama 14 farklı karakter vardır) veya dosyasını sahibinden başkası yazabiliyorsa `api` başlamaz. Bu bir güç ölçüsü değildir: güç, sırrın rastgele üretilmesinden gelir. Değişmesi bütün oturumları bitirir |
 | Ortam değişkenleri | `BETTER_AUTH_` ile başlayan herhangi biri varsa port açılmaz. Kütüphane bunları koddan **üstün** tutar: `BETTER_AUTH_TELEMETRY` kapalı telemetriyi açar, `BETTER_AUTH_SECRETS` verdiğimiz sırrın yerine geçer |
+| Parola özeti | `node:crypto`'nun scrypt'i, OWASP'ın scrypt için en düşük ayarıyla: N=2^17, r=8, p=1, 16 bayt rastgele tuz, 32 bayt anahtar (özet başına 128 MiB). Kütüphanenin varsayılanı (N=2^14, r=16) bunun altındaydı ve biçimi parametreleri yazmazdı. **Kendi algoritmamız değildir:** standart bir fonksiyonun ayarı ve kendi sürümlü biçimimizdir (`$scrypt$v=1$ln=17,r=8,p=1$tuz$anahtar`), kütüphanenin bunun için verdiği iki fonksiyonla bağlanır. Doğrulama parametreleri kayıttan okur; bizim biçimimizde olmayan, bizden zayıf ya da aşırı bellek isteyen değer aynı iş yapıldıktan sonra reddedilir. Parametre ileride artırılabilir |
+| Eşzamanlı özet | Süreç genelinde en çok 2 (`AUTH_MAX_PARALLEL_HASHES`), sıra bekleme en çok 3 sn (`AUTH_HASH_WAIT_MS`). Dolunca port `AuthBusyError` (`UNAVAILABLE`) ile **reddeder**: `{ ok: false }` değildir ve kimsenin hanesine yazılmaz |
 | Telemetri | Açıkça kapalı; test, hiçbir istek çıkmadığını ve açılsa testin bunu göreceğini gösterir |
-| Parola | Özet kütüphanenin (scrypt, N=16384, r=16, p=1). En az 12, en çok 128 karakter: ikinci adım henüz yoktur |
-| Hız sınırı | Başarısız girişler: adres başına 15 dakikada 10, istemci başına 50 (IPv6'da /64). Kütüphaneninki yalnız kendi yollarını sınırlar, bu yüzden bizimdir. **Bellektedir: her süreç kendi sayar ve yeniden başlatınca sıfırlanır.** Birden çok süreç açılmadan önce ortak bir sayaca taşınır |
+| Parola | En az 12, en çok 128 karakter: ikinci adım henüz yoktur |
+| Hız sınırı | 15 dakikada başarısız giriş: bir istemciden bir adrese 10, bir adrese toplam 100, bir istemciden toplam 50 (istemci: IPv4 adresi veya IPv6'da /64). Altyapı hatası ve "meşgul" sayılmaz. Bellek sınırlıdır (tür başına 100.000 anahtar): yer açmak için yalnız sınırına **ulaşmamış** en eski anahtar silinir, kilitli olan hiç silinmez; hepsi kilitliyse yeni anahtar kabul edilmez. Saklanan her anahtar sahibine bir parola özetine mal olur; 128 karakterden uzun parola sayılmadan ve özetlenmeden reddedilir. Kütüphaneninki yalnız kendi yollarını sınırlar, bu yüzden bizimdir. **Bellektedir: her süreç kendi sayar ve yeniden başlatınca sıfırlanır.** Birden çok süreç açılmadan önce ortak bir sayaca taşınır |
 | Günlük | Kütüphanenin günlüğü kapalıdır; giriş hatasının nedenini yazardı. Altyapı hatası yutulmaz, çağırana gider |
 
-**Tek tip ret.** Bilinmeyen adres, yanlış parola, devre dışı kişi, ASCII dışı adres ve hız sınırı aynı `{ ok: false }` sonucunu verir. Adres bilinse de bilinmese de parola özeti bir kez hesaplanır; süre bunun ötesinde eşitlenmez (kayıtlı adres bir iki sorgu fazla yapar). Hız sınırına takılan istek özet hesaplamaz, bu yüzden daha hızlıdır.
+**Tek tip ret.** Bilinmeyen adres, yanlış parola, devre dışı kişi, ASCII dışı adres ve hız sınırı aynı `{ ok: false }` sonucunu verir. Adres bilinse de bilinmese de parola özeti bir kez hesaplanır; süre bunun ötesinde eşitlenmez. **Kalan zaman izi:** bilinmeyen adres 1, bilinen adreste yanlış parola 2, doğru parolayla devre dışı kişi 3 kısa transaction yapar. Metin olmayan girdi ve çok uzun parola hiç iş yapmadan reddedilir; bunlar adres hakkında bir şey söylemez. Hız sınırına takılan istek özet hesaplamaz, bu yüzden daha hızlıdır.
+
+**Altyapı hatası.** Başarılı bir giriş yedi transaction yapar. Herhangi birinde kesinti olursa çağıran bir ret değil hata alır, deneme kişinin hanesine yazılmaz ve açılmış oturum silinir (veritabanı hiç cevap vermiyorsa satır kalır; cookie'si kimseye verilmemiştir).
 
 **Oturumu kim açabilir.** Kütüphane oturum açmadan önce kişinin var ve etkin olduğunu sorar (`session.create.before`). Hiç kimseye ait olmayan kimlik bilgisi ve devre dışı kişi bir an için bile oturum alamaz. Her doğrulamada kişi yeniden sorulur.
 
@@ -95,6 +101,8 @@ Sahibi `app_owner`. `app_runtime` ve `PUBLIC` hiçbir yetki taşımaz, `USAGE` d
 | `auth."account"` | `SELECT`, `INSERT` |
 | `auth."session"` | `SELECT`, `INSERT`, `DELETE`; `UPDATE` yalnız `updatedAt` |
 | `auth."verification"` | yok: kullanan bir özellik açık değildir |
+
+Üretecin şemasına tek ek: `auth."account"` üzerinde `UNIQUE ("providerId", "accountId")`; ikinci bir satır başka bir parola taşıyabilirdi. Şema testi, kütüphaneye verdiğimiz seçeneklerin aynısıyla sütunları, anahtarları, tekil kısıtları, başvuruları ve index'leri karşılaştırır; bilerek eklenenler testte adıyla yazılıdır.
 
 **RLS açık ve zorlanmıştır** (`app_auth` için `true` policy; `verification` için policy yok). Daha sıkı olan seçenek budur ve bağdaştırıcı onunla çalışır. İki kazancı vardır: yanlışlıkla yetki verilen başka bir rol satır göremez; PostgreSQL, RLS olan tabloda reddettiği satırın değerlerini (belirteç, parola özeti) hata metnine yazmaz.
 
@@ -112,8 +120,10 @@ Sahibi `app_owner`. `app_runtime` ve `PUBLIC` hiçbir yetki taşımaz, `USAGE` d
 | 2 ile 3 arasında (süreç öldü) | kimseye ait olmayan kimlik bilgisi; giriş yok. 30 dakikadan eskiyse aynı adres için yenisi yapılırken **silinir**, eski parolayla devralınmaz; daha yeniyse `CONFLICT` |
 | 3 reddedildi | kimlik bilgisi geri alınır |
 | 3'ün `COMMIT` cevabı kayboldu | kimlik aranır: kişi varsa iş tamamdır, yoksa geri alınır |
+| 3'ün `COMMIT`'i, aramadan **sonra** tamamlandı | kimliği yazılı ama kimlik bilgisi silinmiş kişi; giriş yok. `provisionUser` ve `finishUser` ikisi de `CONFLICT` verir: **onaran bir yol yoktur**, elle düzeltilir. Kapalı yönde bir hatadır ve ancak kopan bağlantının arkasındaki sunucu geç commit ederse olur |
 
 - Kimliği olmayan kişi yalnız `finishUser` ile tamamlanır; giriş denemesi hiçbir zaman kişi oluşturmaz veya tamamlamaz. Adresin o kişiye ait olduğuna çağıran kefildir: e-posta doğrulaması henüz yoktur.
+- Kimlik bilgisi yalnız kendi adresindeki kişiye bağlanır: `linkIdentity` ve `createUser` adresleri karşılaştırır; `linkIdentity` paketten dışa verilmez.
 - `disabled` yapmak oturumları bitirir. Bitirilemezse hata döner ve oturumlar yine reddedilir; kişi yeniden açılmadan **önce** oturumlar bitirilir, yoksa eski oturum dirilirdi.
 
 ## Service identity bu porttan geçmez
@@ -139,7 +149,7 @@ Port yalnız insanın e-posta ve parolasını alır; `VerifiedSession` bir aktö
 | Kütüphaneye `app_auth` havuzu vermek | Kapının denetimlerini, süre sınırlarını ve deyim filtresini atlayan ikinci yol |
 | Kütüphanenin kendi hız sınırı | Yalnız kendi HTTP yollarında çalışır |
 | `auth` tablolarında RLS'i kapatmak | Tek engel yetki listesi kalırdı; hata metinleri satır değerlerini gösterirdi |
-| Oturum belirtecini özetleyerek saklamak | Kütüphane desteklemez. Belirteç tek başına yetmez: cookie sırla imzalıdır |
+| Oturum belirtecini özetleyerek saklamak | **Şimdilik alınmadı, yapılabilir:** bağdaştırıcımız yazarken ve ararken özetleyebilir. Belirteç cookie'ye ancak `AUTH_SECRET` ile dönüşür; kazancı yalnız hem veritabanını okuyan hem sırrı bilen birine karşıdır, bedeli kütüphanenin döndürmesini beklediği değeri bağdaştırıcıda değiştirmektir |
 
 ## Sonuçlar
 
@@ -150,12 +160,14 @@ Port yalnız insanın e-posta ve parolasını alır; `VerifiedSession` bir aktö
 ### Kabul edilen sınırlar ve boşluklar
 
 1. **Davet, parola sıfırlama ve e-posta doğrulama yoktur:** M1'de e-posta gönderen görev yoktur. Parolasını unutan kişiye yeni parola verilemez. MFA, SSO, SCIM ve SAML da yoktur.
-2. **Adres başına sınır, birinin girişini 15 dakikalığına engellemek için kullanılabilir.** Alternatifi, sınırsız parola denemesidir.
+2. **Adresi bilen biri girişi yine engelleyebilir, ama tek yerden değil.** Bir istemci bir adrese 10 yanlış deneme yapabilir ve yalnız kendini kilitler; adresi herkese kapatmak 100 yanlış deneme, yani **en az on ayrı istemci** (IPv4 adresi veya /64) ister ve her 15 dakikada yinelenmelidir. Var olan oturumlar çalışmayı sürdürür. Aynı ofisten (tek dış adres) gelen biri, o ofisteki kişiyi o ofisten girişte kilitleyebilir. Alternatifi, sınırsız parola denemesidir.
 3. **Süresi dolan oturum satırı, cookie'si bir daha gelmezse kalır.** Temizleyen iş yoktur; iş altyapısından (A1-06) sonra eklenir.
-4. **Giriş öncesi rolü ele geçiren kod parola özetlerini ve oturum belirteçlerini okuyabilir.** Belirteç sır olmadan cookie'ye dönüşmez. Bu rolün sırrı ile `AUTH_SECRET` en sıkı korumayı ister.
-5. Kütüphanenin tip dosyaları tarayıcı ve Bun adları kullanır; `packages/identity` için `skipLibCheck` açıktır; bağdaştırıcıyı açacak olan `apps/server` de A1-04b'de bunu gerektirir. Kendi kodumuz tam denetlenir.
+4. **Yalnız giriş öncesi rolü ele geçiren biri herhangi bir kişi olarak giriş yapabilir; `AUTH_SECRET` gerekmez.** Bütün parola özetlerini ve belirteçleri okur. Bir kişinin `auth."user"` satırını silip aynı kimlik ve adresle yeniden ekler, kendi seçtiği parolanın özetini taşıyan bir hesap yazar ve o parolayla girer; incelemede bu yapıldı. Neden: giriş ile kimlik bilgisi oluşturma aynı roldedir. **Planlanan ayrı görev:** rolü ikiye bölmek. Giriş rolü `user` ve `account` üzerinde yalnız `SELECT` taşır; kimlik bilgisini yalnız ayrı bir oluşturma rolü yazar ve siler. **Gerçek müşteri verisinden önce bitmelidir.** O zamana kadar bu rolün parolası en sıkı korumayı ister.
+5. Kütüphanenin tip dosyaları tarayıcı ve Bun adları kullanır. Üç takma ad ve bir modül bildirimi bağdaştırıcının yanındaki iki `library-*.d.ts` dosyasındadır; **`skipLibCheck` kullanılmaz**, bütün tip dosyaları denetlenir. Bağdaştırıcıyı açacak olan `apps/server`, `tsconfig.json` içindeki `include` listesine bu iki dosyayı ekler (A1-04b).
+6. **Başarılı girişler sınırsızdır** ve her biri bir özet ile bir oturum satırıdır; kişi başına oturum sayısı da sınırsızdır. Sınırları A1-04b koyar. Eşzamanlı özet sınırı belleği korur, ama özetleri sürekli meşgul tutan biri herkesin girişini "meşgul"e düşürebilir.
+7. **Yaygın parola listesi denetlenmez:** `aaaaaaaaaaaa` kabul edilir (sonraki görev).
 
 ## Uygulama notları
 
-- A1-04b: portu `createAuthDb` ile açar, cookie metinlerini olduğu gibi yazar, `/api/auth/*` yollarının 404 döndürdüğünü sınar. `sessionRef` oturumun kalıcı adıdır; `expiresAt` mutlak sondur. `AuthConfigError` iletisi güvenle yazdırılabilir.
+- A1-04b: `app_auth`'un parolasını `loadConfig` ile okur (bugün onu okuyan bir süreç yoktur; bu görev yalnız `AUTH_*` ayarlarını okur ve denetler), portu `createAuthDb` ile açar, `AuthBusyError`'ı 503 olarak çevirir, cookie metinlerini olduğu gibi yazar, `/api/auth/*` yollarının 404 döndürdüğünü sınar. `sessionRef` oturumun kalıcı adıdır; `expiresAt` mutlak sondur.
 - Ağ geçidi veya CDN oturum cevaplarını önbelleğe almaz (A1-04b: `Cache-Control: no-store`).

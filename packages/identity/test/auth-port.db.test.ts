@@ -1,11 +1,14 @@
 /** Better Auth behind the port: the contract, and what only this adapter can get wrong. */
 import { Secret } from '@aibos/config';
 import { newId, TenantId, type UserId } from '@aibos/contracts';
-import { issueTenantContext } from '@aibos/db/bootstrap';
+import { NestedTenantTxError } from '@aibos/db';
+import { issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import { provisionTenant } from '@aibos/platform';
 import { randomBytes } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  AuthBusyError,
+  AuthConfigError,
   createMembership,
   listMembershipsForUser,
   provisionUser,
@@ -15,25 +18,36 @@ import {
   type Accounts,
   type AuthSettings,
 } from '../src/index.ts';
-import { AuthConfigError, createBetterAuthPort } from '../src/better-auth/index.ts';
-import { createLibrary, LIBRARY_HASHING, type Hashing } from '../src/better-auth/library.ts';
+import { createBetterAuthPort } from '../src/better-auth/index.ts';
+import { createLibrary } from '../src/better-auth/library.ts';
+import type { Hashing } from '../src/password-hash.ts';
 import { cookieHeader, describeAuthPort } from './support/auth-port-contract.ts';
 import {
   openTestDatabase,
+  QUICK_HASHING,
   randomEmail,
   randomPassword,
+  testSettings,
   type TestDatabase,
 } from './support/database.ts';
 
 const HOUR = 60 * 60_000;
-const settings = (change: Partial<AuthSettings> = {}): AuthSettings => ({
-  secret: new Secret(randomBytes(32).toString('hex')),
-  origin: 'https://app.example.test',
-  allowInsecureLoopback: false,
-  idleTimeoutMs: 12 * HOUR,
-  absoluteTimeoutMs: 7 * 24 * HOUR,
-  ...change,
-});
+const settings = testSettings;
+type Options = NonNullable<Parameters<typeof createBetterAuthPort>[2]>;
+const openPort = (db: AuthDb, change: Partial<AuthSettings> = {}, options: Options = {}) =>
+  createBetterAuthPort(db, settings(change), { hashing: QUICK_HASHING, ...options });
+
+/** The first four of these to be done. */
+function firstFour(calls: readonly Promise<unknown>[]): Promise<unknown[]> {
+  const { promise, resolve } = Promise.withResolvers<unknown[]>();
+  const done: unknown[] = [];
+  for (const call of calls) {
+    void call.then((result) => {
+      if (done.push(result) === 4) resolve([...done]);
+    });
+  }
+  return promise;
+}
 
 /** Only the clock: the gate's own timers go on. */
 async function later<T>(ms: number, fn: () => Promise<T>): Promise<T> {
@@ -50,8 +64,8 @@ describeAuthPort('Better Auth', async () => {
   const db = database.auth;
   const { idleTimeoutMs, absoluteTimeoutMs } = settings();
   return {
-    accounts: { db, auth: await createBetterAuthPort(db, settings()) },
-    foreign: { db, auth: await createBetterAuthPort(db, settings()) },
+    accounts: { db, auth: await openPort(db) },
+    foreign: { db, auth: await openPort(db) },
     ...{ later, idleTimeoutMs, absoluteTimeoutMs },
     close: () => database.close(),
   };
@@ -62,7 +76,7 @@ describe('Better Auth behind the port', () => {
   let accounts: Accounts;
   beforeAll(async () => {
     database = await openTestDatabase();
-    accounts = { db: database.auth, auth: await createBetterAuthPort(database.auth, settings()) };
+    accounts = { db: database.auth, auth: await openPort(database.auth) };
   });
   afterAll(async () => {
     await database.close();
@@ -115,8 +129,8 @@ describe('Better Auth behind the port', () => {
 
   it('is not Secure on a loopback origin that was allowed, and works the same', async () => {
     for (const origin of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
-      const loopback = settings({ origin, allowInsecureLoopback: true });
-      const own = { ...accounts, auth: await createBetterAuthPort(accounts.db, loopback) };
+      const auth = await openPort(accounts.db, { origin, allowInsecureLoopback: true });
+      const own = { ...accounts, auth };
       const { email, password } = await person(own);
       const { setCookies, cookie, session } = await signedIn(email, password, own);
       expect(setCookies[0]).toMatch(
@@ -153,17 +167,14 @@ describe('Better Auth behind the port', () => {
     }
   });
 
-  it('keeps the password as the library hashes it', async () => {
-    const { password, email } = await person();
-    const { session } = await signedIn(email, password);
+  it('keeps the password in our own format, by the hashing it has unless told otherwise', async () => {
+    const auth = await createBetterAuthPort(accounts.db, settings());
+    const own = { ...accounts, auth };
+    const { password, email } = await person(own);
+    const { session } = await signedIn(email, password, own);
     const [account = {}] = await rowsOf('account', 'userId', session.subject);
-    expect(account['password']).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
-    expect(
-      await LIBRARY_HASHING.verify({
-        hash: String(account['password']),
-        password: password.reveal(),
-      }),
-    ).toBe(true);
+    expect(account['password']).toMatch(/^\$scrypt\$v=1\$ln=17,r=8,p=1\$/);
+    expect(await signIn(email, randomPassword(), own)).toEqual({ ok: false });
   });
 
   it('still knows a person without an active membership', async () => {
@@ -222,12 +233,12 @@ describe('Better Auth behind the port', () => {
   it('hashes once, whether the address is known or not', async () => {
     const calls: string[] = [];
     const counting: Hashing = {
-      hash: (password) => (calls.push('hash'), LIBRARY_HASHING.hash(password)),
-      verify: (input) => (calls.push('verify'), LIBRARY_HASHING.verify(input)),
+      hash: (password) => (calls.push('hash'), QUICK_HASHING.hash(password)),
+      verify: (input) => (calls.push('verify'), QUICK_HASHING.verify(input)),
     };
     const own = {
       ...accounts,
-      auth: await createBetterAuthPort(accounts.db, settings(), { hashing: counting }),
+      auth: await openPort(accounts.db, {}, { hashing: counting }),
     };
     const [known, disabled] = [await person(own), await person(own)];
     await setUserStatus(own, disabled.user.id, 1, 'disabled');
@@ -246,10 +257,11 @@ describe('Better Auth behind the port', () => {
   });
 
   it('refuses after too many failures, without looking at the password', async () => {
-    const limits = { perIp: { max: 4, windowMs: HOUR }, perEmail: { max: 2, windowMs: HOUR } };
+    const of = (max: number) => ({ max, windowMs: HOUR });
+    const limits = { perPair: of(2), perEmail: of(3), perIp: of(4) };
     const own = {
       ...accounts,
-      auth: await createBetterAuthPort(accounts.db, settings(), { limits }),
+      auth: await openPort(accounts.db, {}, { limits }),
     };
     const [victim, other] = [await person(own), await person(own)];
     const wrong = randomPassword();
@@ -258,8 +270,12 @@ describe('Better Auth behind the port', () => {
     // Success costs nothing, however often.
     for (let i = 0; i < 6; i++)
       expect((await from('10.0.0.1', victim, victim.password)).ok).toBe(true);
+    // Of one client for one address: the person themselves still gets in from elsewhere.
+    for (let i = 0; i < 3; i++) await from('10.0.0.2', victim, wrong);
+    expect(await from('10.0.0.2', victim, victim.password)).toStrictEqual({ ok: false });
+    expect((await from('10.0.0.3', victim, victim.password)).ok).toBe(true);
     // Per address, from wherever.
-    for (const ip of ['10.0.0.2', '10.0.0.3']) await from(ip, victim, wrong);
+    await from('10.0.0.3', victim, wrong);
     expect(await from('10.0.0.4', victim, victim.password)).toStrictEqual({ ok: false });
     expect((await from('10.0.0.4', other, other.password)).ok).toBe(true);
     // Per client, for whomever.
@@ -270,6 +286,143 @@ describe('Better Auth behind the port', () => {
     expect((await later(HOUR + 1, () => from('10.0.0.5', victim, victim.password))).ok).toBe(true);
   });
 
+  it('does not free a locked address for passwords that are never looked at', async () => {
+    const of = (max: number) => ({ max, windowMs: HOUR });
+    const limits = { perPair: of(1), perEmail: of(1), perIp: of(1_000_000) };
+    let hashed = 0;
+    const hashing: Hashing = {
+      hash: (password) => ((hashed += 1), QUICK_HASHING.hash(password)),
+      verify: (input) => ((hashed += 1), QUICK_HASHING.verify(input)),
+    };
+    const own = { ...accounts, auth: await openPort(accounts.db, {}, { limits, hashing }) };
+    const victim = await person(own);
+    await signIn(victim.email, randomPassword(), own);
+    expect(await signIn(victim.email, victim.password, own)).toEqual({ ok: false });
+    hashed = 0;
+    const long = 'x'.repeat(129);
+    for (let i = 0; i <= 100_000; i++) {
+      const email = `${String(i)}@example.test`;
+      await own.auth.signIn({ email, password: long, clientIp: '10.0.0.1' });
+    }
+    expect(hashed).toBe(0);
+    expect(await signIn(victim.email, victim.password, own)).toEqual({ ok: false });
+    // Nor did they lock anybody out themselves.
+    const other = await person(own);
+    await own.auth.signIn({ email: other.email, password: long, clientIp: '10.0.0.1' });
+    expect((await signIn(other.email, other.password, own)).ok).toBe(true);
+  });
+
+  /** One failure would lock the person out. */
+  const STRICT = { max: 1, windowMs: HOUR };
+  const strict = { perPair: STRICT, perEmail: STRICT, perIp: STRICT };
+
+  it('makes seven transactions for a sign-in, and an outage in any of them is held against nobody', async () => {
+    const { email, password } = await person();
+    const { session } = await signedIn(email, password);
+    await accounts.auth.revokeAllSessions(session.subject);
+    const failure = Object.assign(new Error('gone'), { code: '08006' });
+    /** The transaction that fails next, and how; none after it. */
+    let nth = 0;
+    let when: 'before' | 'after' = 'before';
+    let calls = 0;
+    const faulty: AuthDb = {
+      ...accounts.db,
+      withAuthTx: async (fn) => {
+        calls += 1;
+        const fails = calls === nth;
+        if (fails && when === 'before') throw failure;
+        const result = await accounts.db.withAuthTx(fn);
+        if (fails) throw failure;
+        return result;
+      },
+    };
+    const own = { db: accounts.db, auth: await openPort(faulty, {}, { limits: strict }) };
+    expect((await signIn(email, password, own)).ok).toBe(true);
+    expect(calls).toBe(7);
+    await accounts.auth.revokeAllSessions(session.subject);
+
+    for (when of ['before', 'after'] as const) {
+      for (nth = 1; nth <= 7; nth++) {
+        calls = 0;
+        const step = `${when} the end of transaction ${String(nth)}`;
+        await expect(signIn(email, password, own), step).rejects.toBe(failure);
+        // Nobody has its cookie, so nobody may have the session.
+        expect(await rowsOf('session', 'userId', session.subject), step).toEqual([]);
+      }
+    }
+    // Fourteen outages, and the limit is one failure.
+    calls = 0;
+    nth = 0;
+    expect((await signIn(email, password, own)).ok).toBe(true);
+    // While a wrong password does count.
+    await signIn(email, randomPassword(), own);
+    expect(await signIn(email, password, own)).toEqual({ ok: false });
+  });
+
+  it('says that it is busy with too many at once, and holds that against nobody', async () => {
+    let [running, peak] = [0, 0];
+    let gate = Promise.withResolvers<undefined>();
+    const slow = async <T>(work: () => Promise<T>): Promise<T> => {
+      running += 1;
+      peak = Math.max(peak, running);
+      await gate.promise;
+      running -= 1;
+      return work();
+    };
+    const hashing: Hashing = {
+      hash: (password) => slow(() => QUICK_HASHING.hash(password)),
+      verify: (input) => slow(() => QUICK_HASHING.verify(input)),
+    };
+    const { email, password } = await person();
+    const six = { max: 6, windowMs: HOUR };
+    const limits = { perPair: six, perEmail: six, perIp: six };
+    const auth = await openPort(
+      accounts.db,
+      { maxParallelHashes: 2, hashWaitMs: 100 },
+      { limits, hashing },
+    );
+    const own = { ...accounts, auth };
+    const calls = Array.from({ length: 6 }, () => signIn(email, password, own));
+    const results = calls.map((call) => call.catch((error: unknown) => error));
+    // Two hold the slots until the others have given up.
+    const busy = await firstFour(results);
+    for (const error of busy) expect(error).toBeInstanceOf(AuthBusyError);
+    // An address that nobody has, one that is none, and a new credential: the same answer.
+    for (const wrong of [randomEmail(), '\u212Aemal@example.test']) {
+      await expect(signIn(wrong, password, own)).rejects.toBeInstanceOf(AuthBusyError);
+    }
+    const credential = auth.createCredential({ email: randomEmail(), password });
+    await expect(credential).rejects.toBeInstanceOf(AuthBusyError);
+    gate.resolve(undefined);
+    const all = await Promise.all(results);
+    expect(all.filter((result) => (result as { ok?: boolean }).ok)).toHaveLength(2);
+    expect(peak).toBe(2);
+    // Six failures are allowed, and there have been none: six at once pass, given time.
+    gate = Promise.withResolvers();
+    gate.resolve(undefined);
+    const again = Array.from({ length: 6 }, () => signIn(email, password, own));
+    expect(
+      (await Promise.allSettled(again)).filter((r) => r.status === 'fulfilled' && r.value.ok),
+    ).toHaveLength(6);
+    expect(peak).toBe(2);
+  });
+
+  it('never hashes inside a transaction, which would hold a connection for as long', async () => {
+    const outside = () => accounts.db.withAuthTx(() => Promise.resolve());
+    const hashing: Hashing = {
+      // Refused with NestedTenantTxError inside another one.
+      hash: async (password) => (await outside(), QUICK_HASHING.hash(password)),
+      verify: async (input) => (await outside(), QUICK_HASHING.verify(input)),
+    };
+    const own = { ...accounts, auth: await openPort(accounts.db, {}, { hashing }) };
+    const { email, password } = await person(own);
+    expect((await signIn(email, password, own)).ok).toBe(true);
+    expect(await signIn(randomEmail(), password, own)).toEqual({ ok: false });
+    // That it would be noticed:
+    const inside = accounts.db.withAuthTx(() => hashing.hash('x'));
+    await expect(inside).rejects.toBeInstanceOf(NestedTenantTxError);
+  });
+
   it('has no way to sign up, and hands out nothing of the library', async () => {
     expect(Object.keys(accounts.auth).sort()).toEqual([
       ...['createCredential', 'deleteCredential', 'revokeAllSessions'],
@@ -277,7 +430,7 @@ describe('Better Auth behind the port', () => {
     ]);
     // Even called directly, as nothing outside the adapter can, the library refuses.
     const library = createLibrary({
-      ...{ db: accounts.db, secret: randomBytes(32).toString('hex'), hashing: LIBRARY_HASHING },
+      ...{ db: accounts.db, secret: randomBytes(32).toString('hex'), hashing: QUICK_HASHING },
       ...{ origin: 'https://app.example.test', secureCookies: true, absoluteSeconds: 60 },
       mayOpenSession: () => Promise.resolve(true),
     });
@@ -291,18 +444,18 @@ describe('Better Auth behind the port', () => {
     const { email, password } = await person();
     const { cookie } = await signedIn(email, password);
     const failure = Object.assign(new Error('gone'), { code: '08006' });
-    const auth = await createBetterAuthPort(
-      { ...accounts.db, withAuthTx: () => Promise.reject(failure) },
-      settings(),
-    );
+    const auth = await openPort({
+      ...accounts.db,
+      withAuthTx: () => Promise.reject(failure),
+    });
     const input = { email, password: password.reveal(), clientIp: '10.0.0.1' };
     // More often than anybody may fail: an outage is not held against them.
     for (let i = 0; i < 11; i++) await expect(auth.signIn(input)).rejects.toBe(failure);
     await expect(auth.revokeAllSessions('x')).rejects.toBe(failure);
     // Signed with the same secret, so that the database is asked at all.
     const same = settings();
-    const working = await createBetterAuthPort(accounts.db, same);
-    const broken = await createBetterAuthPort(
+    const working = await openPort(accounts.db, same);
+    const broken = await openPort(
       { ...accounts.db, withAuthTx: () => Promise.reject(failure) },
       same,
     );
@@ -379,6 +532,11 @@ describe('Better Auth behind the port', () => {
 
   it.each<[string, Partial<AuthSettings>]>([
     ['a short secret', { secret: new Secret(randomBytes(15).toString('hex')) }],
+    ['a filler for a secret', { secret: new Secret('a'.repeat(32)) }],
+    ['a secret that is mostly blank', { secret: new Secret(`${' '.repeat(31)}a`) }],
+    ['a secret of seven different characters', { secret: new Secret('abcdefg'.repeat(9)) }],
+    ['no hashing at all', { maxParallelHashes: 0 }],
+    ['an endless wait', { hashWaitMs: Infinity }],
     ['plain http', { origin: 'http://app.example.test' }],
     [
       'plain http that is allowed on loopback only',

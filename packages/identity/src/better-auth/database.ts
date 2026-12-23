@@ -39,7 +39,6 @@ const TABLES: Readonly<Record<string, { name: keyof Tables; columns: ReadonlySet
 
 const OPERATORS = {
   eq: '=',
-  ne: '!=',
   lt: '<',
   lte: '<=',
   gt: '>',
@@ -58,11 +57,31 @@ function tableOf(model: string): (typeof TABLES)[string] {
   return table;
 }
 
+/**
+ * Of anything else Kysely would make SQL: a list of an array, an expression of a function. The
+ * types of the library say as much, but a type is no check.
+ */
+const isScalar = (value: unknown): boolean =>
+  typeof value === 'string' ||
+  typeof value === 'boolean' ||
+  Number.isFinite(value) ||
+  (value instanceof Date && !Number.isNaN(value.getTime()));
+
 /** Kysely quotes a name whatever it is; this keeps it to the ones that were reviewed. */
+function assertColumn(model: string, column: string): void {
+  if (!tableOf(model).columns.has(column)) {
+    throw new AuthStoreError(`"${model}" has no column "${column}"`);
+  }
+}
+
+/** What is to be written. */
 function checked<T extends object>(model: string, values: T): T {
-  const { columns } = tableOf(model);
-  const unknown = Object.keys(values).find((column) => !columns.has(column));
-  if (unknown !== undefined) throw new AuthStoreError(`"${model}" has no column "${unknown}"`);
+  for (const [column, value] of Object.entries(values) as [string, unknown][]) {
+    assertColumn(model, column);
+    if (value !== null && value !== undefined && !isScalar(value)) {
+      throw new AuthStoreError(`Not a value for "${column}"`);
+    }
+  }
   return values;
 }
 
@@ -75,7 +94,7 @@ interface Condition {
 /** All of them must hold. What this does not know is refused: leaving it out would widen it. */
 function conditionsOf(model: string, where: readonly CleanedWhere[] = []): Condition[] {
   return where.map(({ field, operator, value, connector, mode }) => {
-    checked(model, { [field]: value });
+    assertColumn(model, field);
     if (
       !operator ||
       !Object.hasOwn(OPERATORS, operator) ||
@@ -86,7 +105,11 @@ function conditionsOf(model: string, where: readonly CleanedWhere[] = []): Condi
         `Condition not supported: ${String(connector)} ${String(operator)} ${String(mode)}`,
       );
     }
-    if (value === null) throw new AuthStoreError('A condition needs a value');
+    const isList = operator === 'in' && Array.isArray(value) && value.length > 0;
+    const values: readonly unknown[] = isList ? value : [value];
+    if ((operator === 'in' && !isList) || !values.every(isScalar)) {
+      throw new AuthStoreError(`Not a value to compare "${field}" with`);
+    }
     return { field, operator: OPERATORS[operator as keyof typeof OPERATORS], value };
   });
 }
@@ -97,103 +120,10 @@ function someOf(model: string, where: readonly CleanedWhere[]): Condition[] {
   return conditionsOf(model, where);
 }
 
-export function gateAdapter(db: AuthDb) {
+/** What the library may ask of the database. Each is one statement in one transaction. */
+export function gateOperations(db: AuthDb) {
   const inAuthTx = <T>(fn: (tx: ReturnType<typeof tables>) => Promise<T>): Promise<T> =>
     db.withAuthTx((tx) => fn(tables(tx)));
-
-  return createAdapterFactory({
-    config: {
-      adapterId: 'pre-login-gate',
-      supportsNumericIds: false,
-      supportsDates: true,
-      supportsBooleans: true,
-      // Each operation stands alone. Nothing we use needs two of them to succeed together:
-      // provisioning.ts and the port say what happens between them.
-      transaction: false,
-    },
-    adapter: () => ({
-      create: async <T extends Row>({ model, data }: { model: string; data: T }) =>
-        (await inAuthTx((tx) =>
-          tx
-            .insertInto(tableOf(model).name)
-            .values(checked(model, data))
-            .returningAll()
-            .executeTakeFirstOrThrow(),
-        )) as T,
-      findOne: async <T>({ model, where }: { model: string; where: CleanedWhere[] }) => {
-        const conditions = conditionsOf(model, where);
-        const row = await inAuthTx((tx) =>
-          tx
-            .selectFrom(tableOf(model).name)
-            .selectAll()
-            .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
-            .limit(1)
-            .executeTakeFirst(),
-        );
-        return (row ?? null) as T | null;
-      },
-      findMany: async <T>(query: {
-        model: string;
-        where?: CleanedWhere[] | undefined;
-        limit: number;
-        sortBy?: unknown;
-        offset?: number | undefined;
-      }) => {
-        if (query.sortBy !== undefined || (query.offset ?? 0) !== 0) {
-          throw new AuthStoreError('Sorting and paging are not supported');
-        }
-        const conditions = conditionsOf(query.model, query.where);
-        const rows = await inAuthTx((tx) =>
-          tx
-            .selectFrom(tableOf(query.model).name)
-            .selectAll()
-            .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
-            .limit(query.limit)
-            .execute(),
-        );
-        return rows as T[];
-      },
-      count: async ({ model, where }: { model: string; where?: CleanedWhere[] | undefined }) => {
-        const conditions = conditionsOf(model, where);
-        const { count } = await inAuthTx((tx) =>
-          tx
-            .selectFrom(tableOf(model).name)
-            .select((eb) => eb.fn.countAll<string>().as('count'))
-            .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
-            .executeTakeFirstOrThrow(),
-        );
-        return Number(count);
-      },
-      update: async <T>(query: { model: string; where: CleanedWhere[]; update: T }) => {
-        const conditions = someOf(query.model, query.where);
-        const row = await inAuthTx((tx) =>
-          tx
-            .updateTable(tableOf(query.model).name)
-            .set(checked(query.model, query.update as Row))
-            .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
-            .returningAll()
-            .executeTakeFirst(),
-        );
-        return (row ?? null) as T | null;
-      },
-      updateMany: async (query: { model: string; where: CleanedWhere[]; update: Row }) => {
-        const conditions = someOf(query.model, query.where);
-        const { numUpdatedRows } = await inAuthTx((tx) =>
-          tx
-            .updateTable(tableOf(query.model).name)
-            .set(checked(query.model, query.update))
-            .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
-            .executeTakeFirstOrThrow(),
-        );
-        return Number(numUpdatedRows);
-      },
-      delete: async ({ model, where }: { model: string; where: CleanedWhere[] }) => {
-        await remove(model, where);
-      },
-      deleteMany: ({ model, where }: { model: string; where: CleanedWhere[] }) =>
-        remove(model, where),
-    }),
-  });
 
   async function remove(model: string, where: readonly CleanedWhere[]): Promise<number> {
     const conditions = someOf(model, where);
@@ -205,6 +135,103 @@ export function gateAdapter(db: AuthDb) {
     );
     return Number(numDeletedRows);
   }
+
+  return {
+    create: async <T extends Row>({ model, data }: { model: string; data: T }) =>
+      (await inAuthTx((tx) =>
+        tx
+          .insertInto(tableOf(model).name)
+          .values(checked(model, data))
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      )) as T,
+    findOne: async <T>({ model, where }: { model: string; where: CleanedWhere[] }) => {
+      const conditions = conditionsOf(model, where);
+      const row = await inAuthTx((tx) =>
+        tx
+          .selectFrom(tableOf(model).name)
+          .selectAll()
+          .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
+          .limit(1)
+          .executeTakeFirst(),
+      );
+      return (row ?? null) as T | null;
+    },
+    findMany: async <T>(query: {
+      model: string;
+      where?: CleanedWhere[] | undefined;
+      limit: number;
+      sortBy?: unknown;
+      offset?: number | undefined;
+    }) => {
+      if (query.sortBy !== undefined || (query.offset ?? 0) !== 0) {
+        throw new AuthStoreError('Sorting and paging are not supported');
+      }
+      const conditions = conditionsOf(query.model, query.where);
+      const rows = await inAuthTx((tx) =>
+        tx
+          .selectFrom(tableOf(query.model).name)
+          .selectAll()
+          .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
+          .limit(query.limit)
+          .execute(),
+      );
+      return rows as T[];
+    },
+    count: async ({ model, where }: { model: string; where?: CleanedWhere[] | undefined }) => {
+      const conditions = conditionsOf(model, where);
+      const { count } = await inAuthTx((tx) =>
+        tx
+          .selectFrom(tableOf(model).name)
+          .select((eb) => eb.fn.countAll<string>().as('count'))
+          .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
+          .executeTakeFirstOrThrow(),
+      );
+      return Number(count);
+    },
+    update: async <T>(query: { model: string; where: CleanedWhere[]; update: T }) => {
+      const conditions = someOf(query.model, query.where);
+      const row = await inAuthTx((tx) =>
+        tx
+          .updateTable(tableOf(query.model).name)
+          .set(checked(query.model, query.update as Row))
+          .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
+          .returningAll()
+          .executeTakeFirst(),
+      );
+      return (row ?? null) as T | null;
+    },
+    updateMany: async (query: { model: string; where: CleanedWhere[]; update: Row }) => {
+      const conditions = someOf(query.model, query.where);
+      const { numUpdatedRows } = await inAuthTx((tx) =>
+        tx
+          .updateTable(tableOf(query.model).name)
+          .set(checked(query.model, query.update))
+          .where((eb) => eb.and(conditions.map((c) => eb(c.field, c.operator, c.value))))
+          .executeTakeFirstOrThrow(),
+      );
+      return Number(numUpdatedRows);
+    },
+    delete: async ({ model, where }: { model: string; where: CleanedWhere[] }) => {
+      await remove(model, where);
+    },
+    deleteMany: ({ model, where }: { model: string; where: CleanedWhere[] }) =>
+      remove(model, where),
+  };
 }
+
+export const gateAdapter = (db: AuthDb) =>
+  createAdapterFactory({
+    config: {
+      adapterId: 'pre-login-gate',
+      supportsNumericIds: false,
+      supportsDates: true,
+      supportsBooleans: true,
+      // Each operation stands alone. Nothing we use needs two of them to succeed together:
+      // ../accounts.ts and the port say what happens between them.
+      transaction: false,
+    },
+    adapter: () => gateOperations(db),
+  });
 
 const tables = (tx: AuthTx) => tx.$extendTables<Tables>();

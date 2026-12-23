@@ -18,7 +18,7 @@
 
 ## Giriş ayarları
 
-`api`, `AUTH_SECRET_FILE` ve `AUTH_ORIGIN` olmadan başlamaz (değişkenler: [`packages/identity`](../../packages/identity/README.md)). Onları kullanan port A1-04b ile açılır.
+`api`, `AUTH_SECRET_FILE` ve `AUTH_ORIGIN` olmadan veya geçersiz bir değerle başlamaz (değişkenler: [`packages/identity`](../../packages/identity/README.md)). Onları kullanan port A1-04b ile açılır.
 
 ## Kapanış
 

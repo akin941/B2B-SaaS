@@ -1,7 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  // The types of better-auth name browser and Bun globals that we do not have. Ours are checked.
-  "compilerOptions": { "skipLibCheck": true },
   "include": ["**/*.ts", "**/*.tsx"],
   "exclude": ["node_modules", "dist"]
 }

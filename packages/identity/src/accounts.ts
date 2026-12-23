@@ -6,7 +6,7 @@
 import type { Secret } from '@aibos/config';
 import { AppError, type UserId } from '@aibos/contracts';
 import type { AuthDb } from '@aibos/db/bootstrap';
-import type { AuthPort } from './auth-port.ts';
+import type { AuthPort, Credential } from './auth-port.ts';
 import {
   changeStatus,
   checkedUser,
@@ -15,7 +15,6 @@ import {
   findUserByEmail,
   findUserByIdentity,
   linkIdentity,
-  type Identity,
   type NewUser,
   type User,
   type UserStatus,
@@ -45,9 +44,12 @@ export async function provisionUser(
   if (await db.withAuthTx((tx) => findUserByEmail(tx, person.email))) {
     throw new AppError('CONFLICT', { field: 'email' });
   }
-  const identity = await auth.createCredential({ email: person.email, password: input.password });
-  return withCredential(accounts, identity, () =>
-    db.withAuthTx((tx) => createUser(tx, { ...person, identity })),
+  const credential = await auth.createCredential({
+    email: person.email,
+    password: input.password,
+  });
+  return withCredential(accounts, credential, () =>
+    db.withAuthTx((tx) => createUser(tx, { ...person, credential })),
   );
 }
 
@@ -66,14 +68,14 @@ export async function finishUser(
   const person = await db.withAuthTx((tx) => findSignIn(tx, userId));
   if (!person) throw new AppError('NOT_FOUND');
   if (person.subject !== null) throw new AppError('CONFLICT', { field: 'userId' });
-  const identity = await auth.createCredential({ email: person.email, password });
-  return withCredential(accounts, identity, () => linkIdentity(db, userId, identity));
+  const credential = await auth.createCredential({ email: person.email, password });
+  return withCredential(accounts, credential, () => linkIdentity(db, userId, credential));
 }
 
 /** Runs `write`, which gives the identity to a person, and takes the credential back if it did not. */
 async function withCredential(
   { db, auth }: Accounts,
-  { issuer, subject }: Identity,
+  { issuer, subject }: Credential,
   write: () => Promise<User>,
 ): Promise<User> {
   try {

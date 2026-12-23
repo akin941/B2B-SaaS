@@ -37,7 +37,9 @@ CREATE TABLE auth."account" (
   "scope" text,
   "password" text,
   "createdAt" timestamptz DEFAULT CURRENT_TIMESTAMP NOT NULL,
-  "updatedAt" timestamptz NOT NULL
+  "updatedAt" timestamptz NOT NULL,
+  -- Ours, not the generator's: one account is one way to sign in.
+  CONSTRAINT account_provider_key UNIQUE ("providerId", "accountId")
 );
 CREATE TABLE auth."verification" (
   "id" text NOT NULL PRIMARY KEY,

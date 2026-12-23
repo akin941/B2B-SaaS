@@ -554,6 +554,7 @@ const violations: Violation[] = [
 /** Who may use the subpath entries of packages/db. */
 const SUBPATH_IMPORTS: [file: string, specifier: string, from?: string][] = [
   ['apps/server/src/open.ts', '@aibos/db/bootstrap', 'apps/server'],
+  ['apps/server/src/auth.ts', '@aibos/identity/better-auth'],
   ['packages/identity/src/issue.ts', '@aibos/db/bootstrap', 'packages/identity'],
   ['packages/platform/src/issue.ts', '@aibos/db/bootstrap', 'packages/platform'],
   ['packages/events/src/issue.ts', '@aibos/db/bootstrap', 'packages/events'],

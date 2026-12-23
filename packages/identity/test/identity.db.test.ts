@@ -18,7 +18,6 @@ import {
   createUser,
   findUserByEmail,
   findUserByIdentity,
-  linkIdentity,
   listMembershipsForUser,
   setMembershipStatus,
   setUserStatus,
@@ -27,6 +26,7 @@ import {
   type Membership,
   type User,
 } from '../src/index.ts';
+import { linkIdentity } from '../src/users.ts';
 
 let scratch: ScratchDb;
 let superuser: Awaited<ReturnType<ScratchDb['connect']>>;
@@ -137,8 +137,9 @@ describe('a person', () => {
     const identity = { issuer: 'https://issuer.example.test', subject: newId() };
     const find = (issuer: string, subject: string) =>
       auth.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
+    const emails = new Map([user, other].map(({ id, email }) => [id, email]));
     const link = (id: UserId, change: Partial<typeof identity> = {}) =>
-      linkIdentity(auth, id, { ...identity, ...change });
+      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change });
 
     expect(await find(identity.issuer, identity.subject)).toBe(undefined);
     const linked = await link(user.id);

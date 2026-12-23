@@ -2,57 +2,21 @@
 import { AppError } from '@aibos/contracts';
 import type { AuthDb } from '@aibos/db/bootstrap';
 import { isAPIError } from 'better-auth/api';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AuthPort, SignInResult, VerifiedSession } from '../auth-port.ts';
-import type { AuthSettings } from '../config.ts';
+import { checkAuthSettings, type AuthSettings } from '../config.ts';
 import { invalid, isUniqueViolation } from '../errors.ts';
+import { withHashSlot } from '../hash-slots.ts';
+import { PASSWORD_HASHING, type Hashing } from '../password-hash.ts';
 import { DEFAULT_SIGN_IN_LIMITS, SignInLimiter, type SignInLimits } from '../rate-limit.ts';
 import { findUserByIdentity, parseEmail } from '../users.ts';
-import { createLibrary, LIBRARY_HASHING, PASSWORD_LENGTH, type Hashing } from './library.ts';
+import { createLibrary, PASSWORD_LENGTH } from './library.ts';
 
 /** Who says so: stored with every person who signs in this way, so it never changes. */
 export const LOCAL_ISSUER = 'local';
 
-/** Names what is wrong, never a value. */
-export class AuthConfigError extends Error {
-  override readonly name = 'AuthConfigError';
-}
-
-const MIN_SECRET_LENGTH = 32;
 const MAX_TOUCH_INTERVAL_MS = 5 * 60_000;
-const LOOPBACK = ['localhost', '127.0.0.1', '[::1]'];
 const FAILED: SignInResult = Object.freeze({ ok: false });
-
-/** Whether the cookie is `Secure`; anything but a plain origin is refused. */
-function secureCookies({ origin, allowInsecureLoopback }: AuthSettings): boolean {
-  const url = URL.canParse(origin) ? new URL(origin) : undefined;
-  if (url?.origin !== origin) throw new AuthConfigError('The origin is not an origin');
-  if (url.protocol === 'https:') return true;
-  if (url.protocol === 'http:' && allowInsecureLoopback && LOOPBACK.includes(url.hostname)) {
-    return false;
-  }
-  throw new AuthConfigError('The origin must be https');
-}
-
-function check(settings: AuthSettings): void {
-  if (settings.secret.reveal().length < MIN_SECRET_LENGTH) {
-    throw new AuthConfigError(
-      `The secret must have at least ${String(MIN_SECRET_LENGTH)} characters`,
-    );
-  }
-  const { idleTimeoutMs, absoluteTimeoutMs } = settings;
-  const whole = [idleTimeoutMs, absoluteTimeoutMs].every((ms) => Number.isInteger(ms));
-  if (!whole || idleTimeoutMs < 1000 || absoluteTimeoutMs < idleTimeoutMs) {
-    throw new AuthConfigError(
-      'The idle limit of a session is above its absolute limit, or no time',
-    );
-  }
-  // The library reads these itself: one switches telemetry on, one replaces the secret, whatever
-  // it was told in code.
-  const foreign = Object.keys(process.env).filter((name) => name.startsWith('BETTER_AUTH_'));
-  if (foreign.length > 0) {
-    throw new AuthConfigError(`Must not be set in the environment: ${foreign.sort().join(', ')}`);
-  }
-}
 
 /** The error behind the library's own: a database that does not answer must stay recognisable. */
 const original = (error: unknown): unknown =>
@@ -77,30 +41,41 @@ export async function createBetterAuthPort(
   settings: AuthSettings,
   {
     limits = DEFAULT_SIGN_IN_LIMITS,
-    hashing = LIBRARY_HASHING,
+    hashing = PASSWORD_HASHING,
   }: { readonly limits?: SignInLimits; readonly hashing?: Hashing } = {},
 ): Promise<AuthPort> {
-  check(settings);
+  const { secureCookies } = checkAuthSettings(settings);
   const { idleTimeoutMs, absoluteTimeoutMs } = settings;
   const limiter = new SignInLimiter(limits);
   const personOf = (subject: string) =>
     db.withAuthTx((tx) => findUserByIdentity(tx, LOCAL_ISSUER, subject));
   const isActive = async (subject: string) => (await personOf(subject))?.status === 'active';
 
+  const limited: Hashing = {
+    hash: (password) => withHashSlot(settings, () => hashing.hash(password)),
+    verify: (input) => withHashSlot(settings, () => hashing.verify(input)),
+  };
+  /** Of the sign-in this runs in: the session it is about to open, known before it is written. */
+  const opening = new AsyncLocalStorage<{ token?: string }>();
+
   const library = createLibrary({
     db,
     secret: settings.secret.reveal(),
     origin: settings.origin,
-    secureCookies: secureCookies(settings),
+    secureCookies,
     absoluteSeconds: Math.floor(absoluteTimeoutMs / 1000),
-    hashing,
-    mayOpenSession: isActive,
+    hashing: limited,
+    mayOpenSession: async ({ userId, token }) => {
+      const mark = opening.getStore();
+      if (mark) mark.token = token;
+      return isActive(userId);
+    },
   });
   const { internalAdapter: store, adapter } = await library.$context;
 
   /** The session of a cookie that the library accepts; whose it is has not been asked yet. */
   async function sessionOf(cookieHeader: string | undefined) {
-    const headers = cookieHeader ? headersWith(cookieHeader) : undefined;
+    const headers = typeof cookieHeader === 'string' ? headersWith(cookieHeader) : undefined;
     if (!headers) return null;
     const found = await library.api.getSession({ headers }).catch((error: unknown) => {
       throw original(error);
@@ -129,40 +104,62 @@ export async function createBetterAuthPort(
     };
   }
 
+  /** The cookies of a new session; `null` for whoever may not have one. */
+  async function openSession(email: string, password: string): Promise<string[] | null> {
+    try {
+      const { headers } = await library.api.signInEmail({
+        body: { email, password },
+        returnHeaders: true,
+      });
+      return headers.getSetCookie();
+    } catch (error) {
+      // Unknown address, wrong password, and a session that was refused.
+      if (isAPIError(error) && error.statusCode === 401) return null;
+      throw error;
+    }
+  }
+
+  async function discard(token: string | undefined): Promise<void> {
+    if (token === undefined) return;
+    await adapter.deleteMany({ model: 'session', where: [{ field: 'token', value: token }] });
+  }
+
   /** The session goes with it, and the account: they refer to it. */
   const deleteCredential = (subject: string) =>
     adapter.delete({ model: 'user', where: [{ field: 'id', value: subject }] });
 
   return Object.freeze<AuthPort>({
     async signIn({ email, password, clientIp }) {
+      const given: readonly unknown[] = [email, password, clientIp];
+      if (!given.every((value) => typeof value === 'string')) return FAILED;
+      // Before anything is counted, because nothing is hashed: it says nothing about the address.
+      if (password.length > PASSWORD_LENGTH.max) return FAILED;
       const address = parseEmail(email);
       const uncount = limiter.attempt(clientIp, address);
-      // Of its length nothing is learned about the address.
-      if (!uncount || password.length > PASSWORD_LENGTH.max) return FAILED;
-      if (address === undefined) {
-        // As much work as for an address that nobody has.
-        await hashing.hash(password);
-        return FAILED;
-      }
-      let setCookies: string[];
+      if (!uncount) return FAILED;
+      const mark: { token?: string } = {};
       try {
-        const { headers } = await library.api.signInEmail({
-          body: { email: address, password },
-          returnHeaders: true,
-        });
-        setCookies = headers.getSetCookie();
+        if (address === undefined) {
+          // As much work as for an address that nobody has.
+          await limited.hash(password);
+          return FAILED;
+        }
+        const setCookies = await opening.run(mark, () => openSession(address, password));
+        const session = setCookies && (await verifySession(asCookieHeader(setCookies)));
+        if (session) {
+          uncount();
+          return { ok: true, setCookies, session };
+        }
+        // Disabled or signed out everywhere in the meantime.
+        await discard(mark.token);
+        return FAILED;
       } catch (error) {
-        // Unknown address, wrong password, and a session that was refused.
-        if (isAPIError(error) && error.statusCode === 401) return FAILED;
-        // Not a failure of whoever is signing in: an outage must not lock them out after it.
+        // An outage, or too much to do: no failure of whoever is signing in, and nobody will ever
+        // have the cookie of a session that was opened for it.
         uncount();
+        await discard(mark.token).catch(() => undefined);
         throw original(error);
       }
-      const session = await verifySession(asCookieHeader(setCookies));
-      // Disabled or signed out everywhere between the two.
-      if (!session) return FAILED;
-      uncount();
-      return { ok: true, setCookies, session };
     },
 
     verifySession,
@@ -187,7 +184,7 @@ export async function createBetterAuthPort(
       if (address === undefined) throw invalid('email');
       const { length } = password.reveal();
       if (length < PASSWORD_LENGTH.min || length > PASSWORD_LENGTH.max) throw invalid('password');
-      const hash = await hashing.hash(password.reveal());
+      const hash = await limited.hash(password.reveal());
       const taken = await store.findUserByEmail(address);
       if (taken) await removeAbandoned(taken.user);
 
@@ -211,7 +208,7 @@ export async function createBetterAuthPort(
         await deleteCredential(subject).catch(() => undefined);
         throw error;
       }
-      return { issuer: LOCAL_ISSUER, subject };
+      return { issuer: LOCAL_ISSUER, subject, email: address };
     },
 
     deleteCredential,

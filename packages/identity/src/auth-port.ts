@@ -15,6 +15,13 @@ export interface VerifiedSession {
   readonly expiresAt: Date;
 }
 
+/** A way to sign in, and the address it is for: it goes to nobody with another one. */
+export interface Credential {
+  readonly issuer: string;
+  readonly subject: string;
+  readonly email: string;
+}
+
 /** A refusal gives no reason, on purpose: whoever is asked must not say which one it was. */
 export type SignInResult =
   | { readonly ok: true; readonly setCookies: readonly string[]; readonly session: VerifiedSession }
@@ -25,7 +32,12 @@ export type SignInResult =
  * never the same as "not signed in" or "wrong password".
  */
 export interface AuthPort {
-  /** Every success makes a new session. The caller sends `setCookies` as they are. */
+  /**
+   * Every success makes a new session. The caller sends `setCookies` as they are.
+   *
+   * @throws AppError UNAVAILABLE (`AuthBusyError`) where too many passwords are being checked: no
+   * refusal, and it counts against nobody
+   */
   signIn(input: {
     readonly email: string;
     readonly password: string;
@@ -40,12 +52,13 @@ export interface AuthPort {
    * A way to sign in that belongs to nobody yet: it opens no session until a person has the
    * identity it returns. Only `provisionUser` and `finishUser` call it.
    *
-   * @throws AppError VALIDATION_FAILED; CONFLICT where the address has a credential
+   * @throws AppError VALIDATION_FAILED; CONFLICT where the address has a credential; UNAVAILABLE as
+   * `signIn`
    */
   createCredential(input: {
     readonly email: string;
     readonly password: Secret;
-  }): Promise<{ readonly issuer: string; readonly subject: string }>;
+  }): Promise<Credential>;
   /** Takes a credential back, with its sessions. One that is not there is no error. */
   deleteCredential(subject: string): Promise<void>;
 }

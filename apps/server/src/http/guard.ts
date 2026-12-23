@@ -1,6 +1,7 @@
 /**
- * Who may run a route: session, then its limits, then tenant, then policy. Whatever a port does other than answer
- * well and positively is a refusal.
+ * Who may run a route: session, then its limits, then tenant, then policy. Whatever a port does
+ * other than answer well and positively is a refusal, or, where it says that it got no answer
+ * itself, an invitation to try again.
  */
 import { AppError, TenantContext, UserId, type ErrorCode } from '@aibos/contracts';
 import type { PolicyPort } from '@aibos/authz';

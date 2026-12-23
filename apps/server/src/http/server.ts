@@ -1,8 +1,8 @@
 /**
  * The HTTP server, and the only file that touches Fastify. Routes come from `defineRoute` and from
  * nowhere else; every request runs origin, session, limits, tenant, policy, input, handler,
- * response, cookies, in that order. What `buildServer` returns cannot add a hook, an error handler or a route: what a route
- * needs, it gets through the route contract.
+ * response, cookies, in that order. What `buildServer` returns cannot add a hook, an error handler
+ * or a route: what a route needs, it gets through the route contract.
  */
 import { recordDenied } from '@aibos/audit';
 import { AppError, newId, RequestId, type TenantContext } from '@aibos/contracts';

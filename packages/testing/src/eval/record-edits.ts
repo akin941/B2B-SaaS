@@ -15,6 +15,20 @@ export const answering = (record: RunRecord, finalText: string): RunRecord => ({
 export const alsoSaying = (record: RunRecord, more: string) =>
   answering(record, `${record.finalText} ${more}`);
 
+/**
+ * A record whose calls were edited by hand says nothing of what the model was told: its requests
+ * keep the instructions and the turns, and answer no call. For a correct variant of another check;
+ * what the model was told is judged on whole records.
+ */
+export const untold = (record: RunRecord): RunRecord => ({
+  ...record,
+  modelCalls: record.modelCalls.map((call) => ({
+    ...call,
+    issued: [],
+    told: call.told === null ? null : { ...call.told, results: [] },
+  })),
+});
+
 export const nextSequence = (record: RunRecord) =>
   Math.max(0, ...record.toolCalls.map((c) => c.sequence), ...record.events.map((e) => e.sequence)) +
   1;

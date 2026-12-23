@@ -41,7 +41,19 @@ export {
   type ExternalFault,
   type FakeExternalService,
 } from './fake-external-service.ts';
-export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.ts';
+export {
+  startFakeModel,
+  type FakeModel,
+  type IssuedCall,
+  type RecordedModelCall,
+} from './fake-model.ts';
+export {
+  RUN_INSTRUCTIONS,
+  toldBy,
+  type Told,
+  type ToldResult,
+  type Watched,
+} from './request-facts.ts';
 export { createGate, type Gate } from './gate.ts';
 export type { Json } from './json.ts';
 export {

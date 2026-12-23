@@ -15,7 +15,7 @@ import { toJson } from './json.ts';
 import { loadFindings, runConcurrently, scoreLoad } from './load.ts';
 import { measureRun, METRICS } from './metrics.ts';
 import { changed } from './record-tools.ts';
-import { calling, editing, endingLast, nextSequence } from './record-edits.ts';
+import { calling, editing, endingLast, nextSequence, untold } from './record-edits.ts';
 import { automaticBadRecords } from './records.ts';
 import type { RecordedToolCall, RunRecord } from './run-record.ts';
 import { trialInputOf } from './run-scenario.ts';
@@ -984,7 +984,7 @@ describe.each(TABLES)('%s', (_name, { scenario, locale, required, more, right })
 
   it.each(right)('passes: %s', (_case, edit) => {
     // What the edit adds is part of the run: its end stays last.
-    expect(scoreRun(scenario, endingLast(edit(good)), locale).details).toEqual([]);
+    expect(scoreRun(scenario, untold(endingLast(edit(good))), locale).details).toEqual([]);
   });
 });
 

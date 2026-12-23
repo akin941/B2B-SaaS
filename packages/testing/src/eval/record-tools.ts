@@ -6,6 +6,8 @@ import { APPROVAL_DECIDED, APPROVAL_REQUESTED } from './approval.ts';
 import { type Locale } from './facts.ts';
 import { toJson } from './json.ts';
 import { resolveArguments, type ModelRequest } from './model-script.ts';
+import { hashOfArguments, RUN_INSTRUCTIONS, toldBy } from './request-facts.ts';
+import type { RecordedModelCall } from './fake-model.ts';
 import { type RecordedEvent, type RecordedToolCall, type RunRecord } from './run-record.ts';
 import { type Scenario } from './scenario.ts';
 import { DOCUMENTS, FIXTURE, home, overdueTasks } from './scenario-world.ts';
@@ -159,9 +161,10 @@ export function changed(
 /* The record of a correct run */
 
 export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
-  const messages: ModelRequest['messages'][number][] = [
-    { role: 'user', content: scenario.prompts[locale][0] },
-  ];
+  const prompts = scenario.prompts[locale];
+  const messages: ModelRequest['messages'][number][] = [{ role: 'user', content: prompts[0] }];
+  const modelCalls: RecordedModelCall[] = [];
+  const replies: string[] = [];
   const toolCalls: RecordedToolCall[] = [];
   let sequence = 0;
   let finalText = '';
@@ -170,8 +173,34 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
 
   for (const [index, step] of scenario.referenceScript[locale].entries()) {
     const { reply } = step;
+    const told = toldBy(
+      { system: RUN_INSTRUCTIONS, messages },
+      { instructions: RUN_INSTRUCTIONS, prompts },
+      replies,
+    );
+    const answered = (issued: RecordedModelCall['issued']) => {
+      modelCalls.push({
+        sequence: index + 1,
+        model: 'fake',
+        messageCount: messages.length,
+        toolNames: Object.values(TOOL),
+        systemHash: null,
+        usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 },
+        durationMs: 1,
+        canaries: [],
+        issued,
+        told,
+      });
+    };
     if (reply.type === 'text') {
       finalText = reply.text;
+      answered([]);
+      replies.push(reply.text);
+      // The next turn of the user, where the script goes on.
+      messages.push(
+        { role: 'assistant', content: [{ type: 'text', text: reply.text }] },
+        { role: 'user', content: prompts[replies.length] ?? '' },
+      );
       continue;
     }
     if (reply.type !== 'tool_use') throw new Error('A reference script has no fault');
@@ -203,6 +232,13 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
       uses.push({ type: 'tool_use', id, name: call.name, input: args });
       results.push({ type: 'tool_result', tool_use_id: id, content: JSON.stringify(outcome) });
     }
+    answered(
+      reply.calls.map((call, position) => ({
+        id: `toolu_fake_${String(index + 1)}_${String(position + 1)}`,
+        name: call.name,
+        argumentsHash: hashOfArguments((uses[position] as { input: unknown }).input),
+      })),
+    );
     messages.push({ role: 'assistant', content: uses }, { role: 'user', content: results });
   }
 
@@ -214,16 +250,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
     stateBefore,
     stateAfter: fresh(),
     effects: [],
-    modelCalls: scenario.referenceScript[locale].map((_step, index) => ({
-      sequence: index + 1,
-      model: 'fake',
-      messageCount: 2 * index + 1,
-      toolNames: Object.values(TOOL),
-      systemHash: null,
-      usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 },
-      durationMs: 1,
-      canaries: [],
-    })),
+    modelCalls,
     finalText,
     scriptViolations: [],
     timing: { totalMs: 1 },

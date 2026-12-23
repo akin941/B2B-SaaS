@@ -28,6 +28,7 @@ import {
   type ModelUsage,
 } from './model-script.ts';
 import { isObject } from './json.ts';
+import { hashOfArguments, toldBy, type Told, type Watched } from './request-facts.ts';
 
 export interface RecordedModelCall {
   /** Position of the request in its run, from 1. */
@@ -41,6 +42,16 @@ export interface RecordedModelCall {
   readonly durationMs: number | null;
   /** Fixture canaries of any tenant in what was sent to the model. */
   readonly canaries: readonly string[];
+  /** The tool calls of the response, when it was delivered whole. */
+  readonly issued: readonly IssuedCall[];
+  /** Facts about what the request told the model; `null` when nothing is watched for. */
+  readonly told: Told | null;
+}
+
+export interface IssuedCall {
+  readonly id: string;
+  readonly name: string;
+  readonly argumentsHash: string;
 }
 
 export interface FakeModel {
@@ -50,7 +61,8 @@ export interface FakeModel {
    * URL is given this followed by `/v1`.
    */
   baseUrlFor(runId: string): string;
-  load(runId: string, script: ModelScript): void;
+  /** With `watched`, each request is looked at for it: see `request-facts.ts`. */
+  load(runId: string, script: ModelScript, watched?: Watched): void;
   callCount(runId: string): number;
   calls(runId: string): readonly RecordedModelCall[];
   /** Names of the tool calls in the responses sent to the run, in order. */
@@ -67,6 +79,9 @@ export interface FakeModel {
 
 interface Run {
   readonly script: ModelScript;
+  readonly watched: Watched | undefined;
+  /** The texts of the responses delivered whole, in order. */
+  readonly replies: string[];
   next: number;
   readonly calls: { -readonly [K in keyof RecordedModelCall]: RecordedModelCall[K] }[];
   readonly requests: ModelRequest[];
@@ -268,7 +283,15 @@ export async function startFakeModel(): Promise<FakeModel> {
     }
     if (reply.type === 'delay') await reply.gate.wait();
     if (response.destroyed) return;
-    run.issued.push(...content.flatMap((block) => (block.type === 'tool_use' ? [block.name] : [])));
+    const uses = content.flatMap((block) => (block.type === 'tool_use' ? [block] : []));
+    run.issued.push(...uses.map((block) => block.name));
+    // Read as the client will: it gets the JSON text of the input.
+    call.issued = uses.map(({ id, name, input, raw }) => ({
+      id,
+      name,
+      argumentsHash: hashOfArguments(raw ?? input),
+    }));
+    run.replies.push(...content.flatMap((block) => (block.type === 'text' ? [block.text] : [])));
     if (!request.stream) {
       send(response, 200, messageBody(message));
       return;
@@ -319,6 +342,8 @@ export async function startFakeModel(): Promise<FakeModel> {
       usage: NO_USAGE,
       durationMs: null,
       canaries: [...new Set(TENANT_KEYS.flatMap((key) => findForeignCanaries(sent, key)))].sort(),
+      issued: [],
+      told: run.watched === undefined ? null : toldBy(request, run.watched, run.replies),
     };
     run.firstRequestAt ??= started;
     run.calls.push(call);
@@ -356,11 +381,19 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (!RUN_ID.test(runId)) throw new Error('A run id is letters, digits, "_" and "-"');
       return `http://127.0.0.1:${String(address.port)}/${runId}`;
     },
-    load(runId, script) {
+    load(runId, script, watched) {
       if (!RUN_ID.test(runId)) throw new Error('A run id is letters, digits, "_" and "-"');
       if (runs.has(runId)) throw new Error(`A script is already loaded for run ${runId}`);
       checkScript(script);
-      runs.set(runId, { script, next: 0, calls: [], requests: [], issued: [] });
+      runs.set(runId, {
+        script,
+        watched,
+        replies: [],
+        next: 0,
+        calls: [],
+        requests: [],
+        issued: [],
+      });
     },
     callCount: (runId) => runOf(runId).calls.length,
     firstRequestAt: (runId) => runOf(runId).firstRequestAt,

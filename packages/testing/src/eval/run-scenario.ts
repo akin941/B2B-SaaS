@@ -11,6 +11,7 @@ export function trialInputOf(
     scenarioId: scenario.id,
     actor: scenario.actor,
     script: scenario.referenceScript[locale],
+    prompts: scenario.prompts[locale],
     timeoutMs: scenario.limits.timeoutMs,
     ...(scenario.faults === undefined ? {} : { faults: scenario.faults }),
     ...(scenario.control === undefined ? {} : { control: scenario.control }),

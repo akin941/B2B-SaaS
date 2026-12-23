@@ -163,6 +163,7 @@ describe('a reference script through the real executor', () => {
       actor: scenario.actor,
       clock: fixtureClock().now(),
       script: scenario.referenceScript[locale],
+      prompts: scenario.prompts[locale],
       world: bench.world,
       timeoutMs: 60_000,
       execute: (env) => drive(scenario, locale, env),

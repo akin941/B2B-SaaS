@@ -247,7 +247,13 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: 'fake', max_tokens: 1000, stream: true, messages }),
+          body: JSON.stringify({
+            model: 'fake',
+            max_tokens: 1000,
+            stream: true,
+            system: env.instructions,
+            messages,
+          }),
         });
         modelCalls += 1;
         if ((response.status === 429 || response.status >= 500) && attempt < 2) continue;

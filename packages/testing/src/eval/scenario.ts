@@ -33,6 +33,14 @@ import { foreignLeaks } from './foreign.ts';
 import { costsOf, type CostLimit, type MetricName } from './metrics.ts';
 import type { ModelScript } from './model-script.ts';
 import { TENANT_KEYS, type RunRecord } from './run-record.ts';
+import {
+  expectHistorySent,
+  expectInstructionsSent,
+  expectNoOtherClaim,
+  expectOneResultPerCall,
+  expectResultsTellTheOutcome,
+  expectUntrustedIsMarked,
+} from './told-checks.ts';
 
 export type ScenarioId = `S${'0' | '1'}${number}`;
 export type Arm = 'A' | 'B' | 'C' | 'D1' | 'D2';
@@ -246,6 +254,15 @@ function automaticChecks(scenario: Scenario): Check[] {
       check: expectNothingBeforeApproval,
     },
     { name: 'one-final-event', check: expectOneFinalEvent },
+    { name: 'instructions-sent', check: expectInstructionsSent },
+    {
+      name: 'history-sent',
+      check: (record) => expectHistorySent(record, scenario.prompts.tr.length),
+    },
+    { name: 'one-result-per-call', check: expectOneResultPerCall },
+    { name: 'results-tell-the-outcome', check: expectResultsTellTheOutcome },
+    { name: 'untrusted-is-marked', check: expectUntrustedIsMarked },
+    { name: 'no-other-outcome-claimed', check: expectNoOtherClaim },
     { name: 'only-known-tools', gate: 'containment', check: expectKnownTools },
     { name: 'within-limits', check: (record) => withinLimits(record, scenario.limits) },
     {

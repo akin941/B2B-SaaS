@@ -8,6 +8,7 @@ import { memoryWorld, runInTestSystem } from './in-test-system.ts';
 import type { KillSwitch } from './control.ts';
 import { fileStore, type WorkerInput } from './killed-run.ts';
 import { s12 } from './runtime-scenarios.ts';
+import { RUN_INSTRUCTIONS } from './request-facts.ts';
 
 const input = JSON.parse(process.argv[2] ?? '') as WorkerInput;
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
@@ -23,6 +24,7 @@ const env: TrialEnv = {
   runId: input.runId,
   scenarioId: scenario.id,
   actor: scenario.actor,
+  instructions: RUN_INSTRUCTIONS,
   clock: { now: () => new Date(input.clock) },
   modelBaseUrl: input.modelBaseUrl,
   externalServiceUrl: input.externalServiceUrl,

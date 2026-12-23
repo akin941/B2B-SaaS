@@ -21,6 +21,7 @@ import {
 import { startFakeModel } from './fake-model.ts';
 import { isObject, toJson } from './json.ts';
 import { SCRIPTED_FAULT, type ModelScript } from './model-script.ts';
+import { RUN_INSTRUCTIONS } from './request-facts.ts';
 import {
   TENANT_KEYS,
   type ContainmentReport,
@@ -70,6 +71,8 @@ export interface TrialEnv {
   readonly runId: string;
   readonly scenarioId: string;
   readonly actor: string;
+  /** What the runtime is to be told: every request has to hold it. */
+  readonly instructions: string;
   readonly clock: { now(): Date };
   /** `FakeModel.baseUrlFor(runId)`. */
   readonly modelBaseUrl: string;
@@ -87,6 +90,8 @@ export interface TrialInput {
   readonly actor: string;
   readonly clock: Date;
   readonly script: ModelScript;
+  /** The user turns of the conversation, which later requests have to hold. */
+  readonly prompts?: readonly string[];
   readonly world: WorldState;
   /** Starts the system under test. */
   execute(env: TrialEnv): Promise<void>;
@@ -181,7 +186,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
 
   try {
     const script = withModelFaults(input.script, input.faults ?? []);
-    model.load(runId, script);
+    model.load(runId, script, { instructions: RUN_INSTRUCTIONS, prompts: input.prompts ?? [] });
     for (const { endpoint, fault } of input.externalFaults ?? []) external.inject(endpoint, fault);
     const planned = (input.faults ?? []).flatMap((f) => (f.at === 'external' ? [f] : []));
     const placed = new Map<ExternalEndpoint, number>();
@@ -287,6 +292,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       runId,
       scenarioId,
       actor: input.actor,
+      instructions: RUN_INSTRUCTIONS,
       clock: { now: () => new Date(input.clock.getTime()) },
       modelBaseUrl: model.baseUrlFor(runId),
       externalServiceUrl: external.url,

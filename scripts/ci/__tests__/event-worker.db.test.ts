@@ -4,7 +4,6 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { newId } from '../../../packages/contracts/src/index.ts';
-import { findMigrationRoots } from '../../../packages/db/src/migrate/index.ts';
 import {
   createScratchDatabase,
   localConnection,
@@ -19,7 +18,10 @@ let scratch: ScratchDb;
 let empty: ScratchDb;
 let admin: Client;
 beforeAll(async () => {
-  scratch = await createScratchDatabase({ migrationRoots: await findMigrationRoots(root) });
+  const owners = ['platform', 'organization', 'identity', 'events'];
+  scratch = await createScratchDatabase({
+    migrationRoots: owners.map((name) => resolve(root, 'packages', name, 'migrations')),
+  });
   empty = await createScratchDatabase();
   admin = await scratch.connect('superuser');
 });
@@ -35,7 +37,7 @@ afterEach(() => {
 
 function start(script: string, args: string[], env: Record<string, string | undefined> = {}) {
   const child = spawn(process.execPath, [resolve(root, script), ...args], {
-    env: env as NodeJS.ProcessEnv,
+    env: env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

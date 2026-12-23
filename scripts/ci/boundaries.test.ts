@@ -333,6 +333,32 @@ const violations: Violation[] = [
       links: [[from, 'packages/identity']],
     }),
   ),
+  ...[
+    'modules/crm/src/violation.ts',
+    'apps/server/src/violation.ts',
+    'packages/platform/src/violation.ts',
+    'packages/db/src/violation.ts',
+    'packages/testing/src/violation.test.ts',
+    'poc/common/src/violation.ts',
+    'scripts/violation.ts',
+  ].map((file): Violation => ({
+    title: `${file} -> pg-boss`,
+    rule: 'queue-library-restricted',
+    files: { [file]: imports('pg-boss') },
+  })),
+  {
+    title: 'type-only import of the job library',
+    rule: 'queue-library-restricted',
+    files: {
+      'modules/crm/src/violation.ts': "import type { Job } from 'pg-boss';\nexport type J = Job;\n",
+    },
+  },
+  ...['modules/crm', 'packages/platform', 'packages/testing'].map((from): Violation => ({
+    title: `${from} -> @aibos/events/worker`,
+    rule: 'event-worker-restricted',
+    files: { [`${from}/src/violation.ts`]: imports('@aibos/events/worker') },
+    links: [[from, 'packages/events']],
+  })),
   {
     title: 'the root entry of identity re-exporting the adapter',
     rule: 'auth-adapter-restricted',

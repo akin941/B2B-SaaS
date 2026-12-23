@@ -115,15 +115,18 @@ const PRE_LOGIN_SELECTORS = [
   `ImportDeclaration[source.value=${BOOTSTRAP_MODULE}] > ImportSpecifier[imported.name=/^(createAuthDb|AuthDb|AuthTx)$/]`,
 ];
 
+// The pool of the job library reaches the jobs of every tenant: made once, given to the worker.
+const QUEUE = 'Only apps/server opens the database of the job queue; the worker takes it as given.';
+const QUEUE_SELECTORS = [
+  `ImportDeclaration[source.value=${BOOTSTRAP_MODULE}] > ImportSpecifier[imported.name='createQueueDatabase']`,
+];
+
 const messages = (selectors, message) => selectors.map((selector) => ({ selector, message }));
 const DATABASE = ['packages/db/**'];
 /** What sets the tenant or tests that: the two packages, and nothing else. */
 const DATABASE_AND_GATE = [...DATABASE, 'packages/testing/**'];
-/** Who may use the pre-login role: as above, the two named in the message, and test files. */
-const WITH_PRE_LOGIN = [
-  ...DATABASE_AND_GATE,
-  ...['packages/identity/**', 'apps/server/**', '**/*.{test,spec}.*'],
-];
+/** Who may use the pre-login role and the job queue: as above, the server, and test files. */
+const COMPOSES = [...DATABASE_AND_GATE, 'apps/server/**', '**/*.{test,spec}.*'];
 
 /** Later blocks replace the whole rule, so each one lists everything that applies to its files. */
 const syntax = (extensions, selectors) => {
@@ -137,6 +140,10 @@ const syntax = (extensions, selectors) => {
     ...messages(SERVER_SELECTORS, SERVER),
   ];
   const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
+  const preLogin = messages(PRE_LOGIN_SELECTORS, PRE_LOGIN);
+  const queue = messages(QUEUE_SELECTORS, QUEUE);
+  /** Of `files`, those under one directory. */
+  const under = (directory) => [`${directory}/**/*.{${extensions}}`];
   const block = (ignores, restrictions, where = files) => ({
     files: where,
     ignores,
@@ -146,12 +153,10 @@ const syntax = (extensions, selectors) => {
     block([], loads, loading),
     block(DATABASE, [...loads, ...driver]),
     block(DATABASE_AND_GATE, [...loads, ...driver, ...gate]),
-    block(WITH_PRE_LOGIN, [
-      ...loads,
-      ...driver,
-      ...gate,
-      ...messages(PRE_LOGIN_SELECTORS, PRE_LOGIN),
-    ]),
+    block(COMPOSES, [...loads, ...driver, ...gate, ...preLogin, ...queue]),
+    // Each may use one of the two: identity signs people in, the tests of events run a worker.
+    block(COMPOSES, [...loads, ...driver, ...gate, ...queue], under('packages/identity')),
+    block(COMPOSES, [...loads, ...driver, ...gate, ...preLogin], under('packages/events/test')),
   ];
 };
 const driverImports = {

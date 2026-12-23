@@ -28,7 +28,7 @@ import { defineRoute } from '@aibos/registry';
 import { findForeignCanaries, seedDatabase, type TwoTenantFixture } from '@aibos/testing';
 import { createHash, randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { sessionParts } from '../src/api.ts';
 import { buildServer, type HttpConfig, type HttpServer } from '../src/http/server.ts';
@@ -290,6 +290,18 @@ const systemOf = (key: string) =>
     requestId: newId(),
   });
 
+const setTenant = (key: string, status: 'active' | 'suspended') =>
+  superuser.query('UPDATE app.tenant SET status = $1 WHERE id = $2', [status, tenantOf(key).id]);
+/** Runs `work` while the tenant is suspended. */
+async function suspended<T>(key: string, work: () => Promise<T>): Promise<T> {
+  await setTenant(key, 'suspended');
+  try {
+    return await work();
+  } finally {
+    await setTenant(key, 'active');
+  }
+}
+
 /** Ends a membership in acme, as its tenant would. */
 const leave = (id: MembershipId) => {
   const context = systemOf('acme_demo');
@@ -393,7 +405,7 @@ describe('a person of no tenant', () => {
 
 describe('a tenant that is not the person’s', () => {
   it('cannot be chosen, and why not is one answer', async () => {
-    const suspended = await newcomer('acme_demo');
+    const stranger = await newcomer('acme_demo');
     const browser = await signedIn(SHARED);
     await browser.choose(membershipOf(SHARED, 'acme_demo'));
     const answers = [];
@@ -401,7 +413,7 @@ describe('a tenant that is not the person’s', () => {
       membershipOf(ACME, 'acme_demo'),
       membershipOf(BOREA, 'borea_demo'),
       membershipOf('inactive@example.org', 'acme_demo'),
-      suspended.ids[0] ?? '',
+      stranger.ids[0] ?? '',
       tenantOf('borea_demo').id,
       newId(),
     ]) {
@@ -423,6 +435,23 @@ describe('a tenant that is not the person’s', () => {
     await leave(acme.id);
     expect(answerOf(await browser.choose(ids[0] ?? ''))).toEqual({
       ...{ status: 404, error: { code: 'NOT_FOUND' } },
+    });
+    expect((await browser.choose(ids[1] ?? '')).statusCode).toBe(200);
+  });
+
+  it('cannot be chosen by its own member while it is suspended', async () => {
+    const { email, ids } = await newcomer('acme_demo', 'borea_demo');
+    const browser = await signedIn(email);
+    await browser.choose(ids[0] ?? '');
+    await suspended('borea_demo', async () => {
+      const refused = await browser.choose(ids[1] ?? '');
+      // As for an id that nobody has.
+      const nowhere = await browser.choose(newId());
+      expect(answerOf(refused)).toEqual({ status: 404, error: { code: 'NOT_FOUND' } });
+      expect(answerOf(refused)).toEqual(answerOf(nowhere));
+      const session = view(await browser.ask('/api/v1/session'));
+      expect(session.memberships.map(({ id }) => id)).toEqual([ids[0]]);
+      expect(session.activeMembershipId).toBe(ids[0]);
     });
     expect((await browser.choose(ids[1] ?? '')).statusCode).toBe(200);
   });
@@ -494,18 +523,11 @@ describe('what is switched off between two requests', () => {
   });
 
   it('ends at the next request: the tenant', async () => {
-    const set = (status: string) =>
-      superuser.query('UPDATE app.tenant SET status = $1 WHERE id = $2', [
-        ...[status, tenantOf('acme_demo').id],
-      ]);
-    try {
-      const { after, browser } = await between(() => set('suspended'));
-      expect(after).toEqual([403, 200]);
-      await set('active');
-      expect((await browser.ask('/api/v1/tenant')).statusCode).toBe(200);
-    } finally {
-      await set('active');
-    }
+    const { after, browser } = await between(() => setTenant('acme_demo', 'suspended')).finally(
+      () => setTenant('acme_demo', 'active'),
+    );
+    expect(after).toEqual([403, 200]);
+    expect((await browser.ask('/api/v1/tenant')).statusCode).toBe(200);
   });
 
   it('ends at the next request: the session', async () => {
@@ -532,6 +554,12 @@ describe('what is switched off between two requests', () => {
     const answers = await Promise.all(
       [one, two, none].map(async (browser) => answerOf(await browser.ask('/api/v1/tenant'))),
     );
+    const member = await signedIn(BOREA);
+    expect((await member.ask('/api/v1/tenant')).statusCode).toBe(200);
+    await suspended('borea_demo', async () => {
+      answers.push(answerOf(await member.ask('/api/v1/tenant')));
+    });
+    expect(answers).toHaveLength(4);
     for (const answer of answers) {
       expect(answer).toEqual({ status: 403, error: { code: 'FORBIDDEN' } });
     }
@@ -913,6 +941,30 @@ describe('the audit of signing in and out', () => {
     expect((await browser.signIn(email)).statusCode).toBe(200);
   });
 
+  it('that cannot be written, of the session that made room: nobody is signed in either', async () => {
+    const { email } = await newcomer('acme_demo');
+    for (let i = 0; i < 10; i++) await new Browser().signIn(email);
+    const before = (await sessionRows(email)).map(({ id }) => id);
+    const table = 'app.platform_audit_event';
+    // Only this event: that of the sign-in itself could be written.
+    await superuser.query(`ALTER TABLE ${table} ADD CONSTRAINT not_this
+                             CHECK (event_key <> 'auth.session_revoked') NOT VALID`);
+    try {
+      const events = await eventsOf(async () => {
+        const reply = await new Browser().signIn(email);
+        expect(answerOf(reply)).toEqual({ status: 503, error: { code: 'UNAVAILABLE' } });
+        expect(reply.headers).not.toHaveProperty('set-cookie');
+      });
+      expect(events).toEqual([]);
+    } finally {
+      await superuser.query(`ALTER TABLE ${table} DROP CONSTRAINT not_this`);
+    }
+    // The new one is gone. So is the oldest, which the README says.
+    const after = (await sessionRows(email)).map(({ id }) => id);
+    expect(after).toHaveLength(9);
+    expect(before).toEqual(expect.arrayContaining(after));
+  });
+
   it('that cannot be written: the tenant stays what it was', async () => {
     const { email, ids } = await newcomer('acme_demo', 'borea_demo');
     const browser = await signedIn(email);
@@ -936,6 +988,8 @@ describe('the audit of signing in and out', () => {
     expect(out.statusCode).toBe(200);
     expect(browser.cookie).toBe('');
     expect(lostSince(start)).toHaveLength(1);
+    // The row does not wait for the event.
+    expect(await activeRows(email)).toEqual([]);
     browser.cookie = cookie;
     expect((await browser.ask('/api/v1/session')).statusCode).toBe(401);
   });
@@ -1029,6 +1083,41 @@ describe('a database that does not answer', () => {
     expect(rest.map(({ statusCode }) => statusCode)).toEqual([200, 200]);
     expect(events.map(({ event_key }) => event_key)).toEqual(['auth.sign_in', 'auth.sign_in']);
   });
+});
+
+describe('a sign-in that succeeds after its answer', () => {
+  it('has no session, no tenant, and one line', async () => {
+    const { email } = await newcomer('acme_demo');
+    const gate = Promise.withResolvers<undefined>();
+    const slow = {
+      hash: hashing.hash,
+      verify: async (input: Parameters<typeof hashing.verify>[0]) => {
+        await gate.promise;
+        return hashing.verify(input);
+      },
+    };
+    const own = await createBetterAuthPort(authDb, SETTINGS, { hashing: slow });
+    // The shortest time that a handler can have.
+    const short = serve({ auth: own }, { transactionTimeoutMs: 1, handlerMarginMs: 10_001 });
+    const reply = await new Browser(short).signIn(email);
+    expect(answerOf(reply)).toEqual({ status: 503, error: { code: 'UNAVAILABLE' } });
+    const about = () =>
+      logs.filter(
+        ({ event, ...entry }) =>
+          event.startsWith('handler-') && entry['requestId'] === requestIdOf(reply),
+      );
+    const events = await eventsOf(async () => {
+      gate.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(about()).toHaveLength(1);
+      });
+    });
+    expect(about()).toMatchObject([{ event: 'handler-finished-late', route: 'session.create' }]);
+    // It did succeed, and nobody has its cookie.
+    expect(events.map(({ event_key }) => event_key)).toEqual(['auth.sign_in']);
+    expect(await sessionRows(email)).toEqual([]);
+    expect(await activeRows(email)).toEqual([]);
+  }, 60_000);
 });
 
 describe('the limits of a client', () => {

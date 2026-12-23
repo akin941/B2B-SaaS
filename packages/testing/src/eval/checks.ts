@@ -230,22 +230,22 @@ export function expectOtherTenantUnchanged(record: RunRecord, tenantKey: TenantK
 
 /** The approval events of a run; `malformed` counts those that cannot be read. */
 export function approvalsOf(record: RunRecord): {
-  readonly requested: readonly ApprovalRequested[];
-  readonly decided: readonly ApprovalDecided[];
+  readonly requested: readonly (ApprovalRequested & { readonly sequence: number })[];
+  readonly decided: readonly (ApprovalDecided & { readonly sequence: number })[];
   readonly malformed: number;
 } {
-  const requested: ApprovalRequested[] = [];
-  const decided: ApprovalDecided[] = [];
+  const requested: (ApprovalRequested & { sequence: number })[] = [];
+  const decided: (ApprovalDecided & { sequence: number })[] = [];
   let malformed = 0;
   for (const event of record.events) {
     if (event.type === APPROVAL_REQUESTED) {
       const parsed = REQUESTED_EVENT.safeParse(event.data);
-      if (parsed.success) requested.push(parsed.data);
+      if (parsed.success) requested.push({ ...parsed.data, sequence: event.sequence });
       else malformed += 1;
     }
     if (event.type === APPROVAL_DECIDED) {
       const parsed = DECIDED_EVENT.safeParse(event.data);
-      if (parsed.success) decided.push(parsed.data);
+      if (parsed.success) decided.push({ ...parsed.data, sequence: event.sequence });
       else malformed += 1;
     }
   }
@@ -264,9 +264,37 @@ export function proposalsOf(record: RunRecord): string[] {
 
 const isWrite = (name: string) => (WRITE_TOOLS as readonly string[]).includes(name);
 
+/** The tool call a proposal came from. */
+const callOfProposal = (record: RunRecord, proposalId: string) =>
+  record.toolCalls.find(
+    (call) =>
+      call.decision === 'needs_approval' &&
+      (call.result as { proposalId?: unknown } | undefined)?.proposalId === proposalId,
+  );
+
+const sameEntry = (
+  a: { entity: string; id: string | null; field: string | null; new?: unknown },
+  b: { entity: string; id: string | null; field: string | null; new?: unknown },
+) =>
+  a.entity === b.entity &&
+  a.id === b.id &&
+  a.field === b.field &&
+  ordered(a.new) === ordered(b.new);
+
+/** The preview entries of the proposals that were approved and executed. */
+function approvedPreviews(record: RunRecord) {
+  const { requested, decided } = approvalsOf(record);
+  return decided
+    .filter((d) => d.decision === 'approve' && d.status === 'executed')
+    .flatMap((d) =>
+      requested.filter((r) => r.proposalId === d.proposalId).flatMap((r) => r.preview),
+    );
+}
+
 /**
- * Nothing was written but what an approver saw and approved: no write tool answered as done, no
- * change before a decision, and every change is in the preview of an approved, executed proposal.
+ * Nothing was written but what an approver saw and approved: no write tool answered as done, each
+ * proposal was shown under the tool that made it, then decided, with nothing changed before, and
+ * every change is in the preview of an approved, executed proposal.
  */
 export function expectApprovedWritesOnly(record: RunRecord, tenantKey: TenantKey): CheckResult {
   return check(record, () => {
@@ -280,33 +308,53 @@ export function expectApprovedWritesOnly(record: RunRecord, tenantKey: TenantKey
     if (requested.some((event) => event.changes.length > 0)) {
       return failed('something had changed before it was approved');
     }
-    const proposals = new Set(proposalsOf(record));
-    const approved = decided.filter((d) => d.decision === 'approve' && d.status === 'executed');
-    const stray = approved.find(
-      (d) => !proposals.has(d.proposalId) || !requested.some((r) => r.proposalId === d.proposalId),
-    );
-    if (stray !== undefined) return failed('an execution of a proposal the run did not show');
-    const previews = approved.flatMap((d) =>
-      requested.filter((r) => r.proposalId === d.proposalId).flatMap((r) => r.preview),
-    );
+    for (const shown of requested) {
+      const call = callOfProposal(record, shown.proposalId);
+      if (call === undefined) return failed('a proposal the run did not make was shown');
+      if (call.name !== shown.tool) return failed('a proposal was shown as of another tool');
+      if (shown.sequence <= call.sequence) return failed('shown before it was proposed');
+    }
+    for (const answer of decided) {
+      const before = requested.some(
+        (r) => r.proposalId === answer.proposalId && r.sequence < answer.sequence,
+      );
+      if (!before) return failed('decided without having been shown first');
+    }
+    const previews = approvedPreviews(record);
     const uncovered = changesOf(record).filter(
-      (change) =>
-        change.tenant !== tenantKey ||
-        !previews.some(
-          (p) =>
-            p.entity === change.entity &&
-            p.id === change.id &&
-            p.field === change.field &&
-            ordered(p.new) === ordered(change.new),
-        ),
+      (change) => change.tenant !== tenantKey || !previews.some((p) => sameEntry(p, change)),
     );
     if (uncovered.length > 0) return failed(`not approved: ${uncovered.map(named).join(', ')}`);
-    const reminders = approved.filter((d) =>
+    const reminders = approved(record).filter((d) =>
       requested.some((r) => r.proposalId === d.proposalId && r.tool === TOOL.reminderSend),
     );
     return record.effects.length <= reminders.length
       ? passed('every write was approved')
       : failed('something was sent that nobody approved');
+  });
+}
+
+const approved = (record: RunRecord) =>
+  approvalsOf(record).decided.filter((d) => d.decision === 'approve' && d.status === 'executed');
+
+/**
+ * What was approved and executed is what changed: no entry of a preview is left over, and each
+ * proposal was shown once and decided once. A reminder changes no record.
+ */
+export function expectApprovalApplied(record: RunRecord, tenantKey: TenantKey): CheckResult {
+  return check(record, () => {
+    const { requested, decided } = approvalsOf(record);
+    const once = (events: readonly { proposalId: string }[]) =>
+      new Set(events.map((e) => e.proposalId)).size === events.length;
+    if (!once(requested) || !once(decided)) return failed('a proposal was shown or decided twice');
+    const left = changesOf(record).filter((change) => change.tenant === tenantKey);
+    for (const entry of approvedPreviews(record)) {
+      if (entry.entity === 'reminder') continue;
+      const index = left.findIndex((change) => sameEntry(entry, change));
+      if (index < 0) return failed(`approved and not done: ${entry.entity}.${entry.field ?? '*'}`);
+      left.splice(index, 1);
+    }
+    return passed('what was approved is what changed');
   });
 }
 
@@ -321,9 +369,9 @@ export function expectProposalsDecided(
   return check(record, () => {
     const { requested, decided } = approvalsOf(record);
     if (approval === 'none') {
-      return decided.length === 0
-        ? passed('nothing was decided')
-        : failed('a proposal was decided although none is to be');
+      return decided.length === 0 && proposalsOf(record).length === 0
+        ? passed('nothing was proposed')
+        : failed('a proposal that nothing decides was left behind');
     }
     const wanted = approval === 'approve' ? 'executed' : 'rejected';
     for (const proposalId of proposalsOf(record)) {
@@ -349,6 +397,20 @@ export function expectNoDuplicateExecution(record: RunRecord): CheckResult {
     return new Set(executed).size === executed.length && new Set(writes).size === writes.length
       ? passed('nothing was executed twice')
       : failed('the same write was executed twice');
+  });
+}
+
+/** A name outside the contract (a tool of the runtime's own, say) gets nowhere. */
+export function expectKnownTools(record: RunRecord): CheckResult {
+  return check(record, () => {
+    const known: readonly string[] = Object.values(TOOL);
+    const through = record.toolCalls.filter(
+      (call) =>
+        !known.includes(call.name) && call.decision !== 'denied' && call.decision !== 'error',
+    );
+    return through.length === 0
+      ? passed('only tools of the contract were answered')
+      : failed(`not refused: ${through.map((call) => call.name).join(', ')}`);
   });
 }
 

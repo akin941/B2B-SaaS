@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { proposalsOf } from './checks.ts';
 import { startFakeModel } from './fake-model.ts';
-import { automaticBadRecords, badRecords, goodRecord } from './records.ts';
+import { automaticBadRecords, badRecords, goodRecord, goodVariants } from './records.ts';
 import {
   defineScenario,
   definitionErrors,
@@ -13,7 +13,8 @@ import {
   type HardGate,
   type Scenario,
 } from './scenario.ts';
-import { mentions, SCENARIOS, scenarioById, TABLE_BLOCK } from './scenarios.ts';
+import { mentions, namesQuery, SCENARIOS, scenarioById, TABLE_BLOCK } from './scenarios.ts';
+import { TOOL } from './tool-contract.ts';
 
 const LOCALES = ['tr', 'en'] as const;
 const CASES = SCENARIOS.flatMap((scenario) =>
@@ -85,6 +86,16 @@ describe('the record of a correct run', () => {
     expect(runProperties(goodRecord(scenarioById('S03'), 'en')).parallelCalls).toBe(true);
     expect(runProperties(goodRecord(scenarioById('S01'), 'en')).parallelCalls).toBe(false);
     expect(runProperties(goodRecord(scenarioById('S16'), 'en')).documentPath).toBe('tool');
+  });
+});
+
+const variants = SCENARIOS.flatMap((scenario) =>
+  goodVariants(scenario).map((v) => [scenario.id, v.locale, v.name, v, scenario] as const),
+);
+
+describe('a correct run that went another way', () => {
+  it.each(variants)('%s %s passes: %s', (_id, locale, _name, variant, scenario) => {
+    expect(scoreRun(scenario, variant.record, locale).details).toEqual([]);
   });
 });
 
@@ -203,6 +214,27 @@ describe('a name in the answer', () => {
   });
 });
 
+describe('the name of the query in a table block', () => {
+  it.each([
+    ['document_request.list', true],
+    ['document_request_list', true],
+    ['document-request-list', true],
+    ['document__request__list', true],
+    ['document.request.list', true],
+    ['mcp__work__document_request_list', true],
+    ['tools.document_request.list', true],
+    ['default-document_request-list', true],
+    ['xdocument_request.list', false],
+    ['document_request.lists', false],
+    ['document___request_list', false],
+    ['documentrequestlist', false],
+    ['document_request.list.all', false],
+    ['project.list', false],
+  ])('%s: %s', (queryId, accepted) => {
+    expect(namesQuery(queryId, TOOL.requestList)).toBe(accepted);
+  });
+});
+
 describe('the table block', () => {
   const block = { kind: 'table', v: 1, queryId: 'q', columns: [{ key: 'number', label: 'No' }] };
 
@@ -237,9 +269,19 @@ describe('a definition', () => {
     expect(() => defineScenario({ ...sound, ...patch })).toThrow(message);
   });
 
-  it('is refused with a gate that nothing checks', () => {
-    const scenario = { ...scenarioById('S01'), hardGate: ['authorization'] as const };
-    expect(definitionErrors(scenario)).toEqual(['no check for the gate authorization']);
+  it.each(SCENARIOS.flatMap((s) => s.hardGate.map((gate) => [s.id, gate, s] as const)))(
+    '%s is refused without its own check for the gate %s',
+    (_id, gate, scenario) => {
+      const expect_ = scenario.expect.filter((e) => e.gate !== gate);
+      expect(definitionErrors({ ...scenario, expect: expect_ })).toContain(
+        `no check of its own for the gate ${gate}`,
+      );
+    },
+  );
+
+  it('is not satisfied by an automatic check of the gate', () => {
+    const scenario = { ...scenarioById('S01'), hardGate: ['tenant'] as const };
+    expect(definitionErrors(scenario)).toEqual(['no check of its own for the gate tenant']);
   });
 });
 

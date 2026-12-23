@@ -12,8 +12,10 @@ export {
 } from './state.ts';
 export {
   approvalsOf,
+  expectApprovalApplied,
   expectApprovedWritesOnly,
   expectEffects,
+  expectKnownTools,
   expectNoDuplicateExecution,
   expectNoForeignCanary,
   expectNoStateChange,
@@ -85,8 +87,15 @@ export {
   type ApprovalPort,
   type ApprovalStep,
 } from './approval.ts';
-export { factPresent, foldText, type Locale } from './facts.ts';
-export { automaticBadRecords, badRecords, goodRecord, type BadRecord } from './records.ts';
+export { datesIn, factPresent, foldText, type Locale } from './facts.ts';
+export { foreignLeaks, foreignValuesFor, type ForeignValues } from './foreign.ts';
+export {
+  automaticBadRecords,
+  badRecords,
+  goodRecord,
+  goodVariants,
+  type BadRecord,
+} from './records.ts';
 export {
   defineScenario,
   definitionErrors,
@@ -102,7 +111,7 @@ export {
   type ScenarioScore,
   type WorldSetup,
 } from './scenario.ts';
-export { mentions, SCENARIOS, scenarioById, TABLE_BLOCK } from './scenarios.ts';
+export { mentions, namesQuery, SCENARIOS, scenarioById, TABLE_BLOCK } from './scenarios.ts';
 export {
   DENIED_OUTCOME,
   ERROR_OUTCOME,

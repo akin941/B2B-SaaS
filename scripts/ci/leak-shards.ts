@@ -9,7 +9,8 @@
  * Exit: the exit code of `pnpm test:leak`; 2 when the shards cannot be trusted.
  */
 import { spawnSync } from 'node:child_process';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { splitProblems, vitestFiles } from './shards.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const DIRECTORY = 'packages/testing/test/leak-gate';
@@ -53,37 +54,15 @@ export const LEAK_SHARDS: Readonly<Record<string, LeakShard>> = {
 };
 
 /** What is wrong with `shards` as a split of `all`, the files of the unsharded command. */
-export function shardProblems(
+export const shardProblems = (
   shards: Readonly<Record<string, readonly string[]>>,
   all: readonly string[],
-): string[] {
-  const found: string[] = [];
-  if (all.length === 0) found.push('the unsharded command collects no file');
-  const listed = Object.values(shards).flat();
-  for (const [name, files] of Object.entries(shards)) {
-    if (files.length === 0) found.push(`empty shard: ${name}`);
-  }
-  for (const file of all) {
-    if (!listed.includes(file)) found.push(`in no shard: ${file}`);
-  }
-  for (const [index, file] of listed.entries()) {
-    if (!all.includes(file)) found.push(`not a file of the leak gate: ${file}`);
-    if (listed.indexOf(file) !== index) found.push(`listed twice: ${file}`);
-  }
-  return found;
-}
+): string[] => splitProblems(shards, all, 'the leak gate');
 
 /** The files Vitest would run for these arguments of the command; all of them without any. */
 export function collected(files: readonly string[] = []): string[] {
   const filters = files.map((file) => join(root, file));
-  const { status, stdout, stderr } = spawnSync(
-    'pnpm',
-    ['exec', 'vitest', 'list', '--filesOnly', '--json', '--config', LEAK_CONFIG, ...filters],
-    { cwd: root, encoding: 'utf8' },
-  );
-  if (status !== 0) throw new Error(`vitest list failed (exit ${String(status)}): ${stderr}`);
-  const list = JSON.parse(stdout) as { file: string }[];
-  return list.map(({ file }) => relative(root, file)).sort();
+  return vitestFiles(root, ['--config', LEAK_CONFIG, ...filters]);
 }
 
 function main(): void {

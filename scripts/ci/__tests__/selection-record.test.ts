@@ -66,6 +66,19 @@ describe('selection record', () => {
     expect(escapeOf({}, undefined)).toBe('not-measurable');
   });
 
+  it('takes the result of the root self-tests from the job that runs them', () => {
+    const uncovered = { ...targeted, alwaysRun: [] };
+    expect(escapeOf({ 'ci-selftest': red }, uncovered)).toBe('yes');
+    expect(escapeOf({ 'ci-selftest': green }, uncovered)).toBe('no');
+    const both = jobs({ 'ci-selftest': red, test: failedTest('crm#test', 'modules/crm') });
+    expect(record('pull_request', 'abc', targeted, both).failedPackages).toEqual([
+      'crm#test',
+      '//#test:root',
+    ]);
+    // Naming the self-tests does not stand in for the tasks the package tests did not name.
+    expect(escapeOf({ 'ci-selftest': red, test: red }, targeted)).toBe('not-measurable');
+  });
+
   const repo = repository();
   const scratch = mkdtempSync(join(tmpdir(), 'record-'));
   afterAll(() => {

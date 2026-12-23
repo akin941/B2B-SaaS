@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { LEAK_SHARDS } from '../leak-shards.ts';
+import { shardNames } from '../suite-shards.ts';
 import { root } from './helpers.ts';
 
 interface Step {
@@ -67,8 +68,8 @@ const COMMANDS: Record<string, string> = {
   typecheck: 'bash scripts/ci/gate.sh typecheck',
   lint: 'bash scripts/ci/gate.sh lint format',
   boundaries: 'bash scripts/ci/gate.sh boundaries',
-  test: 'bash scripts/ci/gate.sh test',
-  'ci-selftest': 'pnpm run test:root',
+  test: 'bash scripts/ci/gate.sh test-packages',
+  'ci-selftest': 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
   'test-tamper': 'bash scripts/ci/gate.sh test-tamper',
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
@@ -156,7 +157,11 @@ const DATABASE_BASES: Record<string, string> = {
 function databaseJob(id: DatabaseJob, base: string): unknown {
   const env = { COMPOSE_PROJECT_NAME: 'aibos-ci' };
   const own = {
-    'db-tests': { 'timeout-minutes': 20, env },
+    'db-tests': {
+      'timeout-minutes': 20,
+      strategy: { 'fail-fast': false, matrix: { shard: shardNames('db-tests') } },
+      env: { ...env, DB_SHARD: '${{ matrix.shard }}' },
+    },
     'db-leak': {
       'timeout-minutes': 25,
       // A shard removed here would leave its files unrun with every job green.
@@ -187,6 +192,35 @@ function databaseProblems(files: Files): string[] {
       (id) => !isDeepStrictEqual(doc.jobs[id], databaseJob(id, base)),
     ).map((id) => `${file} ${id}: database job shape`);
   });
+}
+
+/** The job of the root self-tests, exactly, like the database jobs. */
+const SELFTEST_JOB = {
+  name: 'ci-selftest',
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 15,
+  strategy: { 'fail-fast': false, matrix: { shard: shardNames('selftest') } },
+  env: { SELFTEST_SHARD: '${{ matrix.shard }}' },
+  steps: [
+    {
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      with: { 'fetch-depth': 0, 'persist-credentials': false },
+    },
+    { uses: './.github/actions/setup' },
+    { run: 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"' },
+  ],
+};
+
+/** Which jobs take a shard from their matrix; their shapes are exact. */
+const SHARDED = ['ci-selftest', 'db-tests', 'db-leak'];
+
+/** A shard variable anywhere else would narrow a run that claims to be whole. */
+function shardVariableProblems(file: string, doc: Workflow & { runs?: unknown }): string[] {
+  // A composite action has no jobs.
+  const all = doc.runs ? {} : doc.jobs;
+  const jobs = Object.entries(all).filter(([id]) => !SHARDED.includes(id));
+  const rest = JSON.stringify({ ...doc, jobs: Object.fromEntries(jobs) });
+  return /DB_SHARD|SELFTEST_SHARD/i.test(rest) ? [`${file}: a stray shard variable`] : [];
 }
 
 /**
@@ -302,7 +336,7 @@ const database = (base: string): Record<DatabaseJob, Expected> => {
     history: true,
   });
   return {
-    'db-tests': job('db-tests'),
+    'db-tests': job('db-tests', { DB_SHARD: '${{ matrix.shard }}' }),
     'db-leak': job('db-leak', { DB_SHARD: '${{ matrix.shard }}' }),
     'db-check': job('db-check', { DB_CHECK_BASE: base }),
   };
@@ -439,6 +473,7 @@ function problems(files: Files): string[] {
     // Only leak-shards.ts sets it, from DB_SHARD: anywhere else it would narrow a whole run.
     if (/LEAK_MUTATION_SHARD/i.test(text)) found.push(`${file}: names the mutation shard variable`);
     const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
+    found.push(...shardVariableProblems(file, doc));
     found.push(...shellProblems(file, doc));
     if (doc.runs) {
       stepsOf.push([file, doc.runs.steps]);
@@ -530,6 +565,9 @@ function problems(files: Files): string[] {
   }
 
   found.push(...databaseProblems(files));
+  if (!isDeepStrictEqual(ci.jobs['ci-selftest'], SELFTEST_JOB)) {
+    found.push('ci-selftest: shard job shape');
+  }
 
   const gate = ci.jobs['gate'];
   if (gate?.if !== 'always()') found.push('gate: must run always()');
@@ -663,7 +701,7 @@ describe('workflow structure', () => {
     [
       'event data inside run',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: echo "${{ github.event.pull_request.title }}"',
       'expression inside run',
     ],
@@ -683,7 +721,13 @@ describe('workflow structure', () => {
       '    name: lint\n    if: false\n',
       'lint: conditional',
     ],
-    ['a hollow job', CI, 'run: bash scripts/ci/gate.sh test', "run: 'true'", 'test: command'],
+    [
+      'a hollow job',
+      CI,
+      'run: bash scripts/ci/gate.sh test-packages',
+      "run: 'true'",
+      'test: command',
+    ],
     ['a push run named gate', CI, "|| 'gate (push)'", "|| 'gate'", 'gate: check name'],
     [
       'a guard name on other runs',
@@ -940,14 +984,14 @@ describe('workflow structure', () => {
     [
       'shards that cancel each other',
       CI,
-      'fail-fast: false',
+      /( {2}db-leak:\n {4}name: [\s\S]*?)fail-fast: false/,
       'fail-fast: true',
       'ci.yml db-leak: database job shape',
     ],
     [
       'a shard that the job does not pass on',
       CI,
-      'DB_SHARD: ${{ matrix.shard }}',
+      /( {2}db-leak:\n {4}name: [\s\S]*?)DB_SHARD: \$\{\{ matrix\.shard \}\}/,
       'DB_SHARD: mutation-1',
       'ci.yml db-leak: database job shape',
     ],
@@ -957,6 +1001,77 @@ describe('workflow structure', () => {
       'run: bash scripts/ci/db-integration.sh db-leak\n',
       'run: bash scripts/ci/db-integration.sh db-leak\n        env:\n          DB_SHARD: mutation-1\n',
       'ci.yml db-leak: database job shape',
+    ],
+    [
+      'the self-tests dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)ci-selftest, /,
+      '',
+      'ci-selftest: missing from gate.needs',
+    ],
+    [
+      'a self-test shard removed',
+      CI,
+      'shard: [scans, gates]',
+      'shard: [gates]',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'a self-test shard added',
+      CI,
+      'shard: [scans, gates]',
+      'shard: [scans, gates, more]',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'self-test shards that cancel each other',
+      CI,
+      /( {2}ci-selftest:\n[\s\S]*?)fail-fast: false/,
+      'fail-fast: true',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'a self-test shard the job does not pass on',
+      CI,
+      'SELFTEST_SHARD: ${{ matrix.shard }}',
+      'SELFTEST_SHARD: gates',
+      'ci-selftest: shard job shape',
+    ],
+    ['a database shard removed', CI, 'db-package, ', '', 'ci.yml db-tests: database job shape'],
+    [
+      'a database shard removed after a merge',
+      POST_MERGE,
+      ', other-suites]',
+      ']',
+      'post-merge.yml db-tests: database job shape',
+    ],
+    [
+      'a database shard added at night',
+      NIGHTLY,
+      'other-suites]',
+      'other-suites, more]',
+      'nightly.yml db-tests: database job shape',
+    ],
+    [
+      'a shard variable for every job',
+      CI,
+      "PROMPT: '0'",
+      "PROMPT: '0'\n  DB_SHARD: db-package",
+      'ci.yml: a stray shard variable',
+    ],
+    [
+      'a shard variable on another job',
+      CI,
+      '    name: test\n',
+      '    name: test\n    env:\n      SELFTEST_SHARD: gates\n',
+      'ci.yml: a stray shard variable',
+    ],
+    [
+      'a shard variable on a later tier',
+      NIGHTLY,
+      '  stability:\n    name: stability\n',
+      '  stability:\n    name: stability\n    strategy:\n      matrix:\n        DB_SHARD: [x]\n',
+      'nightly.yml: a stray shard variable',
     ],
     ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
     [
@@ -1131,21 +1246,21 @@ describe('workflow structure', () => {
     [
       'a selection handed on through the outputs',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: node scripts/ci/select-targets.ts --ci >> "$GITHUB_OUTPUT"',
       'ci-selftest: hands the selection on',
     ],
     [
       'a selection handed on through the environment',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: cat dist/selection.json >> "$GITHUB_ENV"',
       'ci-selftest: hands the selection on',
     ],
     [
       'another job that runs the selection',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: node scripts/ci/select-targets.ts --ci',
       'ci-selftest: runs the selection',
     ],
@@ -1272,8 +1387,8 @@ describe('workflow structure', () => {
     [
       'a command fed by the selection',
       CI,
-      'run: bash scripts/ci/gate.sh test\n',
-      "run: bash scripts/ci/gate.sh test\n        env:\n          ONLY: ${{ needs['select-targets'].outputs.packages }}\n",
+      'run: bash scripts/ci/gate.sh test-packages\n',
+      "run: bash scripts/ci/gate.sh test-packages\n        env:\n          ONLY: ${{ needs['select-targets'].outputs.packages }}\n",
       'test: depends on the shadow selection',
     ],
     [
@@ -1293,8 +1408,8 @@ describe('workflow structure', () => {
     [
       'a job that downloads the selection',
       CI,
-      '      - run: pnpm run test:root\n',
-      `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      '      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n',
+      `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n`,
       'ci.yml ci-selftest: downloads an artifact',
     ],
     [
@@ -1307,8 +1422,8 @@ describe('workflow structure', () => {
     [
       'a cache written by a pull request',
       CI,
-      '      - run: pnpm run test:root\n',
-      `      - uses: actions/cache@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      '      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n',
+      `      - uses: actions/cache@${'a'.repeat(40)}\n      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n`,
       'writes a cache',
     ],
     [

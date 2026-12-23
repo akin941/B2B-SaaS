@@ -3,8 +3,8 @@
 //
 // Definitions: a task is overdue when `dueDate < today` and its status is not a done state
 // (`done`); a task due today is not overdue. A project is open when its status is not `closed`.
-import { deepFreeze } from './freeze.js';
-import type { Scope, TenantKey } from './model.js';
+import { deepFreeze } from './freeze.ts';
+import type { Scope, TenantKey } from './model.ts';
 
 export interface ExpectedFacts {
   readonly overdueTasks: number;

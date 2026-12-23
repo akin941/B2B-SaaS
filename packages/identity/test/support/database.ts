@@ -24,8 +24,8 @@ export interface TestDatabase {
 
 export async function openTestDatabase(): Promise<TestDatabase> {
   const scratch = await createScratchDatabase({
-    migrationRoots: ['packages/platform/migrations', 'packages/identity/migrations'].map((root) =>
-      resolve(repositoryRoot, root),
+    migrationRoots: ['platform', 'organization', 'identity'].map((name) =>
+      resolve(repositoryRoot, 'packages', name, 'migrations'),
     ),
   });
   const configFor = (role: 'app_runtime' | 'app_auth') => {

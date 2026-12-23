@@ -18,7 +18,7 @@ A1-01'in güvenlik incelemesi ayrıca şunu gösterdi: sorguyu metin parametresi
    | Nesne | `app_auth` |
    |---|---|
    | `app.app_user` | Herkeste `SELECT` ve `INSERT` (arama ve kayıt kimse adlandırılmadan yapılır); `UPDATE` yalnız transaction'ın açıldığı kişide ve yalnız `status, auth_issuer, auth_subject, version, updated_at` sütunlarında; `DELETE` yok |
-   | `app.membership` | `SELECT`, yalnız transaction'ın açıldığı kişinin satırları; yazma yok |
+   | `app.membership` | `id, tenant_id, user_id, type, status` sütunlarında `SELECT`, yalnız transaction'ın açıldığı kişinin satırları; yazma yok. Sonradan eklenen sütun, adıyla yetki verilene kadar okunamaz (A1-02b) |
    | `app.tenant` | `id, slug, name, locale, status` sütunlarında `SELECT`, yalnız o kişinin üyesi olduğu tenant'lar |
 
    Unutulan bir `WHERE` böylece kimseyi ya da yalnız adlandırılan kişiyi değiştirir. Kimlik (`id`) ve e-posta bu rolle değişmez: **e-posta değişikliği ileride ayrı bir yol gerektirir.** `app.app_user` yetkileri iki rolde de sütun sütundur; sonradan eklenen sütunu, yetkisi ve kapının listesi yazılana kadar kimse okuyamaz.

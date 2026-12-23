@@ -148,7 +148,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 2;
+export const MIN_TENANT_TABLES: number = 3;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -332,7 +332,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     ],
     privileges: {
       app_runtime: ['SELECT', 'INSERT', 'UPDATE(status,version,updated_at)'],
-      app_auth: ['SELECT'],
+      app_auth: ['SELECT(id,tenant_id,user_id,type,status)'],
     },
   },
 ];
@@ -369,11 +369,30 @@ const AUTH_LIBRARY: LibrarySchemaEntry = {
   sequences: { app_runtime: [], app_auth: [] },
 };
 
+/**
+ * A tenant table with the tenant policy, listed for its privileges: the gate judges those exactly
+ * only where an entry says them.
+ */
+const ORG_NODE: AllowlistEntry = {
+  object: 'app.org_node',
+  exempts: ['policy-exact'],
+  reason:
+    'The tenant policy and no other. app_runtime adds nodes and renames or archives them; it never ' +
+    'deletes one, and cannot move one or change its type until the tree service comes with its ' +
+    'own review. app_auth has nothing here',
+  replacement: [tenantPolicy('tenant_id')],
+  privileges: {
+    app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,status,version,updated_at)'],
+    app_auth: [],
+  },
+};
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
   ...PRE_LOGIN,
   AUTH_LIBRARY,
+  ORG_NODE,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),

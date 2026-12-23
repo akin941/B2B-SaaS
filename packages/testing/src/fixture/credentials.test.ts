@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ScratchRefusedError } from '@aibos/db/test-support';
-import { buildTwoTenantFixture, giveFixturePasswords } from './index.js';
+import { buildTwoTenantFixture, giveFixturePasswords } from './index.ts';
 
 let directory: string;
 beforeEach(() => {

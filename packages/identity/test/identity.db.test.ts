@@ -42,8 +42,9 @@ const configFor = (role: 'app_runtime' | 'app_auth') => {
 
 beforeAll(async () => {
   scratch = await createScratchDatabase({
-    migrationRoots: ['packages/platform/migrations', 'packages/identity/migrations'].map((root) =>
-      resolve(repositoryRoot, root),
+    // membership.home_node_id refers to the organization tree.
+    migrationRoots: ['platform', 'organization', 'identity'].map((name) =>
+      resolve(repositoryRoot, `packages/${name}/migrations`),
     ),
   });
   superuser = await scratch.connect('superuser');

@@ -118,7 +118,7 @@ Kapı bunları yargılamaz:
 
 `behaviour.ts` ve `indirect.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırlarına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
 
-**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. Süre tablo başına yaklaşık 40 saniye artar (geliştirme makinesinde iki tabloyla ölçülen 2,5–3 dakika; on tabloyla 8 dakika civarı beklenir); 15–20 tabloya ulaşınca plan, işi birden çok runner'a bölmektir.
+**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. Süre tablo başına yaklaşık 40 saniye artar (geliştirme makinesinde iki tabloyla ölçülen 2,5–3 dakika; on tabloyla 8 dakika civarı beklenir); CI işi birden çok runner'a bölünür (`docs/process/CI_GATES.md`); yerelde `pnpm test:leak` her şeyi koşar.
 
 | Bulgu | Anlamı |
 |---|---|
@@ -188,6 +188,8 @@ Bu tabloların policy'si başka bir tabloya bakar; okuyanın payı tenant'ının
 - **Süreç kanıtı** (`scripts/ci/__tests__/leak-gate.db.test.ts`): `LEAK_GATE_EXTRA_MIGRATIONS=leaking-migrations` ile komutun kendisi sıfırdan farklı çıkar. Değişken yalnız `packages/testing/fixtures/` altındaki bir dizini **ekleyebilir**; hiçbir şeyi atlatamaz, geçersiz değer hatadır.
 
 **Beyan edilen yetkiler (`denied`) ve kırıklar:** bir kırığın yalnız `DELETE` veya `MOVE` ile görülen bulguları, bu yetkisi olmayan tabloda beklenmez; ölçüt tablonun adı değil fabrikanın beyanıdır. A1-02a'da `app.tenant` ve `app.membership` böyledir. "`DELETE` geri alındı" kırığı, yetkisi olan tablolarda (örnek tablolar), "`DELETE` verildi" ve "satırın sahibi değiştirilebilir" kırıkları olmayanlarda koşar.
+
+`app_auth`'un bir tabloda yalnız bazı sütunları okuyabildiği yerde (`app.membership`, A1-02b) genel bölümün bütün satırı kullanan deyimleri yetkide durur ve policy'ye hiç ulaşmaz; kırık bir policy'yi orada daha az deyim bildirir, asıl tespit giriş öncesi paketindedir.
 
 **Kabul edilen iki gevşeme (A1-02a incelemesi):** bozuk context'te, gereken yetkisi de olmayan deyim `denied` yerine `malformed` ile reddedilebilir (hangisinin önce geldiği planlayıcıya bağlıdır; ikisi de rettir). `packages/db/test/privileges.db.test.ts` `app_auth`'un hiçbir tablo yetkisi olmadığını artık yalnız kendi örnek tablosunda sınar; gerçek şemadaki yetkileri bu kapı tam listeyle sabitler.
 

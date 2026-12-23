@@ -1,4 +1,4 @@
-import type { TwoTenantFixture } from './model.js';
+import type { TwoTenantFixture } from './model.ts';
 
 /** Where each entity's rows live in the fixture and what must be inserted before it. */
 const ENTITIES = {

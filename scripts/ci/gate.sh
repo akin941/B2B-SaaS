@@ -3,18 +3,23 @@
 # Usage: gate.sh [step...]   (no argument: every step, in the order of ALL_STEPS)
 # Every requested step runs even after a failure; any failure makes the exit code non-zero.
 # The `db` step needs Docker: it runs when named, and by default only with GATE_DB=1.
+# `db-tests`, `db-leak` and `db-check` are its three parts, one CI job each; together they run what
+# `db` runs (gate.test.ts holds them to it). They run only when named. DB_SHARD narrows `db-leak`
+# to one shard of scripts/ci/leak-shards.ts; the `db` step never reads it.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # A cached result from another commit or machine is not evidence: every task really runs.
 export TURBO_FORCE=true
+# The gate never takes a part of the mutation suite from its surroundings: only DB_SHARD narrows.
+unset LEAK_MUTATION_SHARD
 
 # An environment variable can override every supply-chain setting, the install's included.
 node scripts/ci/pnpm-env.ts
 
 ALL_STEPS=(install typecheck lint format boundaries test test-tamper secret-scan dependency-policy sbom)
-KNOWN_STEPS=("${ALL_STEPS[@]}" db)
+KNOWN_STEPS=("${ALL_STEPS[@]}" db db-tests db-leak db-check)
 if [ "${GATE_DB:-}" = 1 ]; then ALL_STEPS+=(db); fi
 
 # The failed tasks are named for the selection record; the result is the tests' alone.
@@ -25,6 +30,15 @@ run_tests() {
     node scripts/ci/failed-tasks.ts || echo "gate: the failed tasks could not be named" >&2
   fi
   return "$status"
+}
+
+# One shard of the leak gate, or all of it. An unknown shard name is red, never an empty run.
+run_leak() {
+  if [ -n "${DB_SHARD:-}" ]; then
+    node scripts/ci/leak-shards.ts "$DB_SHARD"
+  else
+    pnpm run test:leak
+  fi
 }
 
 run_step() {
@@ -46,6 +60,9 @@ run_step() {
         pnpm run test:leak &&
         pnpm run db:check --base "${DB_CHECK_BASE:-origin/next}"
       ;;
+    db-tests) pnpm run db:up && pnpm run test:db ;;
+    db-leak) pnpm run db:up && run_leak ;;
+    db-check) pnpm run db:up && pnpm run db:check --base "${DB_CHECK_BASE:-origin/next}" ;;
     # A name no branch handles must never count as a pass.
     *) return 2 ;;
   esac

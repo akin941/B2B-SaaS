@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { FIXTURE_NOW } from './clock.js';
+import { FIXTURE_NOW } from './clock.ts';
 
 /**
  * UUIDv7-shaped id: the fixture instant as timestamp, the rest from SHA-256 of seed and path.

@@ -30,7 +30,8 @@ const MEMBERS = 'app.membership';
 /** What every database here holds beside what a case adds. */
 const TABLES = [
   ...[SAMPLE, CHILD].map((name) => ({ name, tenantColumn: 'tenant_id', auth: [] as string[] })),
-  { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT'] },
+  { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT(id,tenant_id,user_id,type,status)'] },
+  { name: 'app.org_node', tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -753,6 +754,10 @@ const RED: Red[] = [
     [MEMBERS, 'INSERT'],
     [MEMBERS, 'UPDATE (status)'],
     [MEMBERS, 'DELETE'],
+    // Table-wide, a column added later would be read without anybody granting it.
+    [MEMBERS, 'SELECT'],
+    [MEMBERS, 'SELECT (version)'],
+    [MEMBERS, 'SELECT (home_node_id)'],
     [TENANTS, 'SELECT (base_currency)'],
     [TENANTS, 'SELECT'],
     [TENANTS, 'UPDATE'],
@@ -764,9 +769,22 @@ const RED: Red[] = [
     owner: `GRANT ${privilege} ON ${name} TO app_auth`,
     expected: only('exact-privileges', name),
   })),
+  {
+    name: 'SELECT on app.org_node granted to app_auth',
+    owner: 'GRANT SELECT ON app.org_node TO app_auth',
+    expected: [
+      ['auth-grants', 'app.org_node'],
+      ['exact-privileges', 'app.org_node'],
+    ],
+  },
   ...[
     [MEMBERS, 'UPDATE (user_id)'],
     [MEMBERS, 'DELETE'],
+    [MEMBERS, 'UPDATE (home_node_id)'],
+    ['app.org_node', 'DELETE'],
+    ['app.org_node', 'UPDATE'],
+    ['app.org_node', 'UPDATE (parent_id)'],
+    ['app.org_node', 'UPDATE (type)'],
     [TENANTS, 'UPDATE (status)'],
     [TENANTS, 'UPDATE (slug)'],
     [USERS, 'SELECT (auth_subject)'],
@@ -844,6 +862,7 @@ const RED: Red[] = [
   {
     name: 'a tenant root whose isolation column is not the whole key',
     owner: `ALTER TABLE ${MEMBERS} DROP CONSTRAINT membership_tenant_fkey;
+            ALTER TABLE app.org_node DROP CONSTRAINT org_node_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
     expected: only('tenant-column', TENANTS),

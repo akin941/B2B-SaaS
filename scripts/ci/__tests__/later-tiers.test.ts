@@ -1,6 +1,14 @@
 /** Escape measurement, repeated test runs and the job times. No network, no real suite. */
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -153,6 +161,7 @@ const fs = require('node:fs');
 const count = Number(fs.existsSync('count') ? fs.readFileSync('count', 'utf8') : 0);
 fs.writeFileSync('count', String(count + 1));
 fs.appendFileSync('calls', process.argv.slice(2).join(' ') + '\\n');
+if (process.env.LEAK_MUTATION_SHARD !== undefined) fs.appendFileSync('narrowed', 'x');
 const step = process.env.PLAN[count];
 // What turbo --summarize writes; "c" crashes a package without any failed result.
 fs.mkdirSync('.turbo/runs', { recursive: true });
@@ -189,7 +198,7 @@ process.exit(status === 'failed' || step === 'c' ? 1 : 0);
     const unaccounted = (
       JSON.parse(written) as { suites: { unaccounted: string[] }[] }
     ).suites.flatMap((suite) => suite.unaccounted);
-    return { ...result, calls, unaccounted };
+    return { ...result, dir, calls, unaccounted };
   }
 
   it('passes when every run passes, and keeps a report of each', () => {
@@ -252,6 +261,18 @@ process.exit(status === 'failed' || step === 'c' ? 1 : 0);
     expect(result.calls[1]).toMatch(/^exec sh -c first db --reporter=default --reporter=json /);
     expect(result.calls[2]).toMatch(/^exec sh -c second db --reporter=default /);
     expect(result.calls[3]).toMatch(/^exec sh -c leak gate --reporter=default /);
+  });
+
+  it('never hands the suites a part of the mutation cases', () => {
+    process.env['LEAK_MUTATION_SHARD'] = '1/3';
+    try {
+      const result = suites('pppp', ['--db']);
+      expect(result.status).toBe(0);
+      expect(result.calls).toHaveLength(4);
+      expect(existsSync(join(result.dir, 'narrowed'))).toBe(false);
+    } finally {
+      delete process.env['LEAK_MUTATION_SHARD'];
+    }
   });
 
   it('repeats the database suites the gate runs, no fewer and no more', () => {

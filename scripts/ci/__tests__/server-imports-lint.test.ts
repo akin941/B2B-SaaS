@@ -61,6 +61,34 @@ const GREEN: [file: string, code: string][] = [
   ['apps/server/test/green.ts', imported('node:net')],
   ['packages/red/test/green.ts', imported('node:tls')],
   ['apps/server/src/client.ts', imported('node:tls', 'connect')],
+  // The two fakes of the eval harness, by their full paths.
+  ['packages/testing/src/eval/fake-model.ts', imported('node:http')],
+  ['packages/testing/src/eval/fake-external-service.ts', imported('node:http')],
+];
+
+/** Beside the two fakes, and named like them: still refused. */
+const NOT_A_FAKE = [
+  'packages/testing/src/eval/third.ts',
+  'packages/testing/src/eval/fake-model-2.ts',
+  'packages/testing/src/eval/deeper/fake-model.ts',
+  'packages/testing/src/fake-external-service.ts',
+  'packages/red/src/eval/fake-model.ts',
+];
+
+const FAKES = [
+  'packages/testing/src/eval/fake-model.ts',
+  'packages/testing/src/eval/fake-external-service.ts',
+];
+/** The two files may import `node:http`, and nothing else that makes a server or loads code. */
+const NOT_IN_A_FAKE: [title: string, code: string][] = [
+  ['fastify', "import Fastify from 'fastify';\nexport const x = Fastify;\n"],
+  ['a file of fastify', "export * from 'fastify/fastify.js';\n"],
+  ['http by its bare name', imported('http')],
+  ['node:https', imported('node:https')],
+  ['node:http2', imported('node:http2', 'createSecureServer')],
+  ['a server of node:net', imported('node:net')],
+  ['a server of node:tls', imported('node:tls')],
+  ['node:vm', whole('node:vm')],
 ];
 
 describe('the imports of a server', () => {
@@ -74,6 +102,7 @@ describe('the imports of a server', () => {
       // A directory named test inside the sources is production code.
       ['apps/server/src/test/red.ts', imported('node:http')],
       ['packages/red/src/test/red.ts', imported('node:http')],
+      ...NOT_A_FAKE.map((file): [string, string] => [file, imported('node:http')]),
       ...GREEN,
     ]);
     found = lintFiles(scratch, files);
@@ -92,6 +121,7 @@ describe('the imports of a server', () => {
     'modules/red/src/index.ts',
     'apps/server/src/test/red.ts',
     'packages/red/src/test/red.ts',
+    ...NOT_A_FAKE,
   ])('refuses it in %s', (file) => {
     expect(found.get(file)).toContain(IMPORTS);
   });
@@ -99,5 +129,20 @@ describe('the imports of a server', () => {
   it.each(GREEN.map(([file]) => file))('lets %s be', (file) => {
     const rules = found.get(file) ?? [];
     expect(rules.filter((rule) => rule === IMPORTS || rule === SYNTAX)).toEqual([]);
+  });
+});
+
+describe.each(NOT_IN_A_FAKE)('a fake that imports %s', (_title, code) => {
+  const own = mkdtempSync(join(tmpdir(), 'eslint-fake-'));
+  let found: Map<string, string[]>;
+  beforeAll(() => {
+    found = lintFiles(own, new Map(FAKES.map((file) => [file, code])));
+  }, 120_000);
+  afterAll(() => {
+    rmSync(own, { recursive: true, force: true });
+  });
+
+  it.each(FAKES)('is refused: %s', (file) => {
+    expect(found.get(file)).toContain(IMPORTS);
   });
 });

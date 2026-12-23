@@ -1,7 +1,11 @@
 /** A scratch database made from a template is the same as the template, privileges included. */
 import type pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createScratchDatabase, type ScratchDb } from '../src/test-support/index.ts';
+import {
+  createScratchDatabase,
+  ScratchRefusedError,
+  type ScratchDb,
+} from '../src/test-support/index.ts';
 
 let databases: ScratchDb[] = [];
 let clients: pg.Client[] = [];
@@ -57,5 +61,54 @@ describe('createScratchDatabase with a template', () => {
     const of = (name: string) => rows.find((row) => row.name === name)?.privileges?.sort();
     expect(of(template.name)).toEqual(expect.arrayContaining(['app_owner=CT/postgres']));
     expect(of(copy.name)).toEqual(of(template.name));
+  });
+});
+
+// The name reaches a superuser's SQL, and it can come from the environment.
+describe('the name of a template', () => {
+  it.each(['template0 OWNER app_runtime', 'aibos', 'scratch_1798000000_0123456789abcdef x', ''])(
+    'is refused unless it is a generated one: %j',
+    async (name) => {
+      await expect(createScratchDatabase({ template: { name } })).rejects.toThrow(
+        ScratchRefusedError,
+      );
+    },
+  );
+});
+
+describe('the sweep of what runs left behind', () => {
+  const HOUR = 60 * 60;
+
+  /** Renames the database as if it had been made `seconds` ago, and returns the new name. */
+  async function aged(admin: pg.Client, database: ScratchDb, seconds: number): Promise<string> {
+    const name = database.name.replace(/\d{10}/, String(Math.floor(Date.now() / 1000) - seconds));
+    await admin.query(`ALTER DATABASE ${database.name} RENAME TO ${name}`);
+    database.name = name;
+    return name;
+  }
+
+  it('keeps a template for a day, and another database for an hour', async () => {
+    const admin = await connect(await create(), 'superuser');
+    const make = async (template: boolean, seconds: number) => {
+      const database = await createScratchDatabase({ asTemplate: template });
+      return aged(admin, database, seconds);
+    };
+    const names = {
+      templateOfTwoHours: await make(true, 2 * HOUR),
+      templateOfTwoDays: await make(true, 48 * HOUR),
+      databaseOfTwoHours: await make(false, 2 * HOUR),
+    };
+    // The next database made sweeps first.
+    await create();
+    const { rows } = await admin.query<{ datname: string }>(
+      'SELECT datname FROM pg_database WHERE datname = ANY ($1)',
+      [Object.values(names)],
+    );
+    const left = rows.map(({ datname }) => datname);
+    try {
+      expect(left).toEqual([names.templateOfTwoHours]);
+    } finally {
+      for (const name of left) await admin.query(`DROP DATABASE ${name}`);
+    }
   });
 });

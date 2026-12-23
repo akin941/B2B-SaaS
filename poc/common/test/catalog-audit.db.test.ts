@@ -23,10 +23,10 @@ const POC_SCHEMA: AllowlistItem = {
 const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
 
 /** An entry of the product's list for a table that is not there would be a stale one. */
-const PRODUCT_MIGRATIONS = ['platform', 'organization', 'identity'].map((name) =>
+const PRODUCT_MIGRATIONS = ['platform', 'organization', 'identity', 'events'].map((name) =>
   resolve(repositoryRoot, `packages/${name}/migrations`),
 );
-const PRODUCT_TABLES = ['app.membership', 'app.org_node', 'app.tenant'];
+const PRODUCT_TABLES = ['app.membership', 'app.org_node', 'app.processed_event', 'app.tenant'];
 
 type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 

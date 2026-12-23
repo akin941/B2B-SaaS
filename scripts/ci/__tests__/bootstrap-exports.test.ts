@@ -16,7 +16,7 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-const GUARDED = ['createAuthDb', 'createDb', 'issueTenantContext'];
+const GUARDED = ['createAuthDb', 'createDb', 'createQueueDatabase', 'issueTenantContext'];
 /** Objects in objects: deep enough for a wrapper, and an end for types that contain themselves. */
 const DEPTH = 4;
 
@@ -86,13 +86,16 @@ const PATHS = {
   '@aibos/db/bootstrap': [bootstrap],
   '@aibos/events': [join(scratch, 'events.ts')],
 };
-const IMPORT =
-  "import { createAuthDb, createDb, issueTenantContext } from '@aibos/db/bootstrap';\n";
+const IMPORT = `import { ${GUARDED.join(', ')} } from '@aibos/db/bootstrap';\n`;
 
-describe('createDb, createAuthDb and issueTenantContext', () => {
+describe('what opens a database or issues a tenant context', () => {
   it('are handed on by the public entry of no package', { timeout: 60_000 }, () => {
     const entries = globSync(
-      ['{apps,packages,modules}/*/src/index.ts', 'packages/identity/src/better-auth/index.ts'],
+      [
+        '{apps,packages,modules}/*/src/index.ts',
+        'packages/identity/src/better-auth/index.ts',
+        'packages/events/src/worker/index.ts',
+      ],
       { cwd: root },
     );
     expect(entries.length).toBeGreaterThan(15);
@@ -107,11 +110,7 @@ describe('createDb, createAuthDb and issueTenantContext', () => {
       "export { issueTenantContext as make } from '@aibos/db/bootstrap';\n",
       ['make'],
     ],
-    [
-      'import, then export',
-      `${IMPORT}export { createAuthDb, createDb, issueTenantContext };\n`,
-      GUARDED,
-    ],
+    ['import, then export', `${IMPORT}export { ${GUARDED.join(', ')} };\n`, GUARDED],
     [
       'a wrapper object',
       `${IMPORT}export const tools = { inner: { createDb }, make: issueTenantContext };\n`,

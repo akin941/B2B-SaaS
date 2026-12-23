@@ -92,7 +92,7 @@ export interface Snapshot {
 }
 
 const USER_SCHEMA = `n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'migrations')`;
-const APP_ROLES = `('app_runtime', 'app_auth')`;
+const APP_ROLES = `('app_runtime', 'app_auth', 'app_queue')`;
 const RELATION_KEY = `pg_catalog.format('%I.%I', n.nspname, c.relname)`;
 
 const QUERIES = {

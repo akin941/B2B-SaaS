@@ -12,7 +12,7 @@ compose() {
 # passwords. Log in as each application role with this worktree's secret files, over the
 # container's network address: connections to 127.0.0.1 inside it are trusted without a password.
 verify() {
-  for role in app_owner app_runtime app_auth; do
+  for role in app_owner app_runtime app_auth app_queue; do
     if ! compose exec -T postgres sh -c \
       'PGPASSWORD="$(cat)" psql -w -h "$(hostname -i)" -U "$1" -d aibos -tAc "SELECT 1" >/dev/null' \
       sh "$role" <"$root/infra/compose/.secrets/${role}_password"; then

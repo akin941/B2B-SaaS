@@ -38,7 +38,7 @@ function db(command: string, project: string, refused = '') {
   return { status: result.status, stderr: result.stderr, calls: readFileSync(log, 'utf8'), root };
 }
 
-const ROLES = ['app_owner', 'app_runtime', 'app_auth'];
+const ROLES = ['app_owner', 'app_runtime', 'app_auth', 'app_queue'];
 
 describe('db up', () => {
   it('logs in as every application role with the secret files of this worktree', () => {
@@ -48,7 +48,7 @@ describe('db up', () => {
     const logins = calls.filter((call) => call.includes(' exec '));
     expect(logins.map((call) => call.split(' ').at(-1))).toEqual(ROLES);
     // 64 hex characters each, and none of them on a command line.
-    expect(calls.filter((call) => call.startsWith('stdin'))).toEqual(Array(3).fill('stdin 64'));
+    expect(calls.filter((call) => call.startsWith('stdin'))).toEqual(ROLES.map(() => 'stdin 64'));
     for (const role of ROLES) {
       const file = join(result.root, 'infra/compose/.secrets', `${role}_password`);
       expect(result.calls).not.toContain(readFileSync(file, 'utf8'));
@@ -83,7 +83,9 @@ describe('db reset', () => {
 
 describe('gen-dev-secrets', () => {
   const names = [
-    ...['postgres', 'app_owner', 'app_runtime', 'app_auth'].map((role) => `${role}_password`),
+    ...['postgres', 'app_owner', 'app_runtime', 'app_auth', 'app_queue'].map(
+      (role) => `${role}_password`,
+    ),
     'auth_secret',
   ];
 

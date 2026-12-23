@@ -106,6 +106,18 @@ registerRowFactory('app.org_node', {
   },
 });
 
+registerRowFactory('app.processed_event', {
+  // Append-only: a row taken back would let its event have an effect again.
+  denied: ['UPDATE', 'DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: { consumer: 'sample.consumer', event_id: randomUUID() },
+      change: { column: 'processed_at', value: '2026-01-02T03:04:05.000Z' },
+    };
+  },
+});
+
 /** Only `app_auth` may write a person. */
 async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
   const text = 'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3)';

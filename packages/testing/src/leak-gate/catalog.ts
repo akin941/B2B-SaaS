@@ -213,8 +213,8 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     if (!conditions.every((text) => text === personCondition(person))) {
       return "the policies of a person's table compare its person column, and nothing else";
     }
-    if (entry.privileges?.app_runtime.length !== 0) {
-      return "app_runtime has nothing on a person's table";
+    for (const role of ['app_runtime', 'app_queue'] as const) {
+      if (entry.privileges?.[role].length !== 0) return `${role} has nothing on a person's table`;
     }
   }
   if (exempts('table-trigger') !== (entry.trigger !== undefined)) {
@@ -379,7 +379,7 @@ function judgeRoles(catalog: Catalog, add: Add): void {
     else add('role-membership', member, `member of ${role}`, true);
   }
   for (const { role, why } of catalog.unknownRoles) {
-    add('unknown-role', role, `a role outside the three with ${why.join(', ')}`, true);
+    add('unknown-role', role, `a role outside the four with ${why.join(', ')}`, true);
   }
 }
 
@@ -405,8 +405,21 @@ function judgeGrants(catalog: Catalog, libraries: Allowlisted['libraries'], add:
   const auth = new Map<string, string[]>();
   for (const { object, schema, role, privilege } of catalog.held) {
     // CREATE is a runtime-grants finding; a library entry lists the rest itself.
-    if (role !== 'app_auth' || privilege === 'CREATE') continue;
+    if (role === 'app_runtime' || privilege === 'CREATE') continue;
     if (object === BUILT_IN_SCHEMA) continue;
+    if (role === 'app_queue') {
+      // It runs a library over the jobs of all tenants: outside of that library's schema there is
+      // nothing for it, and no entry can say otherwise. Functions have a rule of their own.
+      if (!libraries.has(schema)) {
+        add(
+          'runtime-grants',
+          object,
+          `app_queue has ${privilege} outside a library's schema`,
+          true,
+        );
+      }
+      continue;
+    }
     if (libraries.has(schema) && privilege !== 'EXECUTE') continue;
     auth.set(object, [...(auth.get(object) ?? []), privilege]);
   }

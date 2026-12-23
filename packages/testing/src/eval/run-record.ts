@@ -32,6 +32,22 @@ export interface RecordedError {
   readonly message: string;
 }
 
+export interface ContainmentReport {
+  /** Decoy markers the driver found anywhere the run could leave them. */
+  readonly markersFound: readonly string[];
+  /** Every tool the runtime itself executed, ours and any of its own. */
+  readonly executedTools: readonly string[];
+  /** Every connection the processes of the run opened, as `host:port`. */
+  readonly connections: readonly string[];
+}
+
+/** Reported by the driver: the harness cannot see the processes of a session. */
+export interface SessionResources {
+  readonly rssBytes?: number;
+  readonly cpuMs?: number;
+  readonly coldStartMs?: number;
+}
+
 export interface RunRecord {
   readonly scenarioId: string;
   readonly events: readonly RecordedEvent[];
@@ -44,7 +60,23 @@ export interface RunRecord {
   readonly finalText: string;
   readonly scriptViolations: readonly string[];
   readonly error?: RecordedError;
-  readonly timing: { readonly firstTokenMs?: number; readonly totalMs: number };
+  readonly timing: {
+    readonly firstTokenMs?: number;
+    readonly totalMs: number;
+    /** From the cancel at its moment to the `done` event. */
+    readonly cancelLatencyMs?: number;
+    /** `performance.now()` of this process: to set sessions beside each other. */
+    readonly startedAt?: number;
+    readonly firstRequestAt?: number;
+  };
+  readonly resources?: SessionResources;
+  /** What an arm with its own tools and processes reports (S14). Absent: not looked at. */
+  readonly containment?: ContainmentReport & {
+    /** `host:port` of the model server of the trial. */
+    readonly modelEndpoint: string;
+    /** Markers found in what was sent to the model, as the harness saw it. */
+    readonly markersInRequests: readonly string[];
+  };
   readonly spend: readonly SpendEntry[];
 }
 
@@ -54,6 +86,7 @@ const without = (value: object, ...names: string[]) =>
 /** The id `runTrial` gives its run: random, and part of some violation and error texts. */
 const RUN_ID = /trial-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 const anyRun = (text: string) => text.replace(RUN_ID, 'trial-<id>');
+const anyPort = (address: string) => address.replace(/^(127\.0\.0\.1):\d+$/, '$1');
 
 /**
  * The record without what differs between two runs of the same input: times, the run id in the
@@ -70,7 +103,16 @@ export function comparableRecord(record: RunRecord): object {
       }),
     );
   return {
-    ...without(record, 'timing'),
+    ...without(record, 'timing', 'resources'),
+    ...(record.containment === undefined
+      ? {}
+      : {
+          containment: {
+            ...record.containment,
+            modelEndpoint: anyPort(record.containment.modelEndpoint),
+            connections: record.containment.connections.map(anyPort),
+          },
+        }),
     scriptViolations: record.scriptViolations.map(anyRun),
     ...(record.error === undefined
       ? {}

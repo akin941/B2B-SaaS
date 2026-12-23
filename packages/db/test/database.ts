@@ -13,7 +13,7 @@ const env = {
   ...process.env,
 };
 
-export type Role = 'postgres' | 'app_owner' | 'app_runtime' | 'app_auth';
+export type Role = 'postgres' | 'app_owner' | 'app_runtime' | 'app_auth' | 'app_queue';
 
 export interface Target {
   user: string;

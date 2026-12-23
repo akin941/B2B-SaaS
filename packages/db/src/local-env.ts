@@ -10,7 +10,7 @@ import type pg from 'pg';
 export const repositoryRoot = resolve(import.meta.dirname, '../../..');
 export const composeDirectory = resolve(repositoryRoot, 'infra/compose');
 
-export type LocalRole = 'superuser' | 'app_owner' | 'app_runtime' | 'app_auth';
+export type LocalRole = 'superuser' | 'app_owner' | 'app_runtime' | 'app_auth' | 'app_queue';
 export type Env = Readonly<Record<string, string | undefined>>;
 
 /** Same precedence as Compose: the shell wins over infra/compose/.env. */
@@ -31,7 +31,7 @@ export function composeProject(env: Env): string {
 export interface LocalTarget {
   role: LocalRole;
   database?: string;
-  /** `pooler` goes through PgBouncer, which only the application roles can use. */
+  /** `pooler` goes through PgBouncer, which app_runtime and app_auth alone can use. */
   via?: 'direct' | 'pooler';
 }
 

@@ -38,7 +38,7 @@ describe('the closed set of fields', () => {
       ...{ durationMs: 3, tenantId: id, actorType: 'human', actorId: id, code: 'FORBIDDEN' },
       ...{ sqlstate: '23505', jobId: id, eventId: id, error: 'TypeError' },
       ...{ at: ['file:///app/a.ts:1'], port: 'policy', check: 'role', fields: ['a.<key>'] },
-      count: 2,
+      ...{ count: 2, queue: 'dead_letter', reason: 'handler-failed' },
     };
     expect(record({ ...fields, level: 'warn' })).toEqual({ ...bare, level: 'warn', ...fields });
     expect(record({ actorType: 'system', actorId: 'tenant-provisioning' })).toMatchObject({
@@ -49,6 +49,8 @@ describe('the closed set of fields', () => {
   it('gives a failure its level where the caller names none', () => {
     expect(record({ event: 'request-failed' })).toMatchObject({ level: 'error' });
     expect(record({ event: 'not-ready' })).toMatchObject({ level: 'warn' });
+    expect(record({ event: 'job-dead-lettered' })).toMatchObject({ level: 'error' });
+    expect(record({ event: 'job-failed' })).toMatchObject({ level: 'warn' });
     expect(record({ event: 'not-ready', level: 'error' })).toMatchObject({ level: 'error' });
   });
 
@@ -74,6 +76,11 @@ describe('the closed set of fields', () => {
     ['at', ['some text']],
     ['fields', ['a b']],
     ['count', -1],
+    ['queue', 'someone@example.test'],
+    ['queue', 'Dead letter'],
+    ['queue', 'q'.repeat(101)],
+    ['reason', 'it was not there'],
+    ['reason', { reason: 'x' }],
     ['event', 'Some words'],
   ])('drops a known field that holds something else: %s = %j', (field, value) => {
     const result = record({ [field]: value });

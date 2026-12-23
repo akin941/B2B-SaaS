@@ -18,6 +18,7 @@
     "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
+    "@aibos/events": "workspace:*",
     "@aibos/identity": "workspace:*",
     "@aibos/platform": "workspace:*",
     "@aibos/registry": "workspace:*",

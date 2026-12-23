@@ -1,5 +1,5 @@
 -- Everything a database of the application needs before the first migration. Run as the bootstrap
--- superuser, after the three roles exist: by initdb for the Compose database and by
+-- superuser, after the four roles exist: by initdb for the Compose database and by
 -- `@aibos/db/test-support` for scratch databases. Plain SQL, so both can run it. The subdirectory
 -- keeps the image's entrypoint from running it on its own. It can be run again: that is how a
 -- database made with an earlier version of it catches up, or one whose grants were changed by hand.
@@ -11,13 +11,13 @@
 -- from PUBLIC and from the application roles, with whatever they passed on, and then given. A new
 -- grant to one of them belongs AFTER the reset of the same object, or a second run removes it.
 
-REVOKE CREATE ON SCHEMA public FROM PUBLIC, app_runtime, app_auth CASCADE;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 -- A temporary table is an object its creator owns; only the migration role gets to make one.
 -- CREATE lets migrations add schemas (the migration journal first) without a superuser.
 DO $$
 BEGIN
-  EXECUTE format('REVOKE CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC, app_runtime, app_auth CASCADE',
-                 current_database());
+  EXECUTE format('REVOKE CREATE, TEMPORARY ON DATABASE %I
+                    FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE', current_database());
   EXECUTE format('GRANT CREATE, TEMPORARY ON DATABASE %I TO app_owner', current_database());
 END
 $$;
@@ -32,13 +32,13 @@ REVOKE EXECUTE ON FUNCTION
   lowrite(integer, bytea),
   lo_truncate(integer, integer),
   lo_truncate64(integer, bigint)
-FROM PUBLIC, app_runtime, app_auth CASCADE;
+FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 
 -- The tenant is a setting, and `set_config` is the one way to change a setting from inside a SELECT.
 -- Built-ins that run a query given as text would carry such a SELECT past every check of the
 -- statement itself. app_owner alone keeps it: the two openers below run with its rights.
 REVOKE EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean)
-  FROM PUBLIC, app_owner, app_runtime, app_auth CASCADE;
+  FROM PUBLIC, app_owner, app_runtime, app_auth, app_queue CASCADE;
 GRANT EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean) TO app_owner;
 -- Second to that: those built-ins, which the application does not need, and the view that is another
 -- way to call set_config, for the whole session.
@@ -49,28 +49,33 @@ REVOKE EXECUTE ON FUNCTION
   pg_catalog.ts_stat(text),
   pg_catalog.ts_stat(text, text),
   pg_catalog.ts_rewrite(tsquery, text)
-FROM PUBLIC, app_runtime, app_auth CASCADE;
-REVOKE UPDATE ON pg_catalog.pg_settings FROM PUBLIC, app_runtime, app_auth CASCADE;
+FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
+REVOKE UPDATE ON pg_catalog.pg_settings FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 
 -- Functions are executable by PUBLIC when created, and a SECURITY DEFINER one runs as app_owner.
 -- Not per schema: a default granted globally cannot be revoked IN SCHEMA.
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
 
+-- app_queue runs the job queue and nothing else: it gets no grant here at all. What it may do in the
+-- schema of the queue is said by the migration that makes that schema (packages/events/migrations).
 CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION app_owner;
 ALTER SCHEMA app OWNER TO app_owner;
-REVOKE ALL ON SCHEMA app FROM PUBLIC, app_runtime, app_auth CASCADE;
+REVOKE ALL ON SCHEMA app FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 GRANT USAGE ON SCHEMA app TO app_runtime, app_auth;
 
 -- What the tables of later migrations are born with; for the whole database first, then the schema.
-ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth;
-ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON FUNCTIONS FROM app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner
+  REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth, app_queue;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner
+  REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth, app_queue;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner
+  REVOKE ALL ON FUNCTIONS FROM app_runtime, app_auth, app_queue;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
-  REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth;
+  REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth, app_queue;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
-  REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth;
+  REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth, app_queue;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
-  REVOKE ALL ON FUNCTIONS FROM PUBLIC, app_runtime, app_auth;
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC, app_runtime, app_auth, app_queue;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
@@ -99,7 +104,7 @@ END
 $$;
 ALTER FUNCTION app.open_tenant_transaction(uuid, text) OWNER TO app_owner;
 REVOKE ALL ON FUNCTION app.open_tenant_transaction(uuid, text)
-  FROM PUBLIC, app_runtime, app_auth CASCADE;
+  FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 GRANT EXECUTE ON FUNCTION app.open_tenant_transaction(uuid, text) TO app_runtime;
 
 -- The same for the pre-login role: names the one person whose memberships app_auth may read in this
@@ -121,5 +126,5 @@ END
 $$;
 ALTER FUNCTION app.open_user_transaction(uuid) OWNER TO app_owner;
 REVOKE ALL ON FUNCTION app.open_user_transaction(uuid)
-  FROM PUBLIC, app_runtime, app_auth CASCADE;
+  FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 GRANT EXECUTE ON FUNCTION app.open_user_transaction(uuid) TO app_auth;

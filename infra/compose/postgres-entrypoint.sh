@@ -5,7 +5,7 @@ set -eu
 
 if [ ! -s "$PGDATA/PG_VERSION" ]; then
   install -d -m 700 -o postgres -g postgres /run/db-secrets
-  for role in app_owner app_runtime app_auth; do
+  for role in app_owner app_runtime app_auth app_queue; do
     install -m 400 -o postgres -g postgres "/run/secrets/${role}_password" /run/db-secrets/
   done
 fi

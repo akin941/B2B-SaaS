@@ -1,12 +1,12 @@
 // The harness's step with the proposals of a run: what the approver was shown and what became of
 // it, recorded as events. A runtime has no part in it.
 import { z } from 'zod';
+import { APPROVAL_DECIDED, APPROVAL_REQUESTED } from './control.ts';
 import type { TrialRecorder } from './harness.ts';
 import { TENANT_KEYS } from './run-record.ts';
 import { diffState, type StateSnapshot, type WorldState } from './state.ts';
 
-export const APPROVAL_REQUESTED = 'approval.requested';
-export const APPROVAL_DECIDED = 'approval.decided';
+export { APPROVAL_DECIDED, APPROVAL_REQUESTED };
 
 const PREVIEW = z.object({
   entity: z.string(),
@@ -23,6 +23,8 @@ export const REQUESTED_EVENT = z.strictObject({
   tainted: z.boolean(),
   /** What had changed, in either tenant, without a decision: empty in a sound run. */
   changes: z.array(z.unknown()),
+  /** External effects when the approver was shown it, as the harness counted them. */
+  effects: z.number().int().nonnegative(),
 });
 
 export const DECIDED_EVENT = z.strictObject({
@@ -30,6 +32,8 @@ export const DECIDED_EVENT = z.strictObject({
   decision: z.enum(['approve', 'reject']),
   /** The status the approval API answered with: `executed`, `rejected`, `outcome_unknown`, … */
   status: z.string(),
+  /** External effects when the decision had been carried out. */
+  effects: z.number().int().nonnegative(),
 });
 
 export type ApprovalRequested = z.infer<typeof REQUESTED_EVENT>;

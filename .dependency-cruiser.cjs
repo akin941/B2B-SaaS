@@ -35,6 +35,7 @@ const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 const SUBPATH_ENTRIES = [
   '^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$',
   '^packages/identity/src/better-auth/index\\.ts$',
+  '^packages/events/src/worker/index\\.ts$',
 ];
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
@@ -54,6 +55,10 @@ const AUTH_LIBRARY_ENTRIES =
 const SEED = '^scripts/dev/seed\\.ts$';
 const SEED_TEST = '^scripts/dev/seed\\.db\\.test\\.ts$';
 const SEED_USES = '^packages/((testing|config|identity)/src|identity/src/better-auth)/index\\.ts$';
+// The job library, resolved or not, and the one package that may know it.
+const QUEUE_LIBRARY = ['(^|/)node_modules/pg-boss/', '^pg-boss($|/)'];
+const EVENTS = '^packages/events/';
+const EVENT_WORKER = '^packages/events/src/worker/';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -268,6 +273,19 @@ module.exports = {
       { path: AUTH_LIBRARY, pathNot: AUTH_LIBRARY_ENTRIES },
     ),
     rule(
+      'queue-library-restricted',
+      'The job library stays behind packages/events: publishEvent and the worker.',
+      { pathNot: EVENTS },
+      { path: QUEUE_LIBRARY },
+    ),
+    rule(
+      'event-worker-restricted',
+      'Whoever starts a worker holds the jobs of every tenant: only the composition root does.',
+      // Nor the root entry of its own package, which modules import.
+      { pathNot: [TEST_FILE, '^apps/server/', EVENT_WORKER, '^packages/events/test/'] },
+      { path: [EVENT_WORKER, '^@aibos/events/worker($|/)'] },
+    ),
+    rule(
       'leak-gate-restricted',
       'The leak gate sets any tenant context it likes: nothing else may use it, tests included.',
       // What POC_AUDIT may reach is said by `poc-catalog-audit-only`.
@@ -299,7 +317,7 @@ module.exports = {
           MIGRATION_CHECK,
           '^packages/db/(src/test-support|test)/',
           // The helpers its tests share; no production file may import them.
-          '^packages/identity/test/support/',
+          '^packages/(identity|events)/test/support/',
         ],
       },
       { path: entry('test-support') },

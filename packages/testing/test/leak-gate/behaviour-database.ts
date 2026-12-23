@@ -123,6 +123,7 @@ export async function openCopy(template: ScratchDb) {
     const roleClients = {
       app_runtime: await connect('app_runtime'),
       app_auth: await connect('app_auth'),
+      app_queue: await connect('app_queue'),
     };
     const audit = (minTenantTables = 0) =>
       auditCatalog(owner, ALLOWLIST, { roleClients, minTenantTables });

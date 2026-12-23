@@ -31,6 +31,7 @@ export {
 } from './fake-external-service.js';
 export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.js';
 export { createGate, type Gate } from './gate.js';
+export type { Json } from './json.js';
 export { runTrial, type TrialEnv, type TrialInput, type TrialRecorder } from './harness.js';
 export type {
   ModelFault,

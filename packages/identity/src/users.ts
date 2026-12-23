@@ -3,6 +3,7 @@
  * look-up and a new person need nobody named; a change opens a transaction for that very person,
  * because the database changes no one else in it.
  */
+import { recordPlatformAudit } from '@aibos/audit';
 import { AppError, newId, UserId } from '@aibos/contracts';
 import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
 import { sql, type ColumnType } from 'kysely';
@@ -140,12 +141,16 @@ function identityFor({ issuer, subject, email }: Credential, address: string): I
  * Without a credential the person cannot sign in until `finishUser` gives them one. With it, person
  * and identity are one statement: there is never one without the other.
  *
+ * Its event is in the same transaction: `requestId` is that of the request it is part of, and one
+ * of its own where there is none.
+ *
  * @throws AppError VALIDATION_FAILED, also for a credential of another address; CONFLICT where the
  * address is taken in any letter case, or the identity
  */
 export async function createUser(
   tx: AuthTx,
   input: NewUser & { readonly credential?: Credential },
+  requestId: string = newId(),
 ): Promise<User> {
   const { email, displayName } = checkedUser(input);
   const identity = input.credential && identityFor(input.credential, email);
@@ -167,7 +172,10 @@ export async function createUser(
       throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
     });
   if (!row) throw new AppError('CONFLICT', { field: 'email' });
-  return toUser(row);
+  const user = toUser(row);
+  const event = { eventKey: 'user.created', outcome: 'succeeded' } as const;
+  await recordPlatformAudit(tx, { ...event, requestId, userId: user.id });
+  return user;
 }
 
 /**
@@ -234,7 +242,8 @@ export async function findSignIn(
 }
 
 /**
- * The change alone: `setUserStatus` ends the sessions as well, and is what other packages get.
+ * The change alone, with its event in the same transaction: `setUserStatus` ends the sessions as
+ * well, and is what other packages get.
  *
  * @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND
  */
@@ -243,6 +252,7 @@ export async function changeStatus(
   userId: UserId,
   expectedVersion: number,
   status: UserStatus,
+  requestId: string,
 ): Promise<User> {
   return db.withUserTx(userId, async (tx) => {
     const row = await users(tx)
@@ -250,9 +260,17 @@ export async function changeStatus(
       .set((eb) => ({ status, version: eb('version', '+', 1), updated_at: sql`now()` }))
       .where('id', '=', userId)
       .where('version', '=', expectedVersion)
-      .returning(COLUMNS)
+      .returning([...COLUMNS, sql<UserStatus>`old.status`.as('before')])
       .executeTakeFirst();
-    if (row) return toUser(row);
+    if (row) {
+      const { before, ...user } = row;
+      if (before !== status) {
+        const eventKey = status === 'disabled' ? 'user.disabled' : 'user.enabled';
+        const event = { eventKey, outcome: 'succeeded', reasonCode: 'by_admin' } as const;
+        await recordPlatformAudit(tx, { ...event, requestId, userId });
+      }
+      return toUser(user);
+    }
     throw new AppError((await exists(tx, userId)) ? 'VERSION_CONFLICT' : 'NOT_FOUND');
   });
 }

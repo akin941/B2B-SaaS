@@ -44,7 +44,7 @@ async function tenant() {
   });
   const join = async (userId: UserId) => {
     const membership = await db.withTenantTx(context, (tx) =>
-      createMembership(tx, { tenantId: id, userId }),
+      createMembership(tx, context, { tenantId: id, userId }),
     );
     return { tenantId: id, membershipId: membership.id };
   };
@@ -217,7 +217,9 @@ describe('the context of a request', () => {
       await set(on, of);
       expect(await resolve(), on).not.toBeNull();
     }
-    await db.withTenantTx(context, (tx) => setMembershipStatus(tx, membershipId, 1, 'inactive'));
+    await db.withTenantTx(context, (tx) =>
+      setMembershipStatus(tx, context, membershipId, 1, 'inactive'),
+    );
     expect(await resolve()).toBeNull();
     expect(TenantId.parse(id)).toBe(tenantId);
   });

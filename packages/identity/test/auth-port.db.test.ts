@@ -206,10 +206,12 @@ describe('Better Auth behind the port', () => {
       ];
     };
     const { id } = await database.db.withTenantTx(context, (tx) =>
-      createMembership(tx, { tenantId: tenant.id, userId: user.id }),
+      createMembership(tx, context, { tenantId: tenant.id, userId: user.id }),
     );
     expect(await seen()).toEqual([user.id, 1]);
-    await database.db.withTenantTx(context, (tx) => setMembershipStatus(tx, id, 1, 'inactive'));
+    await database.db.withTenantTx(context, (tx) =>
+      setMembershipStatus(tx, context, id, 1, 'inactive'),
+    );
     expect(await seen()).toEqual([user.id, 0]);
   });
 

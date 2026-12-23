@@ -1,5 +1,13 @@
 /** Which person belongs to which tenant: `app.membership`. */
-import { AppError, MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
+import { diffFields, recordAudit } from '@aibos/audit';
+import {
+  AppError,
+  MembershipId,
+  newId,
+  TenantId,
+  UserId,
+  type TenantContext,
+} from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
 import { sql } from 'kysely';
@@ -101,6 +109,27 @@ export async function availableTenants(tx: AuthTx, userId: UserId): Promise<Avai
   }));
 }
 
+/** Every field that a change of a membership can touch: ids and a status, nothing personal. */
+const AUDITED = { userId: 'normal', status: 'normal' } as const;
+
+/**
+ * The event of a change, in its transaction: neither is there without the other. `ctx` is the
+ * very object that `tx` was opened with.
+ */
+const record = (
+  tx: TenantTx,
+  ctx: TenantContext,
+  action: 'create' | 'set_status',
+  { id }: Membership,
+  before: object | null,
+  after: object,
+): Promise<void> =>
+  recordAudit(tx, ctx, {
+    ...{ actionKey: `membership.${action}`, actionVersion: 1, outcome: 'succeeded' },
+    ...{ resourceType: 'membership', resourceId: id },
+    fieldChanges: diffFields(before, after, AUDITED),
+  });
+
 /**
  * Makes a person an internal member of the tenant of `tx`. `tenantId` is that of the context: the
  * database refuses any other.
@@ -111,6 +140,7 @@ export async function availableTenants(tx: AuthTx, userId: UserId): Promise<Avai
  */
 export async function createMembership(
   tx: TenantTx,
+  ctx: TenantContext,
   { tenantId, userId }: { readonly tenantId: TenantId; readonly userId: UserId },
 ): Promise<Membership> {
   const row = await tx
@@ -133,12 +163,16 @@ export async function createMembership(
       throw field === undefined ? error : new AppError('NOT_FOUND', { field });
     });
   if (!row) throw new AppError('CONFLICT', { field: 'userId' });
-  return toMembership(row);
+  const membership = toMembership(row);
+  const { status } = membership;
+  await record(tx, ctx, 'create', membership, null, { userId, status });
+  return membership;
 }
 
 /** @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND */
 export async function setMembershipStatus(
   tx: TenantTx,
+  ctx: TenantContext,
   id: MembershipId,
   expectedVersion: number,
   status: MembershipStatus,
@@ -149,9 +183,14 @@ export async function setMembershipStatus(
     .set((eb) => ({ status, version: eb('version', '+', 1), updated_at: sql`now()` }))
     .where('id', '=', id)
     .where('version', '=', expectedVersion)
-    .returning(COLUMNS)
+    // What it was, of the very row that this statement changed (PostgreSQL 18).
+    .returning([...COLUMNS, sql<MembershipStatus>`old.status`.as('before')])
     .executeTakeFirst();
-  if (row) return toMembership(row);
+  if (row) {
+    const membership = toMembership(row);
+    await record(tx, ctx, 'set_status', membership, { status: row.before }, { status });
+    return membership;
+  }
   const found = await memberships
     .selectFrom('app.membership')
     .select('id')

@@ -14,7 +14,9 @@ export const PLATFORM_EVENTS = [
   'auth.active_tenant_changed',
   /** Too many requests of one session: the first refusal of a window, for all of them. */
   'auth.requests_limited',
+  'user.created',
   'user.disabled',
+  'user.enabled',
   'tenant.provisioned',
 ] as const;
 

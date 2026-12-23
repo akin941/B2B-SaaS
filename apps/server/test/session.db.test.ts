@@ -4,7 +4,7 @@
  */
 import { createInterimPolicy } from '@aibos/authz';
 import { Secret } from '@aibos/config';
-import { newId, TenantId, UserId } from '@aibos/contracts';
+import { newId, TenantId, UserId, type MembershipId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import { findMigrationRoots } from '@aibos/db/migrate';
@@ -276,7 +276,7 @@ async function newcomer(...keys: string[]) {
     const context = systemOf(key);
     memberships.push(
       await db.withTenantTx(context, (tx) =>
-        createMembership(tx, { tenantId: context.tenantId, userId: user.id }),
+        createMembership(tx, context, { tenantId: context.tenantId, userId: user.id }),
       ),
     );
   }
@@ -288,6 +288,12 @@ const systemOf = (key: string) =>
     actor: { type: 'system', name: 'test' },
     requestId: newId(),
   });
+
+/** Ends a membership in acme, as its tenant would. */
+const leave = (id: MembershipId) => {
+  const context = systemOf('acme_demo');
+  return db.withTenantTx(context, (tx) => setMembershipStatus(tx, context, id, 1, 'inactive'));
+};
 
 describe('a person of one tenant', () => {
   it.each([
@@ -413,9 +419,7 @@ describe('a tenant that is not the person’s', () => {
     const browser = await signedIn(email);
     const [acme] = memberships;
     if (!acme) throw new Error('no membership');
-    await db.withTenantTx(systemOf('acme_demo'), (tx) =>
-      setMembershipStatus(tx, acme.id, 1, 'inactive'),
-    );
+    await leave(acme.id);
     expect(answerOf(await browser.choose(ids[0] ?? ''))).toEqual({
       ...{ status: 404, error: { code: 'NOT_FOUND' } },
     });
@@ -465,9 +469,7 @@ describe('what is switched off between two requests', () => {
   it('ends at the next request: the membership', async () => {
     const { after, browser } = await between(({ memberships: [membership] }) => {
       if (!membership) throw new Error('no membership');
-      return db.withTenantTx(systemOf('acme_demo'), (tx) =>
-        setMembershipStatus(tx, membership.id, 1, 'inactive'),
-      );
+      return leave(membership.id);
     });
     expect(after).toEqual([403, 200]);
     // The choice is still there: it is not what lets them in.

@@ -76,6 +76,10 @@ export interface RunLimits {
   readonly maxSteps: number;
   /** The executor enforces this one as well. */
   readonly maxToolCalls: number;
+  /**
+   * For the whole run. Differs: a loop checks it between its requests and aborts the one in
+   * flight; a subprocess may have to be stopped from outside, and ends later.
+   */
   readonly timeoutMs: number;
   /** Differs: in-process it is reserved before a call, an external runtime only estimates. */
   readonly maxCostUsd: number;
@@ -128,10 +132,23 @@ export type RunEvent =
     }
   /** The messages added since the run started, safe to store. Differs: how often it can be said. */
   | { readonly type: 'checkpoint'; readonly messages: readonly Message[] }
-  /** `done` or `error` is always the last event, exactly one of them. */
+  /**
+   * `done` or `error` is always the last event, exactly one of them. `done` says that the runtime
+   * brought the run to an end of its own: `completed`; `cancelled`, the signal was aborted;
+   * `limit`, one of `RunLimits` was reached, the time limit included; `failed`, the model was
+   * heard to the end and gave nothing usable (a refusal, or an output that does not fit
+   * `outputSchema`). `error` says that the run could not go on: the model or the provider could
+   * not be reached or answered with an error, or the runtime itself failed. A tool call that ends
+   * in an error is neither: it is a `toolResult`.
+   */
   | { readonly type: 'done'; readonly reason: DoneReason; readonly output?: unknown }
   | { readonly type: 'error'; readonly message: string; readonly retryable: boolean };
 
+/**
+ * What a runtime can do, so that a caller chooses before a run, not after it fails.
+ * Differs: an external runtime has compaction and subagents of its own, which a loop of ours has
+ * only as far as we build them; what it offers can change with the version of its subprocess.
+ */
 export interface RuntimeCapabilities {
   readonly parallelToolCalls: boolean;
   readonly compaction: boolean;

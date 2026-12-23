@@ -1,0 +1,163 @@
+/**
+ * Writing the audit of a tenant. Who acted, for which tenant and in which request comes from the
+ * tenant context alone: an entry has no such field.
+ */
+import { newId, type Actor, type TenantContext } from '@aibos/contracts';
+import type { Db, TenantTx } from '@aibos/db';
+import { z } from 'zod';
+import { AuditEntryError, MAX_FIELD_CHANGES, type FieldChange } from './diff.ts';
+
+export const MAX_CONTENT_REFS = 100;
+/** Of `fieldChanges` and `contentRefs` together, as JSON. */
+export const MAX_ENTRY_BYTES = 65_536;
+
+export interface AuditEntry {
+  readonly actionKey: string;
+  readonly actionVersion: number;
+  readonly resourceType: string;
+  readonly resourceId?: string;
+  readonly outcome: 'succeeded' | 'denied' | 'failed';
+  /** A code or a permission, never free text. */
+  readonly reason?: string;
+  /** As `diffFields` makes them. */
+  readonly fieldChanges?: readonly FieldChange[];
+  /** Content is referred to, never copied: a prompt, an answer, a document, a note. */
+  readonly contentRefs?: readonly { readonly type: string; readonly id: string }[];
+  readonly idempotencyKey?: string;
+}
+
+/** A name or code of ours: no space, so no sentence. */
+const code = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:/-]{0,199}$/);
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+const Change = z.union([
+  z.strictObject({ field: z.string().min(1).max(200), masked: z.literal(true) }),
+  z.strictObject({ field: z.string().min(1).max(200), old: z.json(), new: z.json() }),
+]);
+
+const Entry = z.strictObject({
+  actionKey: code,
+  actionVersion: z.int().positive().max(2_147_483_647),
+  resourceType: code,
+  resourceId: uuid.optional(),
+  outcome: z.enum(['succeeded', 'denied', 'failed']),
+  reason: code.optional(),
+  fieldChanges: z.array(Change).max(MAX_FIELD_CHANGES).optional(),
+  contentRefs: z
+    .array(z.strictObject({ type: code, id: uuid }))
+    .max(MAX_CONTENT_REFS)
+    .optional(),
+  idempotencyKey: z.string().min(1).max(200).optional(),
+});
+
+// A type, not an interface: Kysely wants an index signature.
+type Tables = {
+  'app.audit_event': {
+    tenant_id: string;
+    id: string;
+    actor_type: Actor['type'];
+    actor_id: string;
+    on_behalf_of: string | null;
+    action_key: string;
+    action_version: number;
+    resource_type: string;
+    resource_id: string | null;
+    outcome: AuditEntry['outcome'];
+    reason: string | null;
+    field_changes: string;
+    content_refs: string;
+    request_id: string;
+    idempotency_key: string | null;
+  };
+};
+
+function actorColumns(actor: Actor) {
+  const who =
+    actor.type === 'human'
+      ? { actor_id: actor.userId, on_behalf_of: null }
+      : actor.type === 'agent'
+        ? { actor_id: actor.serviceIdentityId, on_behalf_of: actor.onBehalfOf?.userId ?? null }
+        : { actor_id: actor.name, on_behalf_of: null };
+  return { actor_type: actor.type, ...who };
+}
+
+function checked(entry: AuditEntry) {
+  const parsed = Entry.safeParse(entry);
+  if (!parsed.success) {
+    // Paths and rules, never what was there.
+    const where = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.code}`);
+    const large = parsed.error.issues.some((issue) => issue.code === 'too_big');
+    throw new AuditEntryError(large ? 'too-large' : 'invalid', where.slice(0, 5).join(', '));
+  }
+  const field_changes = JSON.stringify(parsed.data.fieldChanges ?? []);
+  const content_refs = JSON.stringify(parsed.data.contentRefs ?? []);
+  if (Buffer.byteLength(field_changes) + Buffer.byteLength(content_refs) > MAX_ENTRY_BYTES) {
+    throw new AuditEntryError('too-large', `more than ${String(MAX_ENTRY_BYTES)} bytes`);
+  }
+  return { ...parsed.data, field_changes, content_refs };
+}
+
+/**
+ * Writes one event in the transaction of the change it describes. It rejects where the event cannot
+ * be written, and the transaction is then lost even if the caller catches that: a change without
+ * its event is never committed.
+ *
+ * @throws AuditEntryError for an entry that is not acceptable; the database's error otherwise
+ */
+export async function recordAudit(
+  tx: TenantTx,
+  ctx: TenantContext,
+  entry: AuditEntry,
+): Promise<void> {
+  const events = tx.$extendTables<Tables>();
+  let row: ReturnType<typeof checked>;
+  try {
+    row = checked(entry);
+  } catch (error) {
+    // A statement that the database refuses: after it the transaction commits nothing.
+    await events
+      .insertInto('app.audit_event')
+      .defaultValues()
+      .execute()
+      .catch(() => undefined);
+    throw error;
+  }
+  await events
+    .insertInto('app.audit_event')
+    .values({
+      tenant_id: ctx.tenantId,
+      id: newId(),
+      ...actorColumns(ctx.actor),
+      action_key: row.actionKey,
+      action_version: row.actionVersion,
+      resource_type: row.resourceType,
+      resource_id: row.resourceId ?? null,
+      outcome: row.outcome,
+      reason: row.reason ?? null,
+      field_changes: row.field_changes,
+      content_refs: row.content_refs,
+      request_id: ctx.requestId,
+      idempotency_key: row.idempotencyKey ?? null,
+    })
+    .execute();
+}
+
+export type DeniedEntry = Omit<AuditEntry, 'outcome'>;
+
+/**
+ * The event of an operation that was refused, in a transaction of its own: the operation has none,
+ * or it was rolled back. It never rejects: the refusal stands whether or not it could be written,
+ * and `failed` is told. Not to be called inside an open transaction.
+ */
+export async function recordDenied(
+  db: Db,
+  ctx: TenantContext,
+  entry: DeniedEntry,
+  failed: (error: unknown) => void,
+): Promise<void> {
+  try {
+    await db.withTenantTx(ctx, (tx) => recordAudit(tx, ctx, { ...entry, outcome: 'denied' }));
+  } catch (error) {
+    failed(error);
+  }
+}

@@ -27,11 +27,15 @@ const CHILD = 'app.leak_sample_child';
 const TENANTS = 'app.tenant';
 const USERS = 'app.app_user';
 const MEMBERS = 'app.membership';
+const EVENTS = 'app.audit_event';
+const PLATFORM = 'app.platform_audit_event';
+const REFUSE = 'app.refuse_audit_change()';
 /** What every database here holds beside what a case adds. */
 const TABLES = [
   ...[SAMPLE, CHILD].map((name) => ({ name, tenantColumn: 'tenant_id', auth: [] as string[] })),
   { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT(id,tenant_id,user_id,type,status)'] },
   { name: 'app.org_node', tenantColumn: 'tenant_id', auth: [] },
+  { name: EVENTS, tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -863,6 +867,7 @@ const RED: Red[] = [
     name: 'a tenant root whose isolation column is not the whole key',
     owner: `ALTER TABLE ${MEMBERS} DROP CONSTRAINT membership_tenant_fkey;
             ALTER TABLE app.org_node DROP CONSTRAINT org_node_tenant_fkey;
+            ALTER TABLE ${EVENTS} DROP CONSTRAINT audit_event_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
     expected: only('tenant-column', TENANTS),
@@ -932,12 +937,15 @@ describe('the schema', () => {
     expect(violations).toEqual([]);
     const byName = (x: { name: string }, y: { name: string }) => x.name.localeCompare(y.name);
     expect(tenantTables.sort(byName)).toEqual([...TABLES].sort(byName));
-    expect(globalTables.map(({ schema, name }) => `${schema}.${name}`).sort()).toEqual([
-      USERS,
-      'migrations.file_hash',
-      'migrations.kysely_migration',
-      'migrations.kysely_migration_lock',
-    ]);
+    expect(globalTables.map(({ schema, name }) => `${schema}.${name}`).sort()).toEqual(
+      [
+        USERS,
+        'migrations.file_hash',
+        'migrations.kysely_migration',
+        'migrations.kysely_migration_lock',
+        PLATFORM,
+      ].sort(),
+    );
   });
 
   it('stays green with harmless additions', async () => {
@@ -1428,7 +1436,14 @@ describe('the allowlist', () => {
       'a trigger',
       `CREATE FUNCTION app.keep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
        CREATE TRIGGER keep BEFORE UPDATE ON ${SAMPLE} FOR EACH ROW EXECUTE FUNCTION app.keep()`,
-      entry(`${SAMPLE}.keep`, ['table-trigger']),
+      entry(`${SAMPLE}.keep`, ['table-trigger'], {
+        trigger: {
+          definition:
+            `CREATE TRIGGER keep BEFORE UPDATE ON ${SAMPLE} ` +
+            'FOR EACH ROW EXECUTE FUNCTION app.keep()',
+          sha256: '1690d041a089f09cabc885724ecf7e92b5600411ffc22a5bed28efb7b99b15d8',
+        },
+      }),
     ],
     [
       'a privilege of app_auth',
@@ -1453,6 +1468,125 @@ async function withRole(attributes: string, work: (role: string) => Promise<void
     await database.superuser.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
   }
 }
+
+/** The triggers, privileges and policies of the two audit tables, each broken in one way. */
+const triggersOf = (table: string) => [`${table}_append_only`, `${table}_no_truncate`];
+const AUDIT_TRIGGERS = ['audit_event', 'platform_audit_event'].flatMap((table) =>
+  triggersOf(table).map((name) => `app.${table}.${name}`),
+);
+
+describe('the audit tables', () => {
+  let changed: Database;
+  beforeEach(async () => {
+    changed = await migratedDatabase([...realRoots, sampleRoot]);
+  });
+  afterEach(async () => {
+    await changed.dispose();
+  });
+  const violations = async (allowlist: readonly AllowlistItem[] = ALLOWLIST) =>
+    pairs((await changed.audit(allowlist)).violations);
+
+  it.each<[string, string, Expected[]]>([
+    ...['UPDATE', 'DELETE'].map((privilege): [string, string, Expected[]] => [
+      `${privilege} granted to app_runtime`,
+      `GRANT ${privilege} ON ${EVENTS} TO app_runtime`,
+      only('exact-privileges', EVENTS),
+    ]),
+    [
+      'SELECT of the events granted to app_auth',
+      `GRANT SELECT ON ${EVENTS} TO app_auth`,
+      [
+        ['auth-grants', EVENTS],
+        ['exact-privileges', EVENTS],
+      ],
+    ],
+    [
+      'SELECT of platform events granted to app_auth',
+      `GRANT SELECT (id) ON ${PLATFORM} TO app_auth`,
+      only('exact-privileges', PLATFORM),
+    ],
+    [
+      'INSERT of platform events granted to app_runtime',
+      `GRANT INSERT (id) ON ${PLATFORM} TO app_runtime`,
+      only('exact-privileges', PLATFORM),
+    ],
+    [
+      'a policy that lets app_auth read platform events',
+      `CREATE POLICY more ON ${PLATFORM} FOR SELECT TO app_auth USING (true)`,
+      [
+        ['policy-exact', PLATFORM],
+        ['runtime-role', 'app_auth'],
+      ],
+    ],
+    [
+      'a trigger that is disabled',
+      `ALTER TABLE ${EVENTS} DISABLE TRIGGER audit_event_append_only`,
+      only('table-trigger', `${EVENTS}.audit_event_append_only`),
+    ],
+    [
+      'a trigger that is gone',
+      `DROP TRIGGER platform_audit_event_no_truncate ON ${PLATFORM}`,
+      only('stale-allowlist', `${PLATFORM}.platform_audit_event_no_truncate`),
+    ],
+    [
+      'a trigger that no longer covers DELETE',
+      `CREATE OR REPLACE TRIGGER audit_event_append_only BEFORE UPDATE ON ${EVENTS}
+         FOR EACH ROW EXECUTE FUNCTION ${REFUSE}`,
+      only('table-trigger', `${EVENTS}.audit_event_append_only`),
+    ],
+    [
+      'a trigger with a condition',
+      `CREATE OR REPLACE TRIGGER audit_event_append_only BEFORE UPDATE OR DELETE ON ${EVENTS}
+         FOR EACH ROW WHEN (false) EXECUTE FUNCTION ${REFUSE}`,
+      only('table-trigger', `${EVENTS}.audit_event_append_only`),
+    ],
+    [
+      'a trigger function that refuses nothing',
+      `CREATE OR REPLACE FUNCTION ${REFUSE} RETURNS trigger LANGUAGE plpgsql
+         SECURITY INVOKER SET search_path = '' AS 'BEGIN RETURN OLD; END'`,
+      AUDIT_TRIGGERS.map((name): Expected => ['exact-definition', name]),
+    ],
+    [
+      'the trigger function granted to app_runtime',
+      `GRANT EXECUTE ON FUNCTION ${REFUSE} TO app_runtime`,
+      [
+        ['executable-function', REFUSE],
+        ['runtime-role', 'app_runtime'],
+      ],
+    ],
+  ])('are red with %s', async (_, sql, expected) => {
+    expect(await violations()).toEqual([]);
+    await changed.owner.query(sql);
+    expect(await violations()).toEqual(expectedPairs(expected));
+  });
+
+  it('are red where the open insert policy is on the start-up list alone', async () => {
+    const silent = ALLOWLIST.map((item) =>
+      'object' in item && item.object === PLATFORM
+        ? { ...item, replacement: [] as ReplacementPolicy[] }
+        : item,
+    );
+    expect(await violations(silent)).toContain('runtime-role app_auth');
+  });
+
+  it('refuse a trigger entry that pins nothing, and a pin without a trigger', async () => {
+    const name = `${EVENTS}.audit_event_append_only`;
+    const others = ALLOWLIST.filter((item) => !('object' in item) || item.object !== name);
+    const bare: AllowlistEntry = { object: name, exempts: ['table-trigger'], reason: 'test' };
+    expect(await violations([...others, bare])).toEqual(
+      expectedPairs([
+        ['stale-allowlist', name],
+        ['table-trigger', name],
+      ]),
+    );
+    const trigger = { definition: 'x', sha256: 'x' };
+    const stray: AllowlistEntry = {
+      ...{ object: 'app.x', exempts: ['auth-grants'], reason: 'test', trigger },
+      privileges: { app_runtime: [], app_auth: [] },
+    };
+    expect(await violations([...ALLOWLIST, stray])).toEqual(['stale-allowlist app.x']);
+  });
+});
 
 const found = async (...entries: AllowlistItem[]) =>
   pairs((await database.audit([...ALLOWLIST, ...entries])).violations);

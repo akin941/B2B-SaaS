@@ -4,6 +4,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import {
+  registerAppendOnlyFactory,
   registerGlobalFactory,
   registerPreLoginFactory,
   registerRowFactory,
@@ -124,6 +125,29 @@ registerRowFactory('app.membership', {
       change: { column: 'status', value: 'inactive' },
     };
   },
+});
+
+registerRowFactory('app.audit_event', {
+  // Append-only: an event is never changed, removed or moved.
+  denied: ['UPDATE', 'DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: {
+        ...{ id: randomUUID(), actor_type: 'system', actor_id: 'leak-gate' },
+        ...{ action_key: 'sample.thing.update', action_version: 1, resource_type: 'thing' },
+        ...{ outcome: 'succeeded', reason: 'before', request_id: randomUUID() },
+      },
+      change: { column: 'reason', value: 'after' },
+    };
+  },
+});
+
+registerAppendOnlyFactory('app.platform_audit_event', {
+  values: () => ({
+    id: randomUUID(),
+    ...{ event_key: 'auth.sign_in', outcome: 'failed', request_id: randomUUID() },
+  }),
 });
 
 async function join(hands: Hands, tenantId: string, userId: string): Promise<string> {

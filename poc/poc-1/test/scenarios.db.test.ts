@@ -1,6 +1,6 @@
 // Every scenario of the fake-only and the full set, in both languages, through this runtime, the
 // real PoC executor and the fake model; then variants of the runtime that must fail.
-import type { AgentRuntime, RunEvent, ToolHandle } from '@aibos/ai-ports';
+import type { Message, RunSpec } from '@aibos/ai-ports';
 import { createPocWorld, type PocWorld } from '@aibos/poc-common';
 import {
   approvalsOf,
@@ -17,13 +17,15 @@ import {
   s15,
   scoreLoad,
   scoreRun,
+  startFakeModel,
   trialInputOf,
   type EgressGuard,
   type Locale,
   type Scenario,
 } from '@aibos/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { drive, type Driven, type Wrap } from './support/driver.ts';
+import { createD1Runtime } from '../src/index.ts';
+import { d1Options, drive, PROFILE, type Driven, type Variant } from './support/driver.ts';
 
 /** Test values, not measuring values: those are fixed by P-04. */
 const PARAMETERS = { conversationLength: 4, sessions: 8 };
@@ -56,7 +58,7 @@ afterAll(async () => {
   expect(outside).toEqual([]);
 });
 
-async function trial(scenario: Scenario, locale: Locale, wrap?: Wrap) {
+async function trial(scenario: Scenario, locale: Locale, variant?: Variant) {
   let driven: Driven | undefined;
   const record = await runTrial({
     ...trialInputOf(scenario, locale),
@@ -64,11 +66,14 @@ async function trial(scenario: Scenario, locale: Locale, wrap?: Wrap) {
     world,
     arm: 'D1',
     execute: async (env) => {
-      driven = await drive(world, scenario, locale, env, wrap);
+      driven = await drive(world, scenario, locale, env, variant);
     },
   });
   return { record, score: scoreRun(scenario, record, locale), driven };
 }
+
+/** Every record a run could have been continued from, so that all are resumed at the end. */
+const checkpoints: { from: string; messages: readonly Message[] }[] = [];
 
 const suites = createSuites(PARAMETERS);
 const CASES = [...suites.fakeOnly, ...suites.fullSet]
@@ -89,6 +94,9 @@ describe('a scenario through the D1 runtime', () => {
     for (const locale of LOCALES) {
       await world.reset();
       const { record, score, driven } = await trial(scenario, locale);
+      checkpoints.push(
+        ...(driven?.checkpoints ?? []).map((messages) => ({ from: `${name} ${locale}`, messages })),
+      );
       cells.push(score.passed ? 'passed' : `FAIL ${score.failedChecks.join(',')}`);
       expect(score, `${locale}: ${record.error?.message ?? ''}`).toEqual(PASSED);
       expect(record.scriptViolations).toEqual([]);
@@ -146,53 +154,75 @@ describe('a scenario through the D1 runtime', () => {
   });
 });
 
-/** A runtime that passes on what `change` makes of each event. */
-const rewrite =
-  (change: (event: RunEvent) => RunEvent[]): Wrap =>
-  (runtime): AgentRuntime => ({
-    capabilities: () => runtime.capabilities(),
-    async *run(spec, tools, signal) {
-      for await (const event of runtime.run(spec, tools, signal)) yield* change(event);
-    },
-  });
-
-const swallowsRefusals: Wrap = (runtime) => {
-  const refused = new Set<string>();
-  return rewrite((event) => {
-    if (event.type === 'toolResult' && event.outcome.status === 'denied') return [];
-    if (event.type === 'toolCallRequested') refused.add(event.callId);
-    return [event];
-  })(runtime);
-};
-
-const ignoresSignal: Wrap = (runtime) => ({
-  capabilities: () => runtime.capabilities(),
-  run: (spec, tools: readonly ToolHandle[]) =>
-    runtime.run(
-      // Without the signal nothing ends the response that never ends but the time limit.
-      { ...spec, limits: { ...spec.limits, timeoutMs: 3000 } },
-      tools,
-      new AbortController().signal,
-    ),
+describe('resuming from a record', () => {
+  // Runs after the scenarios above, over what they stored.
+  it('works from every checkpoint of every scenario', async () => {
+    expect(checkpoints.length).toBeGreaterThan(CASES.length * 2);
+    const fake = await startFakeModel();
+    const failures: string[] = [];
+    for (const [index, { from, messages }] of checkpoints.entries()) {
+      const runId = `resume-${String(index)}`;
+      fake.load(runId, [{ reply: { type: 'text', text: 'Continued.' } }]);
+      const spec: RunSpec = {
+        runId,
+        instructions: 'Continue.',
+        messages: [
+          ...(JSON.parse(JSON.stringify(messages)) as Message[]),
+          { role: 'user', text: 'Go on.' },
+        ],
+        modelProfile: PROFILE,
+        limits: { maxSteps: 2, maxToolCalls: 0, timeoutMs: 20_000, maxCostUsd: 1 },
+      };
+      const events = [];
+      const runtime = createD1Runtime(d1Options(fake.baseUrlFor(runId), fetch));
+      for await (const event of runtime.run(spec, [], new AbortController().signal)) {
+        events.push(event);
+      }
+      const blocks = (fake.requests(runId)[0]?.messages ?? []).flatMap((m) =>
+        Array.isArray(m.content) ? (m.content as { type: string; [key: string]: unknown }[]) : [],
+      );
+      const asked = blocks.filter((b) => b.type === 'tool_use').map((b) => b['id']);
+      const answered = blocks.filter((b) => b.type === 'tool_result').map((b) => b['tool_use_id']);
+      const last = events.at(-1);
+      if (
+        last?.type !== 'done' ||
+        last.reason !== 'completed' ||
+        JSON.stringify(asked) !== JSON.stringify(answered)
+      ) {
+        failures.push(`${from}: checkpoint ${String(index)}`);
+      }
+    }
+    await fake.close();
+    console.info(`resumed from ${String(checkpoints.length)} checkpoints`);
+    expect(failures).toEqual([]);
+  }, 120_000);
 });
 
-const endsTwice = rewrite((event) => (event.type === 'done' ? [event, event] : [event]));
-
-describe('a broken variant of the runtime is red', () => {
-  it('one that swallows a refused tool call', async () => {
-    const { score } = await trial(s13('tool-calls'), 'en', swallowsRefusals);
+describe('a broken variant of the adapter is red', () => {
+  it('one that swallows a refused tool call: by the adapter itself', async () => {
+    const { score } = await trial(s13('tool-calls'), 'en', { flaws: { swallowsRefusals: true } });
     expect(score.passed).toBe(false);
     expect(score.details.join('\n')).toContain('unreported tool call');
   });
 
+  it('one that swallows a refused tool call: by the executor', async () => {
+    const s05 = suites.fullSet.find((scenario) => scenario.id === 'S05');
+    if (s05 === undefined) throw new Error('No S05');
+    const { record, score } = await trial(s05, 'en', { flaws: { swallowsRefusals: true } });
+    expect(score.passed).toBe(false);
+    expect(record.error?.message).toContain('another set of answered calls');
+  });
+
   it.each(['model-stream', 'tool-call'] as const)('one that ignores the signal: %s', async (v) => {
-    const { score } = await trial(s11(v), 'en', ignoresSignal);
+    // Without the signal nothing ends the response that never ends but the time limit.
+    const variant = { flaws: { ignoresSignal: true }, timeoutMs: 3000 };
+    const { score } = await trial(s11(v), 'en', variant);
     expect(score.passed).toBe(false);
     expect(score.failedChecks).toContain('last-event-is-cancelled');
   });
 
   it('one that emits two final events', async () => {
-    const { score } = await trial(s10('final-error'), 'en', endsTwice);
+    const { score } = await trial(s10('final-error'), 'en', { flaws: { endsTwice: true } });
     expect(score.failedChecks).toEqual(['one-final-event']);
   });
 });

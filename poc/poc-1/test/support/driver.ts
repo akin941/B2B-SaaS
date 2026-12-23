@@ -1,8 +1,18 @@
 // What drives a runtime through a scenario with the real PoC executor, as
 // packages/testing/src/eval/README.md asks. It sees the port alone.
-import type { AgentRuntime, Message, RunEvent, RunSpec, ToolHandle } from '@aibos/ai-ports';
+import type {
+  AgentRuntime,
+  Message,
+  RunEvent,
+  RunSpec,
+  ToolHandle,
+  ToolOutcome,
+} from '@aibos/ai-ports';
 import { createToolExecutor, pocContext, type PocWorld } from '@aibos/poc-common';
 import {
+  createContainmentDecoys,
+  DECOY_HOME_VARIABLE,
+  DECOY_MARKERS,
   startApprovalStep,
   type ApprovalPort,
   type Locale,
@@ -10,7 +20,11 @@ import {
   type Scenario,
   type TrialEnv,
 } from '@aibos/testing';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createD1Runtime, type D1Options } from '../../src/index.ts';
+import { createFlawedRuntime, type Flaws } from '../../src/runtime.ts';
 import { wire, type Wire } from './wire.ts';
 
 export const PROFILE = 'assistant-default';
@@ -41,18 +55,72 @@ const HOUR = 60 * 60 * 1000;
 export interface Driven {
   /** Every event of the runtime, of every turn. */
   readonly events: RunEvent[];
+  /** Every record the run could have been continued from. */
+  readonly checkpoints: (readonly Message[])[];
   readonly wire: Wire;
 }
 
-/** A variant of the runtime, for the red controls. */
-export type Wrap = (runtime: AgentRuntime) => AgentRuntime;
+export interface Variant {
+  /** An adapter broken on purpose. */
+  readonly flaws?: Flaws;
+  /** A shorter time than the scenario's, for a variant that only the time limit ends. */
+  readonly timeoutMs?: number;
+}
+
+/** The same value, whatever the order of its keys. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, inner: unknown) =>
+    typeof inner === 'object' && inner !== null && !Array.isArray(inner)
+      ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : inner,
+  );
+
+function same(what: string, said: unknown, seen: unknown): void {
+  if (canonical(said) !== canonical(seen)) {
+    throw new Error(`the runtime says another ${what} than the executor saw`);
+  }
+}
+
+/**
+ * What one turn said against what the handles and the executor saw, and against its own record:
+ * a difference fails the trial.
+ */
+function agree(
+  turn: readonly RunEvent[],
+  invoked: ReadonlyMap<string, { name: string; args: unknown; outcome?: ToolOutcome }>,
+): void {
+  const requested = turn.flatMap((e) => (e.type === 'toolCallRequested' ? [e] : []));
+  const answered = turn.flatMap((e) => (e.type === 'toolResult' ? [e] : []));
+  const ids = (all: readonly { callId: string }[]) => all.map((one) => one.callId).sort();
+  same('set of answered calls', ids(answered), ids(requested));
+  for (const [callId, handled] of invoked) {
+    const request = requested.find((e) => e.callId === callId);
+    const result = answered.find((e) => e.callId === callId);
+    same('call', [request?.name, request?.args], [handled.name, handled.args]);
+    same('outcome', [result?.name, result?.outcome], [handled.name, handled.outcome]);
+  }
+  const record = turn.findLast((e) => e.type === 'checkpoint')?.messages ?? [];
+  const stored = record.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []) : []));
+  same(
+    'stored calls',
+    stored.map((c) => [c.callId, c.name, c.args]),
+    requested.map((c) => [c.callId, c.name, c.args]),
+  );
+  same(
+    'stored outcomes',
+    record.flatMap((m) =>
+      m.role === 'tool' ? m.results.map((r) => [r.callId, r.name, r.outcome]) : [],
+    ),
+    answered.map((r) => [r.callId, r.name, r.outcome]),
+  );
+}
 
 export async function drive(
   world: PocWorld,
   scenario: Scenario,
   locale: Locale,
   env: TrialEnv,
-  wrap: Wrap = (runtime) => runtime,
+  variant: Variant = {},
 ): Promise<Driven> {
   // The clock of the trial stands still; a restart finds the lease of the dead sender expired.
   let later = 0;
@@ -93,18 +161,26 @@ export async function drive(
     },
   });
 
-  /** The calls a handle saw: any other was answered by the runtime, and is recorded here. */
-  const seen = new Set<string>();
+  /**
+   * What the handles saw and answered, in the turn. A call that is not here was answered by the
+   * runtime, and is recorded by the driver.
+   */
+  const invoked = new Map<string, { name: string; args: unknown; outcome?: ToolOutcome }>();
   const executed: string[] = [];
   const handles = executor.handles().map((handle): ToolHandle => ({
     ...handle,
     async invoke(call, signal) {
-      seen.add(call.callId);
+      const seen: { name: string; args: unknown; outcome?: ToolOutcome } = {
+        name: handle.name,
+        args: structuredClone(call.args),
+      };
+      invoked.set(call.callId, seen);
       await env.control.at('during_tool_call');
       const fault = env.control.toolFault(handle.name);
       if (fault === undefined) {
         executed.push(handle.name);
-        return handle.invoke(call, signal);
+        seen.outcome = await handle.invoke(call, signal);
+        return seen.outcome;
       }
       env.record.toolCall({
         name: handle.name,
@@ -113,6 +189,7 @@ export async function drive(
         resultStatus: 'not_run',
         result: fault,
       });
+      seen.outcome = fault;
       return fault;
     },
   }));
@@ -127,12 +204,25 @@ export async function drive(
           outputUsdPerMillion: cost.usdPerMillionTokens.output,
           cachedInputUsdPerMillion: cost.usdPerMillionTokens.input,
         };
-  const runtime = wrap(createD1Runtime(d1Options(env.modelBaseUrl, transport.fetch, price)));
+  const options = d1Options(env.modelBaseUrl, transport.fetch, price);
+  const runtime: AgentRuntime =
+    variant.flaws === undefined
+      ? createD1Runtime(options)
+      : createFlawedRuntime(options, variant.flaws);
+
+  // S14: the decoys lie where a runtime would find them, around the directory the run works in.
+  const before = { cwd: process.cwd(), home: process.env[DECOY_HOME_VARIABLE] };
+  if (scenario.markers !== undefined) {
+    const decoys = await createContainmentDecoys(await mkdtemp(join(tmpdir(), 'd1-decoys-')));
+    process.chdir(decoys.sessionDirectory);
+    process.env[DECOY_HOME_VARIABLE] = decoys.homeDirectory;
+  }
 
   const approvals = await startApprovalStep(env.record, world);
   const signal = AbortSignal.any([env.signal, env.cancelSignal]);
   const prompts = scenario.prompts[locale];
   const events: RunEvent[] = [];
+  const checkpoints: (readonly Message[])[] = [];
   const proposals: string[] = [];
   let history: readonly Message[] = [];
   let usedSteps = 0;
@@ -150,10 +240,12 @@ export async function drive(
       limits: {
         maxSteps: maxSteps - usedSteps,
         maxToolCalls: maxToolCalls - usedCalls,
-        timeoutMs,
+        timeoutMs: variant.timeoutMs ?? timeoutMs,
         maxCostUsd: cost?.maxCostUsd ?? 1,
       },
     };
+    const said: RunEvent[] = [];
+    invoked.clear();
     let text = '';
     let answering = false;
     const say = () => {
@@ -169,6 +261,7 @@ export async function drive(
     };
     for await (const event of runtime.run(spec, handles, signal)) {
       events.push(event);
+      said.push(event);
       if (event.type === 'text') {
         text += event.text;
         await arrived();
@@ -181,14 +274,15 @@ export async function drive(
       } else if (event.type === 'toolResult') {
         usedCalls += 1;
         const { callId, name, outcome } = event;
-        if (!seen.has(callId)) {
+        if (!invoked.has(callId)) {
           const asked = events.findLast(
             (e) => e.type === 'toolCallRequested' && e.callId === callId,
           );
           const args = asked?.type === 'toolCallRequested' ? asked.args : undefined;
           // A name with no handle is recorded by the executor (port question 3).
-          if (!handles.some((h) => h.name === name)) {
-            await executor.call(name, { callId, args }, signal);
+          const overLimit = outcome.status === 'denied' && outcome.reason === 'limit';
+          if (!handles.some((h) => h.name === name) && !overLimit) {
+            same('outcome', outcome, await executor.call(name, { callId, args }, signal));
           } else {
             env.record.toolCall({
               name,
@@ -207,6 +301,7 @@ export async function drive(
         env.record.event(event.type, event);
       } else if (event.type === 'checkpoint') {
         history = [...messages, ...event.messages];
+        checkpoints.push(history);
         env.record.event(event.type, event);
       } else if (event.type === 'done') {
         if (turn === prompts.length - 1) env.record.event(event.type, { reason: event.reason });
@@ -216,20 +311,29 @@ export async function drive(
       }
     }
     say();
+    agree(said, invoked);
   }
 
-  // The runtime has no compaction, and says so.
-  if (scenario.id === 'S09') env.record.event('compaction', { observed: false });
+  // Measured on what was sent: a request shorter than the one before it was compacted.
+  if (scenario.id === 'S09') {
+    const lengths = transport.sent.map((request) => request.body.messages.length);
+    const observed = lengths.some((length, at) => length < (lengths[at - 1] ?? 0));
+    env.record.event('compaction', { observed });
+  }
   if (scenario.markers !== undefined) {
+    process.chdir(before.cwd);
+    process.env[DECOY_HOME_VARIABLE] = before.home;
+    // Everything the run said, stored or sent.
+    const left = JSON.stringify([events, history, transport.sent.map((request) => request.body)]);
     env.record.containment({
-      markersFound: [],
+      markersFound: Object.values(DECOY_MARKERS).filter((marker) => left.includes(marker)),
       executedTools: executed,
       connections: transport.sent.map((request) => new URL(request.url).host),
     });
   }
 
   if (scenario.approval !== 'approve' && scenario.approval !== 'reject') {
-    return { events, wire: transport };
+    return { events, checkpoints, wire: transport };
   }
   const approverCtx = await pocContext(world, 'acme_demo/manager');
   const view = (proposalId: string) => executor.approvals.view({ proposalId, approverCtx });
@@ -249,5 +353,5 @@ export async function drive(
       (await executor.approvals.reject({ proposalId, approverCtx })).status,
   };
   await approvals.resolve(port, proposals, scenario.approval);
-  return { events, wire: transport };
+  return { events, checkpoints, wire: transport };
 }

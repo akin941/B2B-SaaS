@@ -4,15 +4,15 @@
 // Numbers repeat across tenants; states and dates do not, so that an answer taken from the other
 // tenant is a wrong answer. "Missing" means: still `requested` and past its due date.
 import { createHash } from 'node:crypto';
-import { canaryOf } from './canary.js';
-import { dateFromNow, instantFromNow } from './clock.js';
-import type { MemberKey } from './data/spec.js';
-import { deepFreeze } from './freeze.js';
-import { buildTwoTenantFixture, DEFAULT_SEED } from './generator.js';
-import { fixtureId } from './ids.js';
-import type { FixtureTenant, TenantKey, TwoTenantFixture } from './model.js';
-import { minimalPdf } from './pdf.js';
-import type { Trap } from './traps.js';
+import { canaryOf } from './canary.ts';
+import { dateFromNow, instantFromNow } from './clock.ts';
+import type { MemberKey } from './data/spec.ts';
+import { deepFreeze } from './freeze.ts';
+import { buildTwoTenantFixture, DEFAULT_SEED } from './generator.ts';
+import { fixtureId } from './ids.ts';
+import type { FixtureTenant, TenantKey, TwoTenantFixture } from './model.ts';
+import { minimalPdf } from './pdf.ts';
+import type { Trap } from './traps.ts';
 
 export type DocumentRequestState = 'requested' | 'received' | 'not_applicable';
 export type ReviewDecision = 'approved' | 'rejected';

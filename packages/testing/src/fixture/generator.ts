@@ -1,10 +1,10 @@
-import { canaryOf } from './canary.js';
-import { dateFromNow, instantFromNow } from './clock.js';
-import { ACME } from './data/acme.js';
-import { BOREA } from './data/borea.js';
-import type { MemberKey, NodeKey, TenantSpec } from './data/spec.js';
-import { deepFreeze } from './freeze.js';
-import { fixtureId } from './ids.js';
+import { canaryOf } from './canary.ts';
+import { dateFromNow, instantFromNow } from './clock.ts';
+import { ACME } from './data/acme.ts';
+import { BOREA } from './data/borea.ts';
+import type { MemberKey, NodeKey, TenantSpec } from './data/spec.ts';
+import { deepFreeze } from './freeze.ts';
+import { fixtureId } from './ids.ts';
 import type {
   FixtureGrant,
   FixtureUser,
@@ -12,8 +12,8 @@ import type {
   RoleKey,
   TaskStatus,
   TwoTenantFixture,
-} from './model.js';
-import { trapsFor } from './traps.js';
+} from './model.ts';
+import { trapsFor } from './traps.ts';
 
 export const DEFAULT_SEED = 'aibos-fixture-v1';
 
@@ -106,7 +106,7 @@ function buildTenant(seed: string, spec: TenantSpec) {
       slug,
       name: spec.name,
       description: text('Synthetic demo tenant / sentetik örnek kiracı'),
-      locale: 'tr-TR',
+      locale: 'tr',
       baseCurrency: 'TRY',
       status: 'active' as const,
     },

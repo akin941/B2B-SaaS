@@ -1,4 +1,4 @@
-import type { TenantSpec } from './spec.js';
+import type { TenantSpec } from './spec.ts';
 
 export const BOREA: TenantSpec = {
   key: 'borea_demo',

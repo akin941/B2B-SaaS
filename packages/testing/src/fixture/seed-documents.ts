@@ -1,5 +1,5 @@
-import type { DocumentSet } from './documents.js';
-import type { TwoTenantFixture } from './model.js';
+import type { DocumentSet } from './documents.ts';
+import type { TwoTenantFixture } from './model.ts';
 
 /** Every entity of a document set, each one after the entities it depends on. */
 const ENTITIES = {

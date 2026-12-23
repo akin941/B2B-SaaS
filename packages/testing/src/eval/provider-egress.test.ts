@@ -1,6 +1,8 @@
-import { connect } from 'node:net';
+import dns, { lookup as namedLookup } from 'node:dns';
+import { createServer, get, Agent } from 'node:http';
+import { connect, type AddressInfo } from 'node:net';
 import { connect as connectTls } from 'node:tls';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertNoProviderEgress, isProviderHost, ProviderEgressError } from './provider-egress.js';
 
 /** Resolves no name: should the guard let an attempt through, still no packet leaves. */
@@ -103,5 +105,112 @@ describe('assertNoProviderEgress', () => {
     ]) {
       expect(isProviderHost(host)).toBe(false);
     }
+  });
+});
+
+describe('connections opened before the guard', () => {
+  let url: string;
+  let hits = 0;
+  const server = createServer((_request, response) => {
+    hits += 1;
+    response.end('ok');
+  });
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`;
+  });
+  afterAll(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  // The loopback server stands for a provider; an idle connection needs a turn to be pooled.
+  const guarded = () => assertNoProviderEgress({ extraHosts: ['127.0.0.1'] });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  it('a pooled fetch connection carries no request past the guard', async () => {
+    await (await fetch(url)).text();
+    await settle();
+    const before = hits;
+    const guard = guarded();
+    const failure = await fetch(url).then(
+      () => 'answered',
+      (error: unknown) => (error as Error).cause,
+    );
+    expect(failure).toBeInstanceOf(ProviderEgressError);
+    expect(hits).toBe(before);
+    expect(() => {
+      guard.release();
+    }).toThrow(ProviderEgressError);
+    // The dispatcher of before is back.
+    expect((await fetch(url)).status).toBe(200);
+  });
+
+  const request = (agent?: Agent) =>
+    new Promise<unknown>((resolve) => {
+      get(url, agent === undefined ? {} : { agent }, (response) => {
+        response.resume().once('end', () => {
+          resolve('answered');
+        });
+      }).once('error', resolve);
+    });
+
+  it.each([
+    ['the global agent', undefined],
+    ['an agent of the caller', new Agent({ keepAlive: true })],
+  ])('nor does a kept-alive http connection of %s', async (_title, agent) => {
+    expect(await request(agent)).toBe('answered');
+    await settle();
+    const before = hits;
+    const guard = guarded();
+    expect(await request(agent)).toBeInstanceOf(ProviderEgressError);
+    await settle();
+    expect(hits).toBe(before);
+    expect(() => {
+      guard.release();
+    }).toThrow('127.0.0.1');
+    agent?.destroy();
+  });
+});
+
+describe('a DNS lookup of a provider host', () => {
+  // `.invalid` resolves to nothing, should the guard let a query through.
+  const extraHosts = ['provider.invalid'];
+
+  it.each<[string, () => Promise<unknown>]>([
+    [
+      'dns.lookup',
+      () =>
+        new Promise((resolve) => {
+          dns.lookup('provider.invalid', resolve);
+        }),
+    ],
+    [
+      'dns.promises.lookup',
+      () => dns.promises.lookup('provider.invalid').catch((error: unknown) => error),
+    ],
+  ])('by %s is stopped and fails the test', async (_title, look) => {
+    const guard = assertNoProviderEgress({ extraHosts });
+    expect(await look()).toBeInstanceOf(ProviderEgressError);
+    expect(() => {
+      guard.release();
+    }).toThrow('provider.invalid');
+  });
+
+  it('by a binding taken before the guard is still seen when it resolves', async () => {
+    // `localhost` stands for a provider: it resolves with no packet leaving.
+    const guard = assertNoProviderEgress({ extraHosts: ['localhost'] });
+    await new Promise((resolve) => {
+      namedLookup('localhost', resolve);
+    });
+    expect(() => {
+      guard.release();
+    }).toThrow('localhost');
+  });
+
+  it('lets another name through', async () => {
+    const guard = assertNoProviderEgress();
+    await expect(dns.promises.lookup('localhost')).resolves.toHaveProperty('address');
+    guard.release();
   });
 });

@@ -587,11 +587,11 @@ const visible = (checks: readonly Check[], { denied }: Subject) =>
       !(denied.includes('MOVE') && check === 'tenant-move'),
   );
 
-/** What each part reports of this break on this table. */
 /** The table refuses every change: no UPDATE, no DELETE, and a trigger behind the privileges. */
 const isAppendOnly = ({ denied }: Pick<Subject, 'denied'>) =>
   denied.includes('UPDATE') && denied.includes('DELETE');
 
+/** What each part reports of this break on this table. */
 function expectedOf(mutation: Mutation, subject: Subject): Expected {
   const { behaviour, root, opensAuth, only, needs, appendOnly } = mutation;
   if (appendOnly && isAppendOnly(subject)) return appendOnly;

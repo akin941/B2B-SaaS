@@ -24,7 +24,9 @@ const jobs = (changed: Parameters<typeof record>[3]) => ({
   boundaries: green,
   test: green,
   'ci-selftest': green,
-  'db-integration': green,
+  'db-tests': green,
+  'db-leak': green,
+  'db-check': green,
   ...changed,
 });
 const failedTest = (id: string, directory: string) => ({
@@ -42,7 +44,9 @@ describe('selection record', () => {
     ['an always-run package', { test: failedTest('authz#test', 'packages/authz') }, 'no'],
     ['the root tests', { test: failedTest('//#test:root', '') }, 'no'],
     ['the self-tests', { 'ci-selftest': red }, 'no'],
-    ['the database job', { 'db-integration': red }, 'no'],
+    ['the database tests', { 'db-tests': red }, 'no'],
+    ['the leak gate', { 'db-leak': red }, 'no'],
+    ['the migration check', { 'db-check': red }, 'no'],
     ['tests without named tasks', { test: red }, 'not-measurable'],
     ['tasks that are no list', { test: { ...red, outputs: { failed: 'x' } } }, 'not-measurable'],
     ['a typecheck failure', { typecheck: red }, 'not-measurable'],

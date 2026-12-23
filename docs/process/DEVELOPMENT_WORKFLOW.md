@@ -61,7 +61,7 @@ Bu düzenin gerekçesi: M1'de görevlerin çoğu kritik yola dokunur ve birbirin
 | Katman | Ne koşar | Ne zaman | Hedef (ölçülecek) |
 |---|---|---|---|
 | 0 Yerel (ajan) | Tip kontrolü, lint, değişen dosyalarla ilgili testler | İşi bitirmeden önce | 2–3 dakikanın altı |
-| 1 PR kapısı | Tip kontrolü, lint, modül sınır denetimi, **etkilenen** birim ve modül entegrasyon testleri, **tam** tenant sızıntı ve yetki paketi, migration denetimi (migration varsa), sır taraması, test kurcalama denetimi | Her push; eski koşum iptal edilir | p50 ≤ 5 dk, p90 ≤ 10 dk |
+| 1 PR kapısı | Tip kontrolü, lint, modül sınır denetimi, **etkilenen** birim ve modül entegrasyon testleri, **tam** tenant sızıntı ve yetki paketi, migration denetimi (migration varsa), sır taraması, test kurcalama denetimi | Açık PR'a her push; eski koşum iptal edilir. PR'ı olmayan dalda yalnız sır taraması | p50 ≤ 5 dk, p90 ≤ 10 dk |
 | 2 Tren kapısı | Birleşik ağaç üzerinde: build, modüller arası entegrasyon, E2E duman testi ve etkilenen etiketler, AI yüzeyi değiştiyse küçük canlı eval seti | Her tren | ≤ 15 dk |
 | 3 Merge sonrası | **Tam paket**: bütün birim, entegrasyon ve E2E; image build | Her tren birleşmesi | ≤ 30 dk |
 | 4 Gecelik / istek üzerine | Önbelleksiz tam koşum, tam eval, sıfırdan ve önceki sürümden migration, kapıların pozitif/negatif kontrolleri, kararsız test tespiti | Zamanlanmış | Sabaha hazır |

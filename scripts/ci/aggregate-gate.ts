@@ -33,11 +33,17 @@ function problems(json: string | undefined): string[] {
   const names = jobs.map(([job]) => job);
   const unlisted = [
     ...REQUIRED_JOBS.filter((job) => !names.includes(job)).map(
-      (job) => `job ${JSON.stringify(job)}: required, but not needed by gate`,
+      (job) =>
+        `job ${JSON.stringify(job)}: required, but not needed by gate (gate.needs in ` +
+        '.github/workflows/ci.yml; the list is REQUIRED_JOBS in scripts/ci/gate-contract.ts)',
     ),
     ...names
       .filter((job) => !REQUIRED_JOBS.includes(job))
-      .map((job) => `job ${JSON.stringify(job)}: not in the list of required jobs`),
+      .map(
+        (job) =>
+          `job ${JSON.stringify(job)}: not in the list of required jobs ` +
+          '(add it to REQUIRED_JOBS in scripts/ci/gate-contract.ts)',
+      ),
   ];
   const results = jobs.flatMap(([job, value]) => {
     const result = (value as { result?: unknown } | null)?.result;

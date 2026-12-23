@@ -10,6 +10,10 @@ export const PLATFORM_EVENTS = [
   'auth.sign_in',
   'auth.sign_out',
   'auth.session_revoked',
+  /** Which one is in no column: only that this person chose another. */
+  'auth.active_tenant_changed',
+  /** Too many requests of one session: the first refusal of a window, for all of them. */
+  'auth.requests_limited',
   'user.disabled',
   'tenant.provisioned',
 ] as const;
@@ -19,6 +23,8 @@ export const REASON_CODES = [
   'user_disabled',
   'rate_limited',
   'session_expired',
+  /** Another session of the same person took its place. */
+  'session_limit',
   'by_user',
   'by_admin',
   'conflict',

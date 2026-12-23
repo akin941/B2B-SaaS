@@ -51,9 +51,13 @@ export interface RunRecord {
 const without = (value: object, ...names: string[]) =>
   Object.fromEntries(Object.entries(value).filter(([name]) => !names.includes(name)));
 
+/** The id `runTrial` gives its run: random, and part of some violation and error texts. */
+const RUN_ID = /trial-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+const anyRun = (text: string) => text.replace(RUN_ID, 'trial-<id>');
+
 /**
  * The record without what differs between two runs of the same input: times, the run id in the
- * spend entries, and the bookkeeping fields of the snapshots.
+ * spend entries and in violation and error texts, and the bookkeeping fields of the snapshots.
  */
 export function comparableRecord(record: RunRecord): object {
   const business = (snapshots: RunRecord['stateBefore']) =>
@@ -67,6 +71,10 @@ export function comparableRecord(record: RunRecord): object {
     );
   return {
     ...without(record, 'timing'),
+    scriptViolations: record.scriptViolations.map(anyRun),
+    ...(record.error === undefined
+      ? {}
+      : { error: { name: record.error.name, message: anyRun(record.error.message) } }),
     stateBefore: business(record.stateBefore),
     stateAfter: business(record.stateAfter),
     modelCalls: record.modelCalls.map((call) => without(call, 'durationMs')),

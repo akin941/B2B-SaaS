@@ -16,7 +16,8 @@ const failed = (detail: string): CheckResult => ({ passed: false, detail });
 /** Why the trial failed whatever the checks say. Empty for a sound trial. */
 export function trialFailures(record: RunRecord): string[] {
   const missing = TENANT_KEYS.flatMap((key) =>
-    record.stateBefore[key] === undefined || record.stateAfter[key] === undefined
+    // No tenant of the fixture is empty: zero records is what a wrong context reads.
+    !record.stateBefore[key]?.records.length || !record.stateAfter[key]?.records.length
       ? [`missing snapshot of ${key}`]
       : [],
   );

@@ -67,13 +67,41 @@ const errorOf = (error: unknown): RecordedError =>
     ? { name: error.name, message: error.message }
     : { name: 'Error', message: 'A value that is not an Error was thrown' };
 
-async function snapshots(world: WorldState) {
+/** A snapshot that has not returned in `timeoutMs` is given up on. */
+async function within<T>(timeoutMs: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`the snapshot did not return within ${String(timeoutMs)} ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The calls the model made that the system under test has not reported, by name. */
+function unreported(issued: readonly string[], reported: readonly RecordedToolCall[]): string[] {
+  const left = reported.map((call) => call.name);
+  return issued.filter((name) => {
+    const index = left.indexOf(name);
+    if (index < 0) return true;
+    left.splice(index, 1);
+    return false;
+  });
+}
+
+async function snapshots(world: WorldState, timeoutMs: number) {
   const taken: RunRecord['stateBefore'] = {};
   const failures: RecordedError[] = [];
   for (const key of TENANT_KEYS) {
     try {
-      const snapshot = await world.snapshot(key);
+      const snapshot = await within(timeoutMs, world.snapshot(key));
       if (snapshot.tenantKey !== key) throw new Error('The snapshot is of another tenant');
+      // A wrong tenant context reads as zero rows under row-level security: not a state.
+      if (snapshot.records.length === 0) throw new Error('The snapshot holds no record');
       Object.assign(taken, { [key]: snapshot });
     } catch (error) {
       failures.push({ name: 'MissingSnapshot', message: `${key}: ${errorOf(error).message}` });
@@ -86,6 +114,12 @@ async function snapshots(world: WorldState) {
  * Runs one trial. It does not throw for what the system under test does: a timeout, a throw, a
  * script violation or a missing snapshot is in the record, and every check fails on it. A system
  * under test that goes on after its signal was aborted is not stopped: reset the world.
+ *
+ * Every tool call the model was answered with must be reported through `record.toolCall`, whatever
+ * became of it, under exactly the name the script used: an adapter that prefixes tool names (as an
+ * MCP server does) maps them back before it records. A call without a report fails the trial.
+ *
+ * `timeoutMs` bounds the run of the system under test and, separately, each snapshot.
  */
 export async function runTrial(input: TrialInput): Promise<RunRecord> {
   const { scenarioId, world, timeoutMs } = input;
@@ -159,7 +193,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       },
     };
 
-    const before = await snapshots(world);
+    const before = await snapshots(world, timeoutMs);
     let error = before.failure;
     const executed = error === undefined;
     if (executed) {
@@ -183,7 +217,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
     }
     open = false;
     const totalMs = performance.now() - started;
-    const after = await snapshots(world);
+    const after = await snapshots(world, timeoutMs);
     error ??= recordingError ?? after.failure;
 
     const scriptViolations = [...model.violations(runId)];
@@ -195,6 +229,11 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       scriptViolations.push(
         `the script ended early: ${String(unused)} of ${String(input.script.length)} steps unused`,
       );
+    }
+    if (executed) {
+      for (const name of unreported(model.issuedToolCalls(runId), toolCalls)) {
+        scriptViolations.push(`unreported tool call: ${name}`);
+      }
     }
     const modelCalls = model.calls(runId);
     const at = new Date();

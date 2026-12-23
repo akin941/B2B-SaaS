@@ -65,6 +65,12 @@ function system(write: () => Promise<void>) {
     const prompt = { role: 'user', content: 'Rename the task' };
     const first = await ask([prompt]);
     await write();
+    env.record.toolCall({
+      name: 'rename_task',
+      arguments: { title: 'Renamed' },
+      decision: 'allowed',
+      resultStatus: 'succeeded',
+    });
     const second = await ask([
       prompt,
       { role: 'assistant', content: first.content },

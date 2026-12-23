@@ -52,6 +52,8 @@ export interface FakeModel {
   load(runId: string, script: ModelScript): void;
   callCount(runId: string): number;
   calls(runId: string): readonly RecordedModelCall[];
+  /** Names of the tool calls in the responses sent to the run, in order. */
+  issuedToolCalls(runId: string): readonly string[];
   /** The requests as they came, for assertions. */
   requests(runId: string): readonly ModelRequest[];
   /** Of one run, or of every request this server got. */
@@ -65,6 +67,7 @@ interface Run {
   next: number;
   readonly calls: { -readonly [K in keyof RecordedModelCall]: RecordedModelCall[K] }[];
   readonly requests: ModelRequest[];
+  readonly issued: string[];
 }
 
 const RUN_ID = /^[A-Za-z0-9_-]+$/;
@@ -258,6 +261,7 @@ export async function startFakeModel(): Promise<FakeModel> {
     }
     if (reply.type === 'delay') await reply.gate.wait();
     if (response.destroyed) return;
+    run.issued.push(...content.flatMap((block) => (block.type === 'tool_use' ? [block.name] : [])));
     if (!request.stream) {
       send(response, 200, messageBody(message));
       return;
@@ -348,11 +352,12 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (!RUN_ID.test(runId)) throw new Error('A run id is letters, digits, "_" and "-"');
       if (runs.has(runId)) throw new Error(`A script is already loaded for run ${runId}`);
       checkScript(script);
-      runs.set(runId, { script, next: 0, calls: [], requests: [] });
+      runs.set(runId, { script, next: 0, calls: [], requests: [], issued: [] });
     },
     callCount: (runId) => runOf(runId).calls.length,
     calls: (runId) => runOf(runId).calls.map((call) => ({ ...call })),
     requests: (runId) => [...runOf(runId).requests],
+    issuedToolCalls: (runId) => [...runOf(runId).issued],
     violations: (runId) =>
       runId === undefined
         ? violations.map((v) => (v.runId === null ? v.text : `${v.runId}: ${v.text}`))

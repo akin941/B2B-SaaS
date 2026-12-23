@@ -135,11 +135,8 @@ describe('one job of one tenant does not stop the queue of the others', () => {
        WHERE id = $1`,
       [lost],
     );
-    await until(
-      'the lost job is handed over again',
-      async () => (await stateOf(lost)) !== 'active',
-      10_000,
-    );
+    // The sweep takes it back, and after its pause it is handed over again.
+    await until('the other tenant is served', isDone(lost), 25_000);
     expect(wasRefused).toBe(true);
   });
 

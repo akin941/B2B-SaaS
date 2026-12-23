@@ -585,7 +585,11 @@ afterAll(() => {
   rmSync(pristine, { recursive: true, force: true });
 });
 
-describe('boundary check', () => {
+// Every case runs dependency-cruiser on a tree of its own. Measured on a busy four-core machine:
+// median 2.1 to 3.8 s, slowest 6.0 s; the default limit of 5 s made cases fail by load alone.
+const BOUNDARY_TIMEOUT_MS = 30_000;
+
+describe('boundary check', { timeout: BOUNDARY_TIMEOUT_MS }, () => {
   it('passes on the clean tree', () => {
     reset();
     const { status, output } = boundaries();

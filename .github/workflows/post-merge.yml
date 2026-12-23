@@ -1,4 +1,6 @@
-# The full suite on what was actually merged. Not a required check; see docs/process/CI_GATES.md.
+# The full suite on what was actually merged, and the only run a push to next or main starts: every
+# check of ci.yml's `gate` runs here too (the structure test holds it to that). Not a required
+# check; see docs/process/CI_GATES.md.
 # Caches, when there are any, are written only here; pull request jobs only read them.
 name: post-merge
 
@@ -109,9 +111,56 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/db-integration.sh db-check
 
+  # All history, the squash commit message included, and what this push replaced.
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh secret-scan
+
+  supply-chain:
+    name: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh dependency-policy sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/sbom/ai-business-os.cdx.json
+          if-no-files-found: error
+
+  # What this push added, from the commit that was there before it.
+  test-tamper:
+    name: test-tamper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test-tamper
+
   job-times:
     name: job-times
-    needs: [static, tests, db-tests, db-leak, db-check]
+    needs: [static, tests, db-tests, db-leak, db-check, secret-scan, supply-chain, test-tamper]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

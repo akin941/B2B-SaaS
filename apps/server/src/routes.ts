@@ -1,0 +1,23 @@
+/**
+ * The route manifest. An explicit list of packages, not of routes, until the module registry
+ * discovers them (ADR-0017, A3-01).
+ */
+import type { PermissionKey } from '@aibos/authz';
+import type { RouteDefinition } from '@aibos/registry';
+import { healthRoutes } from './http/health.ts';
+
+/** What the routes of the packages need. */
+export interface RouteDependencies {
+  readonly ping: () => Promise<void>;
+}
+
+export const routePackages = ({
+  ping,
+}: RouteDependencies): readonly (readonly RouteDefinition[])[] => [healthRoutes({ ping })];
+
+export const collectRoutes = (
+  packages: readonly (readonly RouteDefinition[])[],
+): readonly RouteDefinition[] => packages.flat();
+
+/** INTERIM, deleted with `createInterimPolicy` by A2-03. Read permissions only. */
+export const INTERIM_MEMBER_PERMISSIONS: readonly PermissionKey[] = [];

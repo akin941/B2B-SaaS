@@ -1,0 +1,75 @@
+/** The way out: running requests end before the pool closes, and nothing new is taken. */
+import { createScratchDatabase, localConnection, type ScratchDb } from '@aibos/db/test-support';
+import { defineRoute } from '@aibos/registry';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { startApi } from '../src/api.ts';
+import { collectRoutes, routePackages } from '../src/routes.ts';
+
+let scratch: ScratchDb;
+
+beforeAll(async () => {
+  scratch = await createScratchDatabase();
+});
+
+afterAll(async () => {
+  await scratch.drop();
+});
+
+const secrets = resolve(import.meta.dirname, '../../../infra/compose/.secrets');
+
+function env(): Record<string, string> {
+  const { host = '', port = 0 } = localConnection({ role: 'app_runtime', database: scratch.name });
+  return {
+    DB_HOST: host,
+    DB_PORT: String(port),
+    DB_NAME: scratch.name,
+    DB_USER: 'app_runtime',
+    DB_PASSWORD_FILE: resolve(secrets, 'app_runtime_password'),
+    HTTP_PORT: '0',
+  };
+}
+
+describe('shutdown', () => {
+  it('finishes a running request before it closes the pool', async () => {
+    const entered = Promise.withResolvers<undefined>();
+    const release = Promise.withResolvers<undefined>();
+    let ping: () => Promise<void> = () => Promise.reject(new Error('not started'));
+    const api = await startApi(env(), (dependencies) => {
+      ping = dependencies.ping;
+      return [
+        ...collectRoutes(routePackages(dependencies)),
+        defineRoute({
+          id: 'test.slow',
+          method: 'GET',
+          path: '/api/v1/slow',
+          access: { kind: 'public', reason: 'test' },
+          response: z.strictObject({ done: z.boolean() }),
+          handler: async () => {
+            entered.resolve(undefined);
+            await release.promise;
+            // The pool is still there for the running request.
+            await ping();
+            return { done: true };
+          },
+        }),
+      ];
+    });
+    const address = `http://127.0.0.1:${String(api.port)}`;
+    const running = fetch(`${address}/api/v1/slow`);
+    await entered.promise;
+    let closed = false;
+    const closing = api.close().then(() => (closed = true));
+    await new Promise((done) => setTimeout(done, 200));
+    expect(closed).toBe(false);
+    await expect(fetch(`${address}/api/v1/health/live`)).rejects.toThrow();
+    release.resolve(undefined);
+    const reply = await running;
+    expect([reply.status, await reply.json()]).toEqual([200, { done: true }]);
+    const answered = performance.now();
+    await closing;
+    expect(performance.now() - answered).toBeLessThan(5_000);
+    await expect(ping()).rejects.toThrow('closed');
+  });
+});

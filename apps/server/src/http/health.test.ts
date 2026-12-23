@@ -1,0 +1,68 @@
+import { newId } from '@aibos/contracts';
+import type { Db } from '@aibos/db';
+import { describe, expect, it, vi } from 'vitest';
+import { healthRoutes } from './health.ts';
+import { buildServer } from './server.ts';
+
+function serving(ping: () => Promise<void>, timeoutMs?: number) {
+  const none = () => Promise.resolve(null);
+  return buildServer({
+    routes: healthRoutes({ ping, ...(timeoutMs !== undefined && { timeoutMs }) }),
+    ports: {
+      sessions: { resolve: none },
+      tenants: { resolve: none },
+      policy: { authorize: () => Promise.resolve({ allowed: false, reason: newId() }) },
+      db: {} as Db,
+      log: () => undefined,
+    },
+    config: {
+      bodyLimitBytes: 100,
+      maxJsonDepth: 2,
+      headersTimeoutMs: 1_000,
+      transactionTimeoutMs: 1_000,
+      trustedProxies: [],
+    },
+  });
+}
+
+const get = async (app: ReturnType<typeof serving>, name: 'live' | 'ready') => {
+  const reply = await app.inject({ url: `/api/v1/health/${name}` });
+  return [reply.statusCode, reply.json<object>()];
+};
+const OK = [200, { status: 'ok' }];
+const NOT_READY = [503, { error: expect.objectContaining({ code: 'UNAVAILABLE' }) as object }];
+
+describe('health', () => {
+  it('is ready when the database answers', async () => {
+    const app = serving(() => Promise.resolve());
+    expect(await get(app, 'ready')).toEqual(OK);
+  });
+
+  it('is live, and not ready, when the database does not, and says no more', async () => {
+    const app = serving(() => Promise.reject(new Error('canary-host')));
+    expect(await get(app, 'live')).toEqual(OK);
+    const answer = await get(app, 'ready');
+    expect(answer).toEqual(NOT_READY);
+    expect(JSON.stringify(answer)).not.toContain('canary');
+  });
+
+  it('is not ready when the database takes too long', async () => {
+    const app = serving(() => new Promise(() => undefined), 50);
+    expect(await get(app, 'ready')).toEqual(NOT_READY);
+  });
+
+  it('asks the database once for all who ask at the same time', async () => {
+    const release = Promise.withResolvers<undefined>();
+    const ping = vi.fn(() => release.promise);
+    const app = serving(ping);
+    const asked = Array.from({ length: 20 }, () => get(app, 'ready'));
+    await vi.waitFor(() => {
+      expect(ping).toHaveBeenCalled();
+    });
+    release.resolve(undefined);
+    expect(await Promise.all(asked)).toEqual(asked.map(() => OK));
+    expect(ping).toHaveBeenCalledTimes(1);
+    await get(app, 'ready');
+    expect(ping).toHaveBeenCalledTimes(2);
+  });
+});

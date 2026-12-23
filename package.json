@@ -30,8 +30,9 @@
     "db:down": "scripts/dev/db down",
     "db:reset": "scripts/dev/db reset",
     "test:leak": "vitest run --config packages/testing/vitest.leak.config.ts",
-    "test:db": "pnpm --filter @aibos/db test:db && vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 .db.test.",
+    "test:db": "pnpm --filter @aibos/db test:db && pnpm --filter @aibos/server test:db && vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 .db.test.",
     "db:migrate": "node packages/db/src/migrate/cli.ts",
+    "routes:list": "node apps/server/src/list-routes.ts",
     "db:check": "node scripts/ci/check-migrations/main.ts"
   },
   "devDependencies": {

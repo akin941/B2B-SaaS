@@ -71,9 +71,10 @@ export async function startApprovalStep(
   return {
     async resolve(port, proposalIds, decision) {
       for (const proposalId of proposalIds) {
-        const changes = changesSince(baseline, await read());
         const view = await port.view(proposalId);
         if (view === null) throw new Error('The approver may not see a proposal of the run');
+        // Read last, so that nothing can change unseen between this and the decision.
+        const changes = changesSince(baseline, await read());
         const { tool, preview, tainted } = view;
         record.event(APPROVAL_REQUESTED, { proposalId, tool, preview, tainted, changes });
         const status = await port[decision](proposalId);

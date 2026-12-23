@@ -2,7 +2,7 @@
 import { recordAudit, type PlatformAuditEntry, type PlatformAuditPort } from '@aibos/audit';
 import { AppError, newId, TenantId } from '@aibos/contracts';
 import { TenantTxAbortedError, type Db, type TenantTx } from '@aibos/db';
-import { issueTenantContext } from '@aibos/db/bootstrap';
+import { DbCheckError, issueTenantContext } from '@aibos/db/bootstrap';
 import { z } from 'zod';
 
 export type TenantStatus = 'active' | 'suspended';
@@ -50,14 +50,23 @@ function toTenant({ id, base_currency, ...row }: Tables['app.tenant']): Tenant {
 }
 
 /**
- * Whether a failed call is known to have committed nothing. A lost connection is not: it may have
- * been lost during the COMMIT.
+ * Whether a failed call is known to have committed nothing: our own refusal, the gate's word for
+ * it, or the server's error while the work was still running, so before the COMMIT was sent.
+ * Whatever else it is, a lost connection or an outcome that the gate does not know among them,
+ * nobody knows.
  */
-function nothingCommitted(error: unknown): boolean {
-  if (error instanceof AppError || error instanceof TenantTxAbortedError) return true;
-  const { code } = (error ?? {}) as { code?: unknown };
-  // A SQLSTATE of the server, other than those of a connection or a session that is going away.
-  return typeof code === 'string' && /^(?!08|57|40003)[0-9A-Z]{5}$/.test(code);
+function nothingCommitted(error: unknown, workDone: boolean): boolean {
+  if (
+    error instanceof AppError ||
+    error instanceof TenantTxAbortedError ||
+    error instanceof DbCheckError
+  ) {
+    return true;
+  }
+  // Only an error of the server has a severity: a Node code such as EPIPE has five letters too.
+  const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };
+  const fromServer = typeof severity === 'string' && typeof code === 'string';
+  return !workDone && fromServer && /^[0-9A-Z]{5}$/.test(code);
 }
 
 /** The platform event of a result: what has happened stays so, whether or not it can be written. */
@@ -100,6 +109,8 @@ export async function provisionTenant(
   const event = { eventKey: 'tenant.provisioned', requestId: context.requestId } as const;
   await audit.record({ ...event, outcome: 'requested' });
   let tenant: Tenant;
+  /** From here on a server's error can only be that of the COMMIT. */
+  let workDone = false;
   try {
     tenant = await db.withTenantTx(context, async (tx) => {
       const row = await tx
@@ -117,10 +128,11 @@ export async function provisionTenant(
         resourceId: id,
         outcome: 'succeeded',
       });
+      workDone = true;
       return toTenant(row);
     });
   } catch (error) {
-    if (nothingCommitted(error)) {
+    if (nothingCommitted(error, workDone)) {
       const conflict = error instanceof AppError && error.code === 'CONFLICT';
       const reasonCode = conflict ? 'conflict' : 'error';
       await resultOf(audit, { ...event, outcome: 'failed', reasonCode });

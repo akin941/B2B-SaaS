@@ -2,8 +2,14 @@
 import { recordPlatformAudit, type PlatformAuditEntry, type PlatformAuditPort } from '@aibos/audit';
 import { Secret } from '@aibos/config';
 import { newId } from '@aibos/contracts';
-import type { Db } from '@aibos/db';
-import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
+import { TenantTxAbortedError, TenantTxOutcomeUnknownError, type Db } from '@aibos/db';
+import {
+  createAuthDb,
+  createDb,
+  DbCheckError,
+  issueTenantContext,
+  type AuthDb,
+} from '@aibos/db/bootstrap';
 import {
   createScratchDatabase,
   localConnection,
@@ -11,7 +17,7 @@ import {
   type ScratchDb,
 } from '@aibos/db/test-support';
 import { resolve } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getCurrentTenant, provisionTenant, type NewTenant } from '../src/index.ts';
 
 let scratch: ScratchDb;
@@ -158,6 +164,73 @@ describe('the audit of provisionTenant', () => {
       ['failed', 'conflict'],
     ]);
     expect(await tenantEvents(rows[0]?.request_id ?? '')).toEqual([]);
+  });
+
+  /** The outcomes written where the tenant transaction rejects with `error`, without running. */
+  async function outcomesFor(error: unknown) {
+    const gate = vi
+      .spyOn(Object.getPrototypeOf(db) as Db, 'withTenantTx')
+      .mockImplementationOnce(() => Promise.reject(error as Error));
+    try {
+      const { result, rows } = await eventsOf(() => provisionTenant(db, audit, input()));
+      expect(result).toBe(error);
+      return rows.map((row) => row.outcome);
+    } finally {
+      gate.mockRestore();
+    }
+  }
+
+  it.each<[string, Error]>([
+    ['an unknown outcome of the COMMIT', new TenantTxOutcomeUnknownError('lost')],
+    ['a Node code of five letters', Object.assign(new Error('write'), { code: 'EPIPE' })],
+    ['a code without a severity', Object.assign(new Error('x'), { code: '23505' })],
+    ['a socket error', Object.assign(new Error('reset'), { code: 'ECONNRESET' })],
+    ['anything else', new Error('unknown')],
+  ])('writes no result after %s: nobody knows', async (_, error) => {
+    expect(await outcomesFor(error)).toEqual(['requested']);
+  });
+
+  it.each<[string, Error]>([
+    ['the gate says that nothing was committed', new TenantTxAbortedError('nothing')],
+    ['no connection was to be had', new DbCheckError('connection', 'none')],
+  ])('writes failed where %s', async (_, error) => {
+    expect(await outcomesFor(error)).toEqual(['requested', 'failed']);
+  });
+
+  it('writes no result where the server refuses after the work was done', async () => {
+    // Deferred to the COMMIT, which the server then refuses.
+    await superuser.query(
+      `CREATE FUNCTION app.refuse_late() RETURNS trigger LANGUAGE plpgsql AS
+         'BEGIN RAISE EXCEPTION ''late'' USING ERRCODE = ''check_violation''; END';
+       CREATE CONSTRAINT TRIGGER late AFTER INSERT ON app.tenant DEFERRABLE INITIALLY DEFERRED
+         FOR EACH ROW WHEN (NEW.name = 'late') EXECUTE FUNCTION app.refuse_late()`,
+    );
+    try {
+      const late = input({ name: 'late' });
+      const { result, rows } = await eventsOf(() => provisionTenant(db, audit, late));
+      expect(result).toMatchObject({ code: '23514', severity: 'ERROR' });
+      expect(rows.map((row) => row.outcome)).toEqual(['requested']);
+    } finally {
+      await superuser.query('DROP FUNCTION app.refuse_late() CASCADE');
+    }
+  });
+
+  it('writes failed for a real unique violation of the server', async () => {
+    await superuser.query(
+      `CREATE UNIQUE INDEX one_name ON app.tenant (name) WHERE name = 'only one'`,
+    );
+    try {
+      const name = 'only one';
+      await provisionTenant(db, audit, input({ name }));
+      const { result, rows } = await eventsOf(() => provisionTenant(db, audit, input({ name })));
+      expect(result).toMatchObject({ code: '23505', severity: 'ERROR' });
+      expect(rows.map((row) => [row.outcome, row.reason_code])).toEqual([
+        ['requested', null],
+        ['failed', 'error'],
+      ]);
+    } finally {
+      await superuser.query('DROP INDEX app.one_name');
+    }
   });
 
   it('creates no tenant where requested cannot be written', async () => {

@@ -59,6 +59,10 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
   | `ROLLBACK` | `answerTimeoutMs` | asıl hata aynen döner |
 
   `COMMIT`'in süresi uzundur, çünkü ertelenmiş kısıtlar (deferred constraint) onun içinde denetlenir ve PostgreSQL orada `statementTimeoutMs`'yi uygulamaz, yalnız `transactionTimeoutMs`'yi. Varsayılanlarla sessiz bir `COMMIT` en geç 65 sn'de sonuçlanır; kısaltmak için `transactionTimeoutMs` düşürülür. `BEGIN` pooler'ın kuyruğunda da bekler: pooler `answerTimeoutMs`'den uzun süre doluysa çağrı `DbCheckError` ile döner ve güvenle yinelenebilir.
+
+  **Yineleme:** `DbCheckError` (`connection`) hiçbir şeyin çalışmadığını söyler, ama hemen yinelenmez: artan ve rastgele dağıtılmış aralıklarla (backoff ve jitter) ve sınırlı sayıda. Yoksa bütün çağrılar, zaten dolu veya yeni toparlanan bir veritabanına aynı anda yüklenir.
+
+  **Bu sınırların kapatmadığı:** sunucu **büyük bir sonucu gönderirken** bağlantı sessizleşirse çağıran yine zamanında cevap alır, ama sunucudaki işlem kendi bütün sınırlarını aşabilir: göndermeyi beklerken hiçbirini uygulamaz. İncelemede 2 sn'lik transaction sınırıyla 17 sn sonra hâlâ açıktı ve commit edilmemiş bir eklemeyi (ve kilitlerini) tutuyordu; ağ yolu kapanınca biter. **Deployment görevi** PostgreSQL'de (`tcp_user_timeout`) ve PgBouncer'da (`tcp_user_timeout`) bu ayarı denemelidir.
 - `db.close()` aynı `Db`'nin açık transaction'ı içinde çağrılamaz (`TenantTxRefusedError`); kendini beklerdi.
 
 ### `withTenantTx` hangi hatalarla reddeder
@@ -69,10 +73,10 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 | `TenantContextError` | bağlam bu `Db` için verilmemiş; bağlantı alınmaz |
 | `NestedTenantTxError` | bu akışta zaten açık bir transaction var |
 | `TenantTxClosedError` | `fn` bitince süren sorgu; ya da biten `tx`'in kullanılması |
-| `TenantTxAbortedError` | gizlenen deyim hatası, iptal edilen deyim, süre sınırı, kapanan veya cevap vermeyen bağlantı: hiçbir şey commit edilmedi |
+| `TenantTxAbortedError` | gizlenen deyim hatası, iptal edilen deyim, süre sınırı, kopan, kapanan veya cevap vermeyen bağlantı (`cause`: nedeni): hiçbir şey commit edilmedi |
 | `TenantTxOutcomeUnknownError` | `COMMIT` gönderildikten sonra bağlantı koptu veya cevap vermedi: **commit edilip edilmediği bilinmiyor** |
 | `TenantTxRefusedError` | izin verilmeyen deyim veya kullanım |
-| `DbCheckError` | 10 sn içinde bağlantı yok, transaction açılırken bağlantı cevap vermedi, rol denetimi başarısız, `Db` kapalı |
+| `DbCheckError` | 10 sn içinde bağlantı yok, transaction açılırken bağlantı koptu veya cevap vermedi, rol denetimi başarısız, `Db` kapalı |
 | sürücünün hatası (`code`: SQLSTATE) | sunucunun reddettiği deyim veya COMMIT |
 
 `DbCheckError` yalnız `@aibos/db/bootstrap`'tadır: modül onu yakalamaz, yukarı bırakır; yalnız composition root ele alır.
@@ -156,7 +160,9 @@ Denetim **hiçbir uygulama tablosunun kilidini beklemez**: policy ifadelerini ta
 - Denetim kendi kısa transaction'ında, sunucu tarafı sınırlarla koşar (kilit 2 sn, deyim 4 sn, boşta 5 sn): sunucu işini bizden önce kendisi keser, bekleyen bağlantı kalmaz.
 - Migration'ın yaptığı sapma commit edildiği anda görünür ve en geç bir `recheckIntervalMs` içinde reddedilir.
 
-**Migration yazarı için:** kilit artık başka işleri durdurmaz, ama **kilitli tabloyu kullanan** her transaction bekler ve `statementTimeoutMs`'de (30 sn) `TenantTxAbortedError` ile düşer; beklerken havuzdan bir bağlantı tutar. Yeterince istek o tabloyu beklerse havuz dolar ve ilgisiz istekler de bağlantı bulamaz. Kilit kısa tutulur: tablo başına ayrı migration, uzun veri doldurma ayrı adımda, kilit almadan önce `SET LOCAL lock_timeout`.
+**Migration yazarı için:** kilit artık başka işleri durdurmaz, ama **kilitli tabloyu kullanan** her transaction bekler ve `statementTimeoutMs`'de (30 sn) `TenantTxAbortedError` ile düşer; beklerken havuzdan bir bağlantı tutar. Yeterince istek o tabloyu beklerse havuz dolar ve ilgisiz istekler de bağlantı bulamaz. Kilit kısa tutulur: tablo başına ayrı migration, uzun veri doldurma ayrı adımda. Mevcut bir tabloyu kilitleyen her migration önce `SET LOCAL lock_timeout` kurar: kilidi beklerken de arkasındaki bütün sorguları bekletir.
+
+**PostgreSQL'in ana sürümü yükseltilirken** policy okuma testleri yeniden koşulur (`test/limits.db.test.ts`, "the policies the role check reads"; `test/drift.db.test.ts`): denetim, ifadelerin katalogda nasıl saklandığına dayanır.
 
 ### Tablo sapması
 

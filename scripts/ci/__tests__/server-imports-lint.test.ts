@@ -61,6 +61,18 @@ const GREEN: [file: string, code: string][] = [
   ['apps/server/test/green.ts', imported('node:net')],
   ['packages/red/test/green.ts', imported('node:tls')],
   ['apps/server/src/client.ts', imported('node:tls', 'connect')],
+  // The two fakes of the eval harness, by their full paths.
+  ['packages/testing/src/eval/fake-model.ts', imported('node:http')],
+  ['packages/testing/src/eval/fake-external-service.ts', imported('node:http')],
+];
+
+/** Beside the two fakes, and named like them: still refused. */
+const NOT_A_FAKE = [
+  'packages/testing/src/eval/third.ts',
+  'packages/testing/src/eval/fake-model-2.ts',
+  'packages/testing/src/eval/deeper/fake-model.ts',
+  'packages/testing/src/fake-external-service.ts',
+  'packages/red/src/eval/fake-model.ts',
 ];
 
 describe('the imports of a server', () => {
@@ -74,6 +86,7 @@ describe('the imports of a server', () => {
       // A directory named test inside the sources is production code.
       ['apps/server/src/test/red.ts', imported('node:http')],
       ['packages/red/src/test/red.ts', imported('node:http')],
+      ...NOT_A_FAKE.map((file): [string, string] => [file, imported('node:http')]),
       ...GREEN,
     ]);
     found = lintFiles(scratch, files);
@@ -92,6 +105,7 @@ describe('the imports of a server', () => {
     'modules/red/src/index.ts',
     'apps/server/src/test/red.ts',
     'packages/red/src/test/red.ts',
+    ...NOT_A_FAKE,
   ])('refuses it in %s', (file) => {
     expect(found.get(file)).toContain(IMPORTS);
   });

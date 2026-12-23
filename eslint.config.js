@@ -197,6 +197,9 @@ const serverImports = {
   // name, which production code could import.
   ignores: [
     'apps/server/src/http/server.ts',
+    // The two fakes of the eval harness: loopback only, in the test-only package.
+    'packages/testing/src/eval/fake-model.ts',
+    'packages/testing/src/eval/fake-external-service.ts',
     '{apps/*,packages/*,modules/*}/test/**',
     '**/*.test.ts',
   ],

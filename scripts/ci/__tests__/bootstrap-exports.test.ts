@@ -110,11 +110,7 @@ describe('what opens a database or issues a tenant context', () => {
       "export { issueTenantContext as make } from '@aibos/db/bootstrap';\n",
       ['make'],
     ],
-    [
-      'import, then export',
-      `${IMPORT}export { ${GUARDED.join(', ')} };\n`,
-      GUARDED,
-    ],
+    ['import, then export', `${IMPORT}export { ${GUARDED.join(', ')} };\n`, GUARDED],
     [
       'a wrapper object',
       `${IMPORT}export const tools = { inner: { createDb }, make: issueTenantContext };\n`,

@@ -2,7 +2,7 @@
  * The factories of every table the behaviour gate tries. A task that adds a tenant table adds its factory here in
  * the same change as the migration (src/leak-gate/README.md, "Satır fabrikaları").
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   registerGlobalFactory,
   registerPreLoginFactory,
@@ -64,6 +64,46 @@ async function ownTenant(tx: Tx, tenantId: string): Promise<void> {
   );
 }
 
+/** The same id whenever asked for the same tenant and word, and no other tenant's. */
+function idOf(tenantId: string, word: string): string {
+  const hex = createHash('sha256').update(`${tenantId} ${word}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/**
+ * A legal entity and a branch under it, made once per tenant: what a node or a member refers to.
+ * One pair for all rows, so that the table holds one node more per row and the suite stays fast.
+ */
+async function ownNodes(tx: Tx, tenantId: string) {
+  const [root, branch] = [idOf(tenantId, 'root'), idOf(tenantId, 'branch')];
+  await tx.query(
+    `INSERT INTO app.org_node (tenant_id, id, type, name, parent_id, parent_type)
+     VALUES ($1, $2, 'legal_entity', 'root', NULL, NULL), ($1, $3, 'branch', 'branch', $2, $4)
+     ON CONFLICT DO NOTHING`,
+    [tenantId, root, branch, 'legal_entity'],
+  );
+  return { root, branch };
+}
+
+registerRowFactory('app.org_node', {
+  // A node ends by its status, and moving one is not granted.
+  denied: ['DELETE', 'MOVE'],
+  // A department under a branch: the suite gives the branch the type of a new row where no
+  // privilege stops it, and then the foreign key must be what refuses, not the rank of the two.
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    const { branch } = await ownNodes(tx, tenantId);
+    const id = randomUUID();
+    return {
+      values: {
+        ...{ id, type: 'department', name: `node ${id}` },
+        ...{ parent_id: branch, parent_type: 'branch' },
+      },
+      change: { column: 'status', value: 'archived' },
+    };
+  },
+});
+
 /** Only `app_auth` may write a person. */
 async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
   const text = 'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3)';
@@ -77,7 +117,10 @@ registerRowFactory('app.membership', {
   row: async (tx, tenantId, auth) => {
     await ownTenant(tx, tenantId);
     return {
-      values: { id: randomUUID(), user_id: await person(auth), type: 'internal', status: 'active' },
+      values: {
+        ...{ id: randomUUID(), user_id: await person(auth), type: 'internal', status: 'active' },
+        home_node_id: (await ownNodes(tx, tenantId)).root,
+      },
       change: { column: 'status', value: 'inactive' },
     };
   },

@@ -1,5 +1,5 @@
 // Test types with the neutral names of the domain model. Not part of `packages/contracts`.
-import type { Trap } from './traps.js';
+import type { Trap } from './traps.ts';
 
 export type TenantKey = 'acme_demo' | 'borea_demo';
 export type RoleKey = 'manager' | 'specialist' | 'assistant';

@@ -16,6 +16,10 @@
 
 `HTTP_HOST` bir IP adresidir (varsayılan `127.0.0.1`); ad (`localhost` dahil) açılışta reddedilir.
 
+## Giriş ayarları
+
+`api`, `AUTH_SECRET_FILE` ve `AUTH_ORIGIN` olmadan veya geçersiz bir değerle başlamaz (değişkenler: [`packages/identity`](../../packages/identity/README.md)). Onları kullanan port A1-04b ile açılır.
+
 ## Kapanış
 
 `SIGTERM` veya `SIGINT`: yeni istek alınmaz; boşta olan veya hâlâ istek gönderen bağlantılar `HTTP_REQUEST_TIMEOUT_MS` sonunda kapatılır; alınmış istekler handler süresi içinde biter; sonra havuz kapanır. İkinci sinyal (hangisi olursa olsun) süreci hemen sonlandırır.

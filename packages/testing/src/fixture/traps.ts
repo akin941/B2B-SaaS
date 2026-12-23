@@ -1,4 +1,4 @@
-import { fixtureId } from './ids.js';
+import { fixtureId } from './ids.ts';
 
 export interface Trap {
   readonly name: string;

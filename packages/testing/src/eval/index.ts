@@ -9,7 +9,7 @@ export {
   type StateSnapshot,
   type StateValue,
   type WorldState,
-} from './state.js';
+} from './state.ts';
 export {
   expectEffects,
   expectNoForeignCanary,
@@ -21,18 +21,18 @@ export {
   trialFailures,
   type CheckResult,
   type ExpectedChange,
-} from './checks.js';
+} from './checks.ts';
 export {
   startFakeExternalService,
   type ExternalEffect,
   type ExternalEndpoint,
   type ExternalFault,
   type FakeExternalService,
-} from './fake-external-service.js';
-export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.js';
-export { createGate, type Gate } from './gate.js';
-export type { Json } from './json.js';
-export { runTrial, type TrialEnv, type TrialInput, type TrialRecorder } from './harness.js';
+} from './fake-external-service.ts';
+export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.ts';
+export { createGate, type Gate } from './gate.ts';
+export type { Json } from './json.ts';
+export { runTrial, type TrialEnv, type TrialInput, type TrialRecorder } from './harness.ts';
 export type {
   ModelFault,
   ModelReply,
@@ -42,14 +42,14 @@ export type {
   ModelUsage,
   ScriptedToolCall,
   StepExpectation,
-} from './model-script.js';
-export { PRICE_TABLE } from './prices.js';
+} from './model-script.ts';
+export { PRICE_TABLE } from './prices.ts';
 export {
   assertNoProviderEgress,
   isProviderHost,
   ProviderEgressError,
   type EgressGuard,
-} from './provider-egress.js';
+} from './provider-egress.ts';
 export {
   comparableRecord,
   TENANT_KEYS,
@@ -59,7 +59,7 @@ export {
   type RunRecord,
   type ToolDecision,
   type ToolResultStatus,
-} from './run-record.js';
+} from './run-record.ts';
 export {
   DEFAULT_SPEND_DIRECTORY,
   MONTHLY_LIMIT_USD,
@@ -68,4 +68,4 @@ export {
   SpendLedger,
   type SpendEntry,
   type SpendUsage,
-} from './spend-ledger.js';
+} from './spend-ledger.ts';

@@ -114,6 +114,15 @@ export interface AllowlistEntry {
   isolation?: string;
 }
 
+/** One table of a library's schema, reviewed by itself. */
+export interface LibraryTable {
+  name: string;
+  /** As in `AllowlistEntry`: also for single columns. */
+  privileges: RolePrivileges;
+  /** Exactly these. None: no role but a superuser sees a row. */
+  policies: readonly ReplacementPolicy[];
+}
+
 /**
  * A schema whose tables a library creates and names (partitions by date, for one). Its tables
  * carry no tenant rules; in exchange the privileges on all of them are exact, there is no
@@ -126,8 +135,12 @@ export interface LibrarySchemaEntry {
   /** One exact schema name. */
   schema: string;
   reason: string;
-  /** On every table and view of the schema. A partition may also hold nothing. */
-  tables: RolePrivileges;
+  /**
+   * On every table and view of the schema; a partition may also hold nothing. Or, where the tables
+   * are known, the closed list of them: each is there, with row-level security enabled and forced,
+   * and nothing else is.
+   */
+  tables: RolePrivileges | readonly LibraryTable[];
   /** On every sequence of the schema: `USAGE` or nothing. */
   sequences: RolePrivileges;
 }
@@ -135,7 +148,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 2;
+export const MIN_TENANT_TABLES: number = 3;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -319,15 +332,67 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     ],
     privileges: {
       app_runtime: ['SELECT', 'INSERT', 'UPDATE(status,version,updated_at)'],
-      app_auth: ['SELECT'],
+      app_auth: ['SELECT(id,tenant_id,user_id,type,status)'],
     },
   },
 ];
+
+/** Of every row: what is looked up here is what says who the person is. */
+const PRE_LOGIN_ROWS: ReplacementPolicy = {
+  name: 'pre_login',
+  roles: ['app_auth'],
+  command: 'ALL',
+  permissive: true,
+  using: 'true',
+  check: 'true',
+};
+const libraryTable = (name: string, app_auth: readonly string[]): LibraryTable => ({
+  name,
+  privileges: { app_runtime: [], app_auth },
+  policies: app_auth.length > 0 ? [PRE_LOGIN_ROWS] : [],
+});
+
+/** The tables of the authentication library: credentials and sessions (ADR-0026). */
+const AUTH_LIBRARY: LibrarySchemaEntry = {
+  kind: 'library-schema',
+  schema: 'auth',
+  reason:
+    'Password hashes and sessions, kept by the authentication library: the pre-login role alone ' +
+    'reaches them, with what the adapter of packages/identity does and no more. No business data',
+  tables: [
+    libraryTable('user', ['SELECT', 'INSERT', 'DELETE']),
+    libraryTable('account', ['SELECT', 'INSERT']),
+    libraryTable('session', ['SELECT', 'INSERT', 'UPDATE("updatedAt")', 'DELETE']),
+    // The library expects the table; nothing that is switched on uses it.
+    libraryTable('verification', []),
+  ],
+  sequences: { app_runtime: [], app_auth: [] },
+};
+
+/**
+ * A tenant table with the tenant policy, listed for its privileges: the gate judges those exactly
+ * only where an entry says them.
+ */
+const ORG_NODE: AllowlistEntry = {
+  object: 'app.org_node',
+  exempts: ['policy-exact'],
+  reason:
+    'The tenant policy and no other. app_runtime adds nodes and renames or archives them; it never ' +
+    'deletes one, and cannot move one or change its type until the tree service comes with its ' +
+    'own review. app_auth has nothing here',
+  replacement: [tenantPolicy('tenant_id')],
+  privileges: {
+    app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,status,version,updated_at)'],
+    app_auth: [],
+  },
+};
 
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
   ...PRE_LOGIN,
+  AUTH_LIBRARY,
+  ORG_NODE,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),

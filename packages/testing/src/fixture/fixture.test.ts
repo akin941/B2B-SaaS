@@ -242,6 +242,13 @@ describe.each(fixture.tenants)('content of $key', (tenant) => {
   });
 });
 
+// The two interface languages, which the database holds a tenant to (`tenant_locale_check`).
+describe('tenant locales', () => {
+  it('are among the two the database accepts', () => {
+    expect(fixture.tenants.filter(({ locale }) => !['tr', 'en'].includes(locale))).toEqual([]);
+  });
+});
+
 describe('cross-tenant users', () => {
   const membershipsOf = (email: string) => {
     const user = fixture.users.find((u) => u.email === email);

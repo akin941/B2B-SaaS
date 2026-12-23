@@ -7,6 +7,7 @@ import { AppError, newId, UserId } from '@aibos/contracts';
 import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
 import { sql, type ColumnType } from 'kysely';
 import { z } from 'zod';
+import type { Credential, VerifiedSession } from './auth-port.ts';
 import { invalid, isUniqueViolation } from './errors.ts';
 
 export type UserStatus = 'active' | 'disabled';
@@ -40,6 +41,7 @@ export interface Identity {
   readonly subject: string;
 }
 
+const OUTSIDE_ASCII = /[^ -~]/;
 const Email = z.email().max(320);
 const DisplayName = z.string().trim().min(1).max(200);
 const IdentityInput = z.strictObject({
@@ -57,8 +59,14 @@ const IdentityInput = z.strictObject({
  * @throws AppError VALIDATION_FAILED
  */
 export function normalizeEmail(email: string): string {
-  if (/[^ -~]/.test(email)) throw invalid('email');
+  if (OUTSIDE_ASCII.test(email)) throw invalid('email');
   return email.trim().toLowerCase();
+}
+
+/** The stored spelling of what is an address at all; `undefined` for anything else. */
+export function parseEmail(email: unknown): string | undefined {
+  if (typeof email !== 'string' || OUTSIDE_ASCII.test(email)) return undefined;
+  return Email.safeParse(normalizeEmail(email)).data;
 }
 
 const COLUMNS = ['id', 'email', 'display_name', 'status', 'version'] as const;
@@ -96,48 +104,95 @@ export async function findUserByEmail(tx: AuthTx, email: string): Promise<User |
   return row && toUser(row);
 }
 
-/** @throws AppError VALIDATION_FAILED, or CONFLICT where the address is taken in any letter case */
-export async function createUser(
-  tx: AuthTx,
-  input: { readonly email: string; readonly displayName: string },
-): Promise<User> {
-  const email = Email.safeParse(normalizeEmail(input.email));
-  if (!email.success) throw invalid('email');
+/**
+ * Who a session belongs to, asked again on every request. Never makes a person: an identity that
+ * nobody has is nobody.
+ */
+export async function resolveUser(db: AuthDb, session: VerifiedSession): Promise<UserId | null> {
+  const { issuer, subject } = session;
+  const user = await db.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
+  return user?.status === 'active' ? user.id : null;
+}
+
+export interface NewUser {
+  readonly email: string;
+  readonly displayName: string;
+}
+
+/** @throws AppError VALIDATION_FAILED */
+export function checkedUser(input: NewUser): NewUser {
+  const email = parseEmail(input.email);
+  if (email === undefined) throw invalid('email');
   const displayName = DisplayName.safeParse(input.displayName);
   if (!displayName.success) throw invalid('displayName');
+  return { email, displayName: displayName.data };
+}
+
+/** What is stored of a credential, if it is one for this address. */
+function identityFor({ issuer, subject, email }: Credential, address: string): Identity {
+  const identity = IdentityInput.safeParse({ issuer, subject });
+  if (!identity.success) throw invalid('identity');
+  if (parseEmail(email) !== address) throw invalid('email');
+  return identity.data;
+}
+
+/**
+ * Without a credential the person cannot sign in until `finishUser` gives them one. With it, person
+ * and identity are one statement: there is never one without the other.
+ *
+ * @throws AppError VALIDATION_FAILED, also for a credential of another address; CONFLICT where the
+ * address is taken in any letter case, or the identity
+ */
+export async function createUser(
+  tx: AuthTx,
+  input: NewUser & { readonly credential?: Credential },
+): Promise<User> {
+  const { email, displayName } = checkedUser(input);
+  const identity = input.credential && identityFor(input.credential, email);
   const row = await users(tx)
     .insertInto('app.app_user')
     .values({
       id: newId(),
-      email: email.data,
-      display_name: displayName.data,
+      email,
+      display_name: displayName,
       status: 'active',
-      auth_issuer: null,
-      auth_subject: null,
+      auth_issuer: identity?.issuer ?? null,
+      auth_subject: identity?.subject ?? null,
       version: 1,
     })
     .onConflict((conflict) => conflict.column('email').doNothing())
     .returning(COLUMNS)
-    .executeTakeFirst();
+    .executeTakeFirst()
+    .catch((error: unknown) => {
+      throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
+    });
   if (!row) throw new AppError('CONFLICT', { field: 'email' });
   return toUser(row);
 }
 
 /**
- * Says how a person who has no identity yet signs in. One that is there is never replaced.
+ * Says how a person who has no identity yet signs in. One that is there is never replaced, and a
+ * credential for another address is nobody's here: whoever knows its password would become this
+ * person. For `finishUser` alone, so not among the exports of the package.
  *
- * @throws AppError VALIDATION_FAILED; NOT_FOUND for the person; CONFLICT where the person has an
- * identity already, or the identity a person
+ * @throws AppError VALIDATION_FAILED, also for a credential of another address; NOT_FOUND for the
+ * person; CONFLICT where the person has an identity already, or the identity a person
  */
-export async function linkIdentity(db: AuthDb, userId: UserId, identity: Identity): Promise<User> {
-  const parsed = IdentityInput.safeParse(identity);
-  if (!parsed.success) throw invalid('identity');
+export async function linkIdentity(
+  db: AuthDb,
+  userId: UserId,
+  credential: Credential,
+): Promise<User> {
   return db.withUserTx(userId, async (tx) => {
+    const person = await findSignIn(tx, userId);
+    if (!person) throw new AppError('NOT_FOUND');
+    // The address of a person never changes (ADR-0025).
+    const identity = identityFor(credential, person.email);
     const row = await users(tx)
       .updateTable('app.app_user')
       .set((eb) => ({
-        auth_issuer: parsed.data.issuer,
-        auth_subject: parsed.data.subject,
+        auth_issuer: identity.issuer,
+        auth_subject: identity.subject,
         version: eb('version', '+', 1),
         updated_at: sql`now()`,
       }))
@@ -149,14 +204,32 @@ export async function linkIdentity(db: AuthDb, userId: UserId, identity: Identit
         throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
       });
     if (row) return toUser(row);
-    throw (await exists(tx, userId))
-      ? new AppError('CONFLICT', { field: 'userId' })
-      : new AppError('NOT_FOUND');
+    throw new AppError('CONFLICT', { field: 'userId' });
   });
 }
 
-/** @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND */
-export async function setUserStatus(
+/** How a person signs in, and whether they may. */
+export async function findSignIn(
+  tx: AuthTx,
+  userId: UserId,
+): Promise<
+  | { readonly email: string; readonly status: UserStatus; readonly subject: string | null }
+  | undefined
+> {
+  const row = await users(tx)
+    .selectFrom('app.app_user')
+    .select(['email', 'status', 'auth_subject'])
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  return row && { email: row.email, status: row.status, subject: row.auth_subject };
+}
+
+/**
+ * The change alone: `setUserStatus` ends the sessions as well, and is what other packages get.
+ *
+ * @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND
+ */
+export async function changeStatus(
   db: AuthDb,
   userId: UserId,
   expectedVersion: number,

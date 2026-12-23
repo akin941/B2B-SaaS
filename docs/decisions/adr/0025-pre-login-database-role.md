@@ -18,7 +18,7 @@ A1-01'in güvenlik incelemesi ayrıca şunu gösterdi: sorguyu metin parametresi
    | Nesne | `app_auth` |
    |---|---|
    | `app.app_user` | Herkeste `SELECT` ve `INSERT` (arama ve kayıt kimse adlandırılmadan yapılır); `UPDATE` yalnız transaction'ın açıldığı kişide ve yalnız `status, auth_issuer, auth_subject, version, updated_at` sütunlarında; `DELETE` yok |
-   | `app.membership` | `SELECT`, yalnız transaction'ın açıldığı kişinin satırları; yazma yok |
+   | `app.membership` | `id, tenant_id, user_id, type, status` sütunlarında `SELECT`, yalnız transaction'ın açıldığı kişinin satırları; yazma yok. Sonradan eklenen sütun, adıyla yetki verilene kadar okunamaz (A1-02b) |
    | `app.tenant` | `id, slug, name, locale, status` sütunlarında `SELECT`, yalnız o kişinin üyesi olduğu tenant'lar |
 
    Unutulan bir `WHERE` böylece kimseyi ya da yalnız adlandırılan kişiyi değiştirir. Kimlik (`id`) ve e-posta bu rolle değişmez: **e-posta değişikliği ileride ayrı bir yol gerektirir.** `app.app_user` yetkileri iki rolde de sütun sütundur; sonradan eklenen sütunu, yetkisi ve kapının listesi yazılana kadar kimse okuyamaz.
@@ -61,7 +61,7 @@ Askıya alınmış tenant kendini açamaz. **Askıya alma ve yeniden açma ayrı
 
 ### Diğer
 
-- `search_path` değeri şimdilik `pg_catalog, app, pg_temp`'tir; `auth` şemasını oluşturan A1-03 yalnız `packages/db/src/gate/auth-db.ts` içindeki `SEARCH_PATH` sabitini değiştirir.
+- `search_path` değeri `pg_catalog, app, auth, pg_temp`'tir (`packages/db/src/gate/auth-db.ts`, `SEARCH_PATH`). `auth` şemasındaki yetkiler: [ADR-0026](0026-auth-trial-result.md).
 
 ## Uygulama notları
 

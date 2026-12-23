@@ -42,6 +42,9 @@ describe('classify-critical', () => {
     ['packages/audit/src/index.ts', 'packages/audit/**'],
     ['packages/events/src/index.ts', 'packages/events/**'],
     ['packages/organization/src/index.ts', 'packages/organization/**'],
+    // The only proof that the database holds the shape of the tree: the leak gate does not.
+    ['packages/organization/test/org-node.db.test.ts', 'packages/organization/**'],
+    ['packages/organization/migrations/20261223100000_org_node.sql', '**/migrations/**'],
     ['packages/registry/src/index.ts', 'packages/registry/**'],
     ['packages/contracts/src/context.ts', 'packages/contracts/src/context.*'],
     ['packages/testing/src/index.ts', 'packages/testing/**'],
@@ -86,6 +89,7 @@ describe('classify-critical', () => {
     ['packages/db/src/.gitignore', '**/.gitignore'],
     ['.gitleaksignore', '**/.gitleaksignore'],
     ['modules/crm/.gitleaks.toml', '**/.gitleaks.toml'],
+    ['scripts/dev/seed.ts', 'scripts/dev/**'],
     ['scripts/ci/secret-rules.toml', 'scripts/ci/**'],
     ['scripts/ci/secret-allowlist.txt', 'scripts/ci/**'],
     ['scripts/ci/license-allowlist.json', 'scripts/ci/**'],

@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./better-auth": "./src/better-auth/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -13,13 +14,15 @@
     "test:db": "vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
+    "better-auth": "1.7.31",
     "kysely": "0.29.10",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@aibos/config": "workspace:*",
-    "@aibos/platform": "workspace:*"
+    "@aibos/platform": "workspace:*",
+    "@aibos/testing": "workspace:*"
   }
 }

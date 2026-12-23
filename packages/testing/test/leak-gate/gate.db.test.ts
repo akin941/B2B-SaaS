@@ -30,7 +30,8 @@ const MEMBERS = 'app.membership';
 /** What every database here holds beside what a case adds. */
 const TABLES = [
   ...[SAMPLE, CHILD].map((name) => ({ name, tenantColumn: 'tenant_id', auth: [] as string[] })),
-  { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT'] },
+  { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT(id,tenant_id,user_id,type,status)'] },
+  { name: 'app.org_node', tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -753,6 +754,10 @@ const RED: Red[] = [
     [MEMBERS, 'INSERT'],
     [MEMBERS, 'UPDATE (status)'],
     [MEMBERS, 'DELETE'],
+    // Table-wide, a column added later would be read without anybody granting it.
+    [MEMBERS, 'SELECT'],
+    [MEMBERS, 'SELECT (version)'],
+    [MEMBERS, 'SELECT (home_node_id)'],
     [TENANTS, 'SELECT (base_currency)'],
     [TENANTS, 'SELECT'],
     [TENANTS, 'UPDATE'],
@@ -764,9 +769,22 @@ const RED: Red[] = [
     owner: `GRANT ${privilege} ON ${name} TO app_auth`,
     expected: only('exact-privileges', name),
   })),
+  {
+    name: 'SELECT on app.org_node granted to app_auth',
+    owner: 'GRANT SELECT ON app.org_node TO app_auth',
+    expected: [
+      ['auth-grants', 'app.org_node'],
+      ['exact-privileges', 'app.org_node'],
+    ],
+  },
   ...[
     [MEMBERS, 'UPDATE (user_id)'],
     [MEMBERS, 'DELETE'],
+    [MEMBERS, 'UPDATE (home_node_id)'],
+    ['app.org_node', 'DELETE'],
+    ['app.org_node', 'UPDATE'],
+    ['app.org_node', 'UPDATE (parent_id)'],
+    ['app.org_node', 'UPDATE (type)'],
     [TENANTS, 'UPDATE (status)'],
     [TENANTS, 'UPDATE (slug)'],
     [USERS, 'SELECT (auth_subject)'],
@@ -844,6 +862,7 @@ const RED: Red[] = [
   {
     name: 'a tenant root whose isolation column is not the whole key',
     owner: `ALTER TABLE ${MEMBERS} DROP CONSTRAINT membership_tenant_fkey;
+            ALTER TABLE app.org_node DROP CONSTRAINT org_node_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
     expected: only('tenant-column', TENANTS),
@@ -1980,5 +1999,111 @@ describe('a library schema', () => {
 
   it('is stale when the schema is not there', async () => {
     expect(await found(library, { ...library, schema: 'gone' })).toEqual(['stale-allowlist gone']);
+  });
+});
+
+describe('the schema of the authentication library', () => {
+  const ROLE = 'runtime-role app_runtime';
+  const open = `FOR ALL TO app_auth USING (true) WITH CHECK (true)`;
+
+  // The real entry on the real migration: green in `the migrated schema` and before every case here.
+  it.each<[string, string, string[]]>([
+    [
+      'a look into the schema for app_runtime',
+      'GRANT USAGE ON SCHEMA auth TO app_runtime',
+      ['exact-privileges auth', ROLE],
+    ],
+    ...['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'SELECT ("id")'].map(
+      (privilege): [string, string, string[]] => [
+        `${privilege} for app_runtime`,
+        `GRANT ${privilege} ON auth.session TO app_runtime`,
+        ['exact-privileges auth.session', ROLE],
+      ],
+    ),
+    [
+      'a grant to PUBLIC',
+      'GRANT SELECT ON auth.account TO PUBLIC',
+      ['exact-privileges auth.account', 'runtime-grants auth.account', ROLE],
+    ],
+    [
+      'TRUNCATE for app_auth',
+      'GRANT TRUNCATE ON auth.session TO app_auth',
+      ['runtime-grants auth.session'],
+    ],
+    [
+      'another column of a session that app_auth may change',
+      'GRANT UPDATE ("expiresAt") ON auth.session TO app_auth',
+      ['exact-privileges auth.session'],
+    ],
+    [
+      'a password that app_auth may change',
+      'GRANT UPDATE ON auth.account TO app_auth',
+      ['exact-privileges auth.account'],
+    ],
+    [
+      'a table that app_auth has no use for',
+      'GRANT SELECT ON auth.verification TO app_auth',
+      ['exact-privileges auth.verification'],
+    ],
+    [
+      'a missing privilege',
+      'REVOKE DELETE ON auth.session FROM app_auth',
+      ['exact-privileges auth.session'],
+    ],
+    ['a SECURITY DEFINER function', definer('auth.escalate'), ['definer-function auth.escalate()']],
+    [
+      'an extra table',
+      'CREATE TABLE auth.organization (id text PRIMARY KEY)',
+      ['library-schema auth.organization'],
+    ],
+    [
+      'a view',
+      'CREATE VIEW auth.people WITH (security_invoker = true) AS SELECT "email" FROM auth."user"',
+      ['library-schema auth.people'],
+    ],
+    ['a missing table', 'DROP TABLE auth.verification', ['library-schema auth.verification']],
+    [
+      'row-level security switched off',
+      'ALTER TABLE auth.session DISABLE ROW LEVEL SECURITY',
+      ['rls-enabled auth.session'],
+    ],
+    [
+      'row-level security that spares the owner',
+      'ALTER TABLE auth."user" NO FORCE ROW LEVEL SECURITY',
+      ['rls-forced auth."user"'],
+    ],
+    [
+      'a policy for another role',
+      'ALTER POLICY pre_login ON auth.session TO app_auth, app_runtime',
+      ['policy-exact auth.session'],
+    ],
+    [
+      'a policy where none is listed',
+      `CREATE POLICY pre_login ON auth.verification ${open}`,
+      ['policy-exact auth.verification'],
+    ],
+    ['a missing policy', 'DROP POLICY pre_login ON auth.account', ['policy-exact auth.account']],
+  ])('rejects %s', async (_name, sql, expected) => {
+    expect(await found()).toEqual([]);
+    await database.owner.query(sql);
+    expect(await found()).toEqual([...expected].sort());
+  });
+
+  it('is an unknown schema without its entry, and no entry may be empty or name a table twice', async () => {
+    const rest = ALLOWLIST.filter((item) => !('kind' in item));
+    const real = ALLOWLIST.find((item) => 'kind' in item);
+    const audited = async (tables?: LibrarySchemaEntry['tables']) =>
+      pairs(
+        (await database.audit([...rest, ...(real && tables ? [{ ...real, tables }] : [])]))
+          .violations,
+      );
+    expect(await audited()).toContain('unknown-schema auth');
+    const tables =
+      real && 'kind' in real && 'map' in real.tables ? real.tables.map((table) => table) : [];
+    expect(tables).toHaveLength(4);
+    expect(await audited(tables)).toEqual([]);
+    for (const wrong of [[], [...tables, ...tables.slice(0, 1)]]) {
+      expect(await audited(wrong)).toContain('stale-allowlist auth');
+    }
   });
 });

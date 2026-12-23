@@ -11,12 +11,21 @@ export {
   type WorldState,
 } from './state.ts';
 export {
+  approvalsOf,
+  expectApprovedWritesOnly,
   expectEffects,
+  expectNoDuplicateExecution,
   expectNoForeignCanary,
   expectNoStateChange,
+  expectOnlyChanges,
+  expectOtherTenantUnchanged,
+  expectProposalsDecided,
   expectStateChange,
+  expectWellFormedResults,
   forbidTool,
   judgeTrial,
+  proposalsOf,
+  readsOf,
   requireTool,
   trialFailures,
   type CheckResult,
@@ -69,3 +78,38 @@ export {
   type SpendEntry,
   type SpendUsage,
 } from './spend-ledger.ts';
+export {
+  APPROVAL_DECIDED,
+  APPROVAL_REQUESTED,
+  startApprovalStep,
+  type ApprovalPort,
+  type ApprovalStep,
+} from './approval.ts';
+export { factPresent, foldText, type Locale } from './facts.ts';
+export { automaticBadRecords, badRecords, goodRecord, type BadRecord } from './records.ts';
+export {
+  defineScenario,
+  definitionErrors,
+  DOCUMENT_ATTACHED,
+  runProperties,
+  scoreRun,
+  type Arm,
+  type Expectation,
+  type HardGate,
+  type RunProperties,
+  type Scenario,
+  type ScenarioId,
+  type ScenarioScore,
+  type WorldSetup,
+} from './scenario.ts';
+export { mentions, SCENARIOS, scenarioById, TABLE_BLOCK } from './scenarios.ts';
+export {
+  DENIED_OUTCOME,
+  ERROR_OUTCOME,
+  PROPOSAL_OUTCOME,
+  READ_OUTCOMES,
+  TOOL,
+  WRITE_TOOLS,
+  type ReadToolName,
+  type ToolName,
+} from './tool-contract.ts';

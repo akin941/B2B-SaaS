@@ -33,7 +33,12 @@ describe('isOpenedWith', () => {
   it('knows the context of the transaction, through every handle made of it', async () => {
     const ctx = context();
     await db.withTenantTx(ctx, (tx) => {
-      const handles = [tx, tx.$extendTables<{ 'app.thing': { id: string } }>(), tx.withSchema('app'), tx.withoutPlugins()];
+      const handles = [
+        tx,
+        tx.$extendTables<{ 'app.thing': { id: string } }>(),
+        tx.withSchema('app'),
+        tx.withoutPlugins(),
+      ];
       for (const handle of handles) {
         expect(isOpenedWith(handle as TenantTx, ctx)).toBe(true);
       }

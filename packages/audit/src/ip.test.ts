@@ -16,6 +16,9 @@ describe('clientIpPrefix', () => {
     ['::ffff:203.0.113.77', '203.0.113.0/24'],
     ['::FFFF:cb00:714d', '203.0.113.0/24'],
     ['0:0:0:0:0:ffff:203.0.113.77', '203.0.113.0/24'],
+    // 6to4: the IPv4 address is in the second and third group.
+    ['2002:cb00:714d::1', '203.0.113.0/24'],
+    ['2002:CB00:714D:1:2:3:4:5', '203.0.113.0/24'],
   ])('keeps the network of %s', (address, prefix) => {
     expect(clientIpPrefix(address)).toBe(prefix);
   });

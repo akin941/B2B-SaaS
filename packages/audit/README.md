@@ -9,20 +9,29 @@ Değiştirilemez iz. İki tablo, ikisi de append-only:
 
 ## Kullanım
 
-- `recordAudit(tx, ctx, entry)` **değişikliğin kendi transaction'ında** çağrılır ve `await` edilir. Tenant, aktör, adına hareket edilen kişi ve istek kimliği `ctx`'ten gelir; `entry`'de bu alanlar yoktur ve verilirse reddedilir. Yazılamazsa (geçersiz girdi dahil) transaction düşer: çağıran hatayı yutsa da hiçbir şey commit edilmez.
+- `recordAudit(tx, ctx, entry)` **değişikliğin kendi transaction'ında** çağrılır ve `await` edilir. `ctx`, o transaction'ın açıldığı **nesnenin kendisi** olmalıdır (`isOpenedWith`): kopya, başka bir isteğin context'i ve kapanmış transaction `AuditEntryError` (`context`) ile reddedilir ve hiçbir şey commit edilmez. Tenant, aktör, adına hareket edilen kişi ve istek kimliği `ctx`'ten gelir; `entry`'de bu alanlar yoktur ve verilirse reddedilir. Yazılamazsa (geçersiz girdi dahil) transaction düşer: çağıran hatayı yutsa da hiçbir şey commit edilmez.
 - `recordDenied(db, ctx, entry, failed)` kendi transaction'ını açar, hiçbir zaman reddetmez; açık bir transaction içinden çağrılmaz.
-- `diffFields(before, after, spec)`: `spec` **her** alanı `normal`, `sensitive` (yalnız "değişti") veya `secret` (hiç yok) olarak sınıflandırır; sınıflandırılmamış alan hatadır. 500 karakterden uzun değer uzunluk ve SHA-256 olur.
-- **İçerik (prompt, yanıt, belge, not) audit değeri olmaz;** `contentRefs` ile kimliği yazılır. `reason` serbest metin değil, koddur.
-- Sınırlar: en çok 100 alan değişikliği, 100 referans, ikisi birlikte 64 KiB; aşılırsa `AuditEntryError` (`too-large`), kesme yoktur.
-- `client_ip_prefix` yalnız ağdır (IPv4 /24, IPv6 /48); tam adres sütuna sığmaz (check). Bilinmeyen e-postayla başarısız girişte adres hiçbir biçimde saklanmaz.
+- `diffFields(before, after, spec)`: `spec` **her** alanı `normal`, `sensitive` (yalnız "değişti") veya `secret` (hiç yok) olarak sınıflandırır; sınıflandırılmamış alan hatadır. `normal` alan yalnız skaler veya skaler listesi olabilir (nesne, içinde sır saklayabilir: `unsupported-value`). 500 karakterden uzun değer uzunluk ve SHA-256 olur.
+- **İçerik (prompt, yanıt, belge, not) audit değeri olmaz;** `contentRefs` ile kimliği yazılır. `reason` küçük harfli bir kod veya izin adıdır, `idempotencyKey` bir kimliktir (harf, rakam, `_ : -`); serbest metin ve adres reddedilir.
+- Sınırlar: her değer en çok 500 karakter (elle kurulan `fieldChanges` dahil), en çok 100 alan değişikliği, 100 referans, ikisi birlikte 64 KiB; aşılırsa `AuditEntryError` (`too-large`), kesme yoktur.
+- `client_ip_prefix` yalnız ağdır (IPv4 /24, IPv6 /48; IPv4-mapped ve 6to4 adreslerde içindeki IPv4'ün /24'ü); tam adres sütuna sığmaz (check). Bilinmeyen e-postayla başarısız girişte adres hiçbir biçimde saklanmaz.
 
 ## Append-only neyi durdurur, neyi durdurmaz
 
 `app_runtime` ve `app_auth`'un `UPDATE`, `DELETE`, `TRUNCATE` yetkisi yoktur. Arkasında her rol için trigger durur (`app.refuse_audit_change`): satıra ulaşan `UPDATE`/`DELETE` ve her `TRUNCATE` hata verir. `FORCE` RLS altında `app_owner` hiçbir satıra ulaşamaz (0 satır değişir).
 
+**Veritabanının zorladığı / zorlamadığı:** `occurred_at` veritabanınındır: `app_runtime`'ın o sütunda `INSERT` yetkisi yoktur. `actor_type`, `actor_id`, `on_behalf_of` ve `request_id`'yi veritabanı **zorlamaz**; onları `recordAudit` context'ten yazar (yukarıdaki kontrol). Transaction içinde kendi `INSERT`'ünü yazan kod kendi tenant'ında uydurma bir aktörle satır ekleyebilir.
+
 **Durdurmadıkları:**
 
 - Tablonun sahibi (`app_owner`, yani migration'lar) trigger'ı silebilir veya devre dışı bırakabilir, sonra satırı değiştirebilir.
 - Superuser trigger'ları devre dışı bırakabilir (`session_replication_role = replica` dahil).
-- `app_runtime` kendi tenant'ında **yeni** satır ekleyebilir: transaction içinde kod yazan biri uydurma bir olay (ör. başka bir aktör veya geçmiş bir `occurred_at`) ekleyebilir. `recordAudit` bunları bağlamdan ve veritabanı saatinden alır; veritabanı bunu zorlamaz.
 - Hash zinciri yoktur (DOMAIN_MODEL §8): silinen satır sonradan **tespit edilemez**.
+
+## Deployment: yalnız ileri
+
+Bu migration'lar çalıştıktan sonra eski sürüme dönülmez: eski migration seti reddedilir (`Applied migration is missing`), ve giriş öncesi havuzu (`createAuthDb`) olan eski bir süreç rol denetiminde kalır (`open-policy`: açılışta ve periyodik denetimde, varsayılan olarak bir dakika içinde). Yalnız `app_runtime` havuzu olan eski bir süreç bu denetimden geçer. Sıra: eski süreçleri durdur, migration'ları uygula, yeni sürümü başlat. Sorun çıkarsa **ileri onarım**: yeni bir migration ve yeni bir sürüm; uygulanan migration geri alınmaz ve değiştirilmez.
+
+## Açık owner kararları
+
+Henüz hiçbiri kurulmadı: audit saklama süresi (O-15); audit kaydı olan bir tenant'ın silinmesi (foreign key bugün engeller); `field_changes` içindeki kişisel verinin silinmesi/anonimleştirilmesi (kayıtlar değiştirilemez).

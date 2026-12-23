@@ -13,9 +13,32 @@ const spec: Record<string, FieldClass> = {
 
 describe('diffFields', () => {
   it('keeps only what changed, by name', () => {
-    const before = { name: 'a', note: 'same', at: new Date(0), tags: ['x', { b: 1, a: 2 }] };
-    const after = { name: 'b', note: 'same', at: new Date(0), tags: ['x', { a: 2, b: 1 }] };
+    const before = { name: 'a', note: 'same', at: new Date(0), tags: ['x', 'y'] };
+    const after = { name: 'b', note: 'same', at: new Date(0), tags: ['x', 'y'] };
     expect(diffFields(before, after, spec)).toEqual([{ field: 'name', old: 'a', new: 'b' }]);
+  });
+
+  it('compares a sensitive object by what it holds, whatever the order of its keys', () => {
+    const before = { phone: { b: 1, a: 2 } };
+    expect(diffFields(before, { phone: { a: 2, b: 1 } }, spec)).toEqual([]);
+    expect(diffFields(before, { phone: { a: 3, b: 1 } }, spec)).toEqual([
+      { field: 'phone', masked: true },
+    ]);
+  });
+
+  it.each([
+    ['an object', { apiKey: 'nested' }],
+    ['an object in a list', ['x', { apiKey: 'nested' }]],
+    ['a list in a list', [['x']]],
+  ])('refuses %s as the value of a normal field', (_, value) => {
+    for (const [before, after] of [
+      [{}, { name: value }],
+      [{ name: value }, {}],
+    ]) {
+      expect(() => diffFields(before as object, after as object, spec)).toThrow(
+        expect.objectContaining({ problem: 'unsupported-value' }),
+      );
+    }
   });
 
   it('reads a missing field, and a record that is not there, as null', () => {

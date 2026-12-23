@@ -51,6 +51,13 @@ function plain(value: unknown, field: string): Json {
   throw new AuditEntryError('unsupported-value', field);
 }
 
+/** A value that is kept: a scalar, or a list of scalars. An object could hide a secret. */
+function kept(value: Json, field: string): Json {
+  const flat = (item: Json) => item === null || typeof item !== 'object';
+  if (flat(value) || (Array.isArray(value) && value.every(flat))) return capped(value);
+  throw new AuditEntryError('unsupported-value', field);
+}
+
 function capped(value: Json): Json {
   const text = typeof value === 'string' ? value : JSON.stringify(value);
   if (text.length <= MAX_VALUE_CHARS) return value;
@@ -65,7 +72,8 @@ const read = (record: object | null, field: string): unknown =>
 /**
  * The fields that differ, by name. `before` is null for a new record, `after` for a removed one.
  * `spec` classifies every field that either has: one that it does not name is an error, so that a
- * column added later cannot end up in the audit by default. A missing field reads as null.
+ * column added later cannot end up in the audit by default. A missing field reads as null. A
+ * `normal` field holds a scalar or a list of scalars.
  *
  * @throws AuditEntryError
  */
@@ -88,7 +96,7 @@ export function diffFields(
     changes.push(
       kind === 'sensitive'
         ? { field, masked: true }
-        : { field, old: capped(old), new: capped(next) },
+        : { field, old: kept(old, field), new: kept(next, field) },
     );
   }
   if (changes.length > MAX_FIELD_CHANGES) {

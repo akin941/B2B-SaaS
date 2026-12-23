@@ -184,6 +184,14 @@ Sürücünün ortam değişkenleri (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, 
 
 Hata iletileri host, bağlantı metni ve sır içermez.
 
+## `isOpenedWith(tx, ctx)`
+
+Açık bir tenant transaction'ının **bu context nesnesiyle** açılıp açılmadığını söyler (`$extendTables` ile yapılan tanıtıcılar dahil); kopyada, başka bir context'te ve kapanmış transaction'da `false`. Audit, aktörü bununla transaction'a bağlar.
+
+## Audit migration'ları yalnız ileridir
+
+`20261224100000_audit_event.sql` ve `..100100_platform_audit_event.sql` uygulandıktan sonra eski migration seti reddedilir ve `append` policy'sini tanımayan eski bir `createAuthDb` süreci rol denetiminde kalır (açılışta ve en geç `recheckIntervalMs` sonra). Önce eski süreçler durur, sonra migration, sonra yeni sürüm; sorun yeni bir migration ile ileri onarılır ([audit README](../audit/README.md)).
+
 ## Sınırlar
 
 Kapı, süreç içindeki kötü niyetli koda karşı bir sandbox değildir: `pg`'yi kendisi açan kod buradan geçmez (lint ve sınır kuralı reddeder). `sql.lit` yalnız lint'te reddedilir; değeri kaçışlayarak metne yazar ve Kysely'nin JSON yardımcıları kullanır.

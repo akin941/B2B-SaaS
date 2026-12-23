@@ -4,6 +4,7 @@ import type { TenantTx } from '@aibos/db';
 import { z } from 'zod';
 import { AuditEntryError } from './diff.ts';
 import { clientIpPrefix } from './ip.ts';
+import { uuid } from './uuid.ts';
 
 export const PLATFORM_EVENTS = [
   'auth.sign_in',
@@ -48,8 +49,6 @@ export interface PlatformAuditPort {
 
 /** A transaction of the pre-login role: only its grants let the insert through. */
 export type PlatformAuditTx = Pick<TenantTx, '$extendTables'>;
-
-const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 
 /** Strict: there is no field for an e-mail address, a name or anything a person typed. */
 const Entry = z.strictObject({

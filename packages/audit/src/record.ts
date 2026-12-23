@@ -5,7 +5,8 @@
 import { newId, type Actor, type TenantContext } from '@aibos/contracts';
 import { isOpenedWith, type Db, type TenantTx } from '@aibos/db';
 import { z } from 'zod';
-import { AuditEntryError, MAX_FIELD_CHANGES, type FieldChange } from './diff.ts';
+import { AuditEntryError, MAX_FIELD_CHANGES, MAX_VALUE_CHARS, type FieldChange } from './diff.ts';
+import { uuid } from './uuid.ts';
 
 export const MAX_CONTENT_REFS = 100;
 /** Of `fieldChanges` and `contentRefs` together, as JSON. */
@@ -17,22 +18,30 @@ export interface AuditEntry {
   readonly resourceType: string;
   readonly resourceId?: string;
   readonly outcome: 'succeeded' | 'denied' | 'failed';
-  /** A code or a permission, never free text. */
+  /** A code or a permission in lower case: no free text, no address. */
   readonly reason?: string;
   /** As `diffFields` makes them. */
   readonly fieldChanges?: readonly FieldChange[];
   /** Content is referred to, never copied: a prompt, an answer, a document, a note. */
   readonly contentRefs?: readonly { readonly type: string; readonly id: string }[];
+  /** An id: letters, digits, `_`, `:` and `-`. */
   readonly idempotencyKey?: string;
 }
 
 /** A name or code of ours: no space, so no sentence. */
 const code = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:/-]{0,199}$/);
-const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+
+const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+/** What `diffFields` makes of a value: never an object that could carry anything under its keys. */
+const value = z.union([
+  scalar,
+  z.array(scalar),
+  z.strictObject({ length: z.int().positive(), sha256: z.string().regex(/^[0-9a-f]{64}$/) }),
+]);
 
 const Change = z.union([
   z.strictObject({ field: z.string().min(1).max(200), masked: z.literal(true) }),
-  z.strictObject({ field: z.string().min(1).max(200), old: z.json(), new: z.json() }),
+  z.strictObject({ field: z.string().min(1).max(200), old: value, new: value }),
 ]);
 
 const Entry = z.strictObject({
@@ -41,13 +50,19 @@ const Entry = z.strictObject({
   resourceType: code,
   resourceId: uuid.optional(),
   outcome: z.enum(['succeeded', 'denied', 'failed']),
-  reason: code.optional(),
+  reason: z
+    .string()
+    .regex(/^[a-z][a-z0-9_.-]{0,99}$/)
+    .optional(),
   fieldChanges: z.array(Change).max(MAX_FIELD_CHANGES).optional(),
   contentRefs: z
     .array(z.strictObject({ type: code, id: uuid }))
     .max(MAX_CONTENT_REFS)
     .optional(),
-  idempotencyKey: z.string().min(1).max(200).optional(),
+  idempotencyKey: z
+    .string()
+    .regex(/^[A-Za-z0-9_:-]{1,128}$/)
+    .optional(),
 });
 
 // A type, not an interface: Kysely wants an index signature.
@@ -88,6 +103,16 @@ function checked(entry: AuditEntry) {
     const where = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.code}`);
     const large = parsed.error.issues.some((issue) => issue.code === 'too_big');
     throw new AuditEntryError(large ? 'too-large' : 'invalid', where.slice(0, 5).join(', '));
+  }
+  for (const change of parsed.data.fieldChanges ?? []) {
+    if ('masked' in change) continue;
+    for (const each of [change.old, change.new]) {
+      const text = typeof each === 'string' ? each : JSON.stringify(each);
+      // Refused, not cut: `diffFields` has replaced a long value by its digest already.
+      if (text.length > MAX_VALUE_CHARS) {
+        throw new AuditEntryError('too-large', `a value of ${change.field}`);
+      }
+    }
   }
   const field_changes = JSON.stringify(parsed.data.fieldChanges ?? []);
   const content_refs = JSON.stringify(parsed.data.contentRefs ?? []);

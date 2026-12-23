@@ -14,7 +14,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   AuditEntryError,
   diffFields,
-  MAX_ENTRY_BYTES,
   recordAudit,
   recordDenied,
   recordPlatformAudit,
@@ -236,6 +235,94 @@ describe('the time of an event', () => {
   );
 });
 
+// What the leak gate does not look at.
+describe('the shape of the tables', () => {
+  const ofAudit = "c.relnamespace = 'app'::regnamespace AND c.relname LIKE '%audit_event'";
+  const persistence = async () =>
+    (
+      await superuser.query<Record<string, string>>(
+        `SELECT c.relname::text AS table, c.relpersistence::text AS kept FROM pg_class c
+         WHERE ${ofAudit} AND c.relkind = 'r' ORDER BY 1`,
+      )
+    ).rows;
+  const defaults = async () =>
+    (
+      await superuser.query<Record<string, string>>(
+        `SELECT c.relname || '.' || a.attname AS column, pg_get_expr(d.adbin, d.adrelid) AS value
+         FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid
+         JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+         WHERE ${ofAudit} ORDER BY 1`,
+      )
+    ).rows;
+  const checks = async () =>
+    (
+      await superuser.query<{ name: string; definition: string; valid: boolean }>(
+        `SELECT k.conname::text AS name, pg_get_constraintdef(k.oid) AS definition,
+                k.convalidated AS valid
+         FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+         WHERE ${ofAudit} AND k.contype = 'c' ORDER BY 1`,
+      )
+    ).rows;
+
+  it('is permanent: neither table is unlogged or temporary', async () => {
+    expect(await persistence()).toEqual([
+      { table: 'audit_event', kept: 'p' },
+      { table: 'platform_audit_event', kept: 'p' },
+    ]);
+  });
+
+  it('has exactly these defaults', async () => {
+    expect(await defaults()).toEqual([
+      { column: 'audit_event.content_refs', value: "'[]'::jsonb" },
+      { column: 'audit_event.field_changes', value: "'[]'::jsonb" },
+      { column: 'audit_event.occurred_at', value: 'clock_timestamp()' },
+      { column: 'platform_audit_event.occurred_at', value: 'clock_timestamp()' },
+    ]);
+  });
+
+  it('has exactly these check constraints, each validated', async () => {
+    const rows = await checks();
+    expect(rows.every(({ valid }) => valid)).toBe(true);
+    expect(rows.map(({ name, definition }) => `${name} ${definition}`)).toMatchInlineSnapshot(`
+      [
+        "audit_event_action_key_check CHECK ((action_key <> ''::text))",
+        "audit_event_action_version_check CHECK ((action_version > 0))",
+        "audit_event_actor_id_check CHECK ((actor_id <> ''::text))",
+        "audit_event_actor_type_check CHECK ((actor_type = ANY (ARRAY['human'::text, 'agent'::text, 'system'::text, 'support'::text])))",
+        "audit_event_content_refs_check CHECK ((jsonb_typeof(content_refs) = 'array'::text))",
+        "audit_event_field_changes_check CHECK ((jsonb_typeof(field_changes) = 'array'::text))",
+        "audit_event_outcome_check CHECK ((outcome = ANY (ARRAY['succeeded'::text, 'denied'::text, 'failed'::text])))",
+        "audit_event_resource_type_check CHECK ((resource_type <> ''::text))",
+        "platform_audit_event_client_ip_prefix_check CHECK ((masklen((client_ip_prefix)::inet) =
+      CASE family((client_ip_prefix)::inet)
+          WHEN 4 THEN 24
+          ELSE 48
+      END))",
+        "platform_audit_event_event_key_check CHECK ((event_key ~ '^[a-z][a-z_.]{0,62}$'::text))",
+        "platform_audit_event_outcome_check CHECK ((outcome = ANY (ARRAY['requested'::text, 'succeeded'::text, 'failed'::text, 'denied'::text])))",
+        "platform_audit_event_reason_code_check CHECK ((reason_code ~ '^[a-z][a-z_]{0,62}$'::text))",
+      ]
+    `);
+  });
+
+  // Red control: each of the three readings changes with what it is there to notice.
+  it('would see an unlogged table, a lost default and a lost constraint', async () => {
+    const before = [await persistence(), await defaults(), await checks()];
+    await superuser.query('BEGIN');
+    try {
+      await superuser.query(
+        `ALTER TABLE app.platform_audit_event SET UNLOGGED;
+         ALTER TABLE app.audit_event ALTER occurred_at DROP DEFAULT;
+         ALTER TABLE app.audit_event DROP CONSTRAINT audit_event_outcome_check`,
+      );
+      const after = [await persistence(), await defaults(), await checks()];
+      for (const [i, reading] of after.entries()) expect(reading).not.toEqual(before[i]);
+    } finally {
+      await superuser.query('ROLLBACK');
+    }
+  });
+});
+
 describe('the grants', () => {
   it('are what the catalog says, and no more', async () => {
     const { rows } = await superuser.query<Record<string, string>>(
@@ -426,7 +513,10 @@ describe('recordAudit', () => {
 
   it.each<[string, Partial<AuditEntry>]>([
     ['an entry that is not acceptable', { actionKey: 'free text is not a key' }],
-    ['a row that the database refuses', { idempotencyKey: '\u0000' }],
+    [
+      'a row that the database refuses',
+      { fieldChanges: [{ field: 'f', old: '\u0000', new: null }] },
+    ],
   ])('commits no change where its event cannot be written: %s', async (_, change) => {
     const tenant = await newTenant();
     for (const swallowed of [false, true]) {
@@ -459,12 +549,34 @@ describe('recordAudit', () => {
     ],
     [
       'too many bytes',
-      { fieldChanges: [{ field: 'f', old: 'x'.repeat(MAX_ENTRY_BYTES), new: null }] },
+      {
+        fieldChanges: Array.from({ length: 100 }, (_, i) => ({
+          ...{ field: `f${String(i)}`, old: 'ü'.repeat(500), new: null },
+        })),
+      },
     ],
+    ['a long value', { fieldChanges: [{ field: 'f', old: 'x'.repeat(501), new: null }] }],
+    ['a long list', { fieldChanges: [{ field: 'f', old: null, new: Array<number>(251).fill(1) }] }],
   ])('refuses %s with a typed error, and cuts nothing', async (_, change) => {
     const tenant = await newTenant();
     const call = db.withTenantTx(tenant.ctx, (tx) => recordAudit(tx, tenant.ctx, entry(change)));
     await expect(call).rejects.toMatchObject({ name: 'AuditEntryError', problem: 'too-large' });
+    expect(await events(tenant.id)).toEqual([]);
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['an object as a value', { fieldChanges: [{ field: 'f', old: { apiKey: 'x' }, new: null }] }],
+    ['an object in a list', { fieldChanges: [{ field: 'f', old: null, new: [{ a: 1 }] }] }],
+    ['a reason in words', { reason: 'wrong password' }],
+    ['an address as a reason', { reason: 'someone@example.test' }],
+    ['an IP address as a reason', { reason: '203.0.113.7' }],
+    ['an address as an idempotency key', { idempotencyKey: 'someone@example.test' }],
+    ['words as an idempotency key', { idempotencyKey: 'two words' }],
+    ['a long idempotency key', { idempotencyKey: 'x'.repeat(129) }],
+  ])('refuses %s', async (_, change) => {
+    const tenant = await newTenant();
+    const call = db.withTenantTx(tenant.ctx, (tx) => recordAudit(tx, tenant.ctx, entry(change)));
+    await expect(call).rejects.toMatchObject({ name: 'AuditEntryError', problem: 'invalid' });
     expect(await events(tenant.id)).toEqual([]);
   });
 

@@ -1,0 +1,82 @@
+/**
+ * Runs ESLint with the repository's configuration on a scratch copy: a server that could listen
+ * beside the guard is made in apps/server/src/http/server.ts and nowhere else.
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { lintFiles } from './lint-fixture.ts';
+
+const scratch = mkdtempSync(join(tmpdir(), 'eslint-server-'));
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const IMPORTS = 'no-restricted-imports';
+const SYNTAX = 'no-restricted-syntax';
+
+const imported = (module: string, what = 'createServer') =>
+  `import { ${what} } from '${module}';\nexport const x = ${what};\n`;
+const whole = (module: string) => `import * as m from '${module}';\nexport const x = m;\n`;
+
+const RED: [title: string, rule: string, code: string][] = [
+  ['fastify', IMPORTS, "import Fastify from 'fastify';\nexport const app = Fastify;\n"],
+  ['a re-export of fastify', IMPORTS, "export { fastify } from 'fastify';\n"],
+  ['node:http', IMPORTS, imported('node:http')],
+  ['http', IMPORTS, whole('http')],
+  ['node:https', IMPORTS, imported('node:https')],
+  ['node:http2', IMPORTS, imported('node:http2', 'createSecureServer')],
+  ['a server of node:net', IMPORTS, imported('node:net')],
+  ['the Server of net', IMPORTS, imported('net', 'Server')],
+  ['the whole of node:net', IMPORTS, whole('node:net')],
+  ['import() of fastify', SYNTAX, "export const load = () => import('fastify');\n"],
+  ['require of node:http', SYNTAX, "export const x: unknown = require('node:http');\n"],
+  // The loaders stay refused where this rule replaces the one that refuses them.
+  ['node:vm, as before', IMPORTS, whole('node:vm')],
+];
+
+const path = (index: number) => `apps/server/src/red${String(index)}.ts`;
+const GREEN: [file: string, code: string][] = [
+  [
+    'apps/server/src/http/server.ts',
+    "import Fastify from 'fastify';\nexport const app = Fastify;\n",
+  ],
+  ['apps/server/src/green.ts', imported('node:net', 'isIP')],
+  ['apps/server/src/http/green.test.ts', imported('node:net', 'connect')],
+  ['apps/server/test/green.ts', imported('node:net')],
+];
+
+describe('the imports of a server', () => {
+  let found: Map<string, string[]>;
+  beforeAll(() => {
+    const files = new Map([
+      ...RED.map(([, , code], index): [string, string] => [path(index), code]),
+      ['apps/server/src/http/other.ts', imported('node:http')],
+      ['packages/red/src/index.ts', imported('node:http')],
+      ['modules/red/src/index.ts', "import Fastify from 'fastify';\nexport const a = Fastify;\n"],
+      ...GREEN,
+    ]);
+    found = lintFiles(scratch, files);
+  }, 120_000);
+
+  it.each(RED.map(([title, rule], index) => [title, rule, path(index)]))(
+    'refuses %s',
+    (_, rule, file) => {
+      expect(found.get(file)).toContain(rule);
+    },
+  );
+
+  it.each([
+    'apps/server/src/http/other.ts',
+    'packages/red/src/index.ts',
+    'modules/red/src/index.ts',
+  ])('refuses it in %s', (file) => {
+    expect(found.get(file)).toContain(IMPORTS);
+  });
+
+  it.each(GREEN.map(([file]) => file))('lets %s be', (file) => {
+    const rules = found.get(file) ?? [];
+    expect(rules.filter((rule) => rule === IMPORTS || rule === SYNTAX)).toEqual([]);
+  });
+});

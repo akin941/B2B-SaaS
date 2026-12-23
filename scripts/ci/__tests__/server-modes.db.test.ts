@@ -2,10 +2,19 @@
  * The server as a process of its own: what each mode starts with, what it refuses, and how it ends.
  */
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   createScratchDatabase,
   localConnection,
@@ -223,8 +232,13 @@ describe('api', () => {
     ],
     [
       'trusting every address',
-      () => ({ ...apiEnv(scratch.name), HTTP_TRUSTED_PROXIES: '0.0.0.0/0' }),
+      () => ({ ...apiEnv(scratch.name), HTTP_TRUSTED_PROXIES: '0.0.0.0/1,128.0.0.0/1' }),
       /HTTP_TRUSTED_PROXIES is not valid/,
+    ],
+    [
+      'with a handler margin that the wait for a connection fills',
+      () => ({ ...apiEnv(scratch.name), HTTP_HANDLER_MARGIN_MS: '10000' }),
+      /HTTP_HANDLER_MARGIN_MS is not valid/,
     ],
   ])('does not start %s: exit code 1', async (_, env, message) => {
     const server = start(['api'], env());
@@ -234,20 +248,67 @@ describe('api', () => {
     expectNoSecret(server.output());
   });
 
-  it('starts beside an owner secret that it cannot read', async () => {
+  /** Opens the pipe for writing without waiting: that works only once somebody reads it. */
+  const reader = (): number | undefined => {
+    try {
+      return openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENXIO') return undefined;
+      throw error;
+    }
+  };
+
+  it('starts beside an owner secret that it does not open', async () => {
     for (const file of [pipe, join(directory, 'absent')]) {
       const server = start(['api'], { ...apiEnv(scratch.name), DB_OWNER_PASSWORD_FILE: file });
       await server.listening();
+      expect(reader()).toBeUndefined();
       server.signal('SIGTERM');
       expect(await server.ended).toBe(0);
     }
   });
 
-  // The other way: had it read the pipe, it would hang like this.
-  it('hangs on a secret of its own that is a pipe nobody writes to', async () => {
+  // The other way, and it cannot pass by being slow: the process must be seen to read the pipe.
+  it('opens a secret of its own that is a pipe, and takes what is written there', async () => {
     const server = start(['api'], { ...apiEnv(scratch.name), DB_PASSWORD_FILE: pipe });
-    await new Promise((done) => setTimeout(done, 2_000));
+    const writer = await vi.waitFor(
+      () => {
+        const open = reader();
+        if (open === undefined) throw new Error('nobody reads the pipe yet');
+        return open;
+      },
+      { timeout: 20_000 },
+    );
     expect(server.output()).toBe('');
+    writeSync(writer, readFileSync(passwordFile('app_runtime')));
+    closeSync(writer);
+    await server.listening();
+    server.signal('SIGTERM');
+    expect(await server.ended).toBe(0);
+  });
+
+  it.each([
+    ['SIGTERM', 'SIGINT'],
+    ['SIGINT', 'SIGTERM'],
+    ['SIGTERM', 'SIGTERM'],
+  ] as const)('ends at once when %s is followed by %s', async (first, second) => {
+    // A limit long enough that nothing but the second signal ends the process in time.
+    const env = { ...apiEnv(scratch.name), HTTP_REQUEST_TIMEOUT_MS: '60000' };
+    const server = start(['api'], env);
+    const { port } = new URL(await server.listening());
+    // A request that does not finish arriving holds the shutdown.
+    const socket = connect(Number(port), '127.0.0.1');
+    socket.on('error', () => undefined);
+    await new Promise((done) => socket.once('connect', done));
+    socket.write('GET /api/v1/health/live HTTP/1.1\r\n');
+    await ready(`http://127.0.0.1:${port}`);
+    server.signal(first);
+    await vi.waitFor(() => {
+      expect(server.output()).toContain('server: stopping');
+    });
+    server.signal(second);
+    expect(await server.ended).toBe(1);
+    socket.destroy();
   });
 
   const inject = ['--import', resolve(import.meta.dirname, 'server-unrelated-errors.ts')];
@@ -271,10 +332,14 @@ describe('api', () => {
     await own.drop();
     const reply = await fetch(`${address}/api/v1/health/ready`);
     expect(reply.status).toBe(503);
-    expect(reply.headers.get('retry-after')).toBe('5');
+    // The handler has run: no invitation to try again.
+    expect(reply.headers.get('retry-after')).toBeNull();
     const body = (await reply.json()) as { error: object };
     expect(Object.keys(body.error).sort()).toEqual(['code', 'requestId']);
     expect((await fetch(`${address}/api/v1/health/live`)).status).toBe(200);
     expect(server.output()).not.toContain(own.name);
+    // Which check failed, for who runs the process.
+    expect(server.output()).toContain('"event":"not-ready"');
+    expect(server.output()).toMatch(/"check":"[a-z-]+"/);
   });
 });

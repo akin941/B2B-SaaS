@@ -20,14 +20,28 @@ const POC_SCHEMA: AllowlistItem = {
   reason: 'Throwaway schema of the proof of concept; its tables follow the tenant table contract',
   privileges: { app_runtime: ['USAGE'], app_auth: [] },
 };
-/** The two guards of the executor's tables: privileges cannot say "not back" or "not once done". */
-const POC_TRIGGERS: AllowlistItem[] = ['poc.run.keep_taint', 'poc.run_step.keep_finished_step'].map(
-  (object) => ({
-    object,
-    exempts: ['table-trigger'],
-    reason: 'Refuses an update of its own row; reads and writes nothing else',
-  }),
-);
+/**
+ * The two guards of the executor's tables: privileges cannot say "not back" or "not once done".
+ * Each is pinned, as every trigger entry is: a change of a guard changes its hash here.
+ */
+const POC_TRIGGERS: AllowlistItem[] = [
+  ['run', 'keep_taint', '42fe097f92f6fcd3773af80723611c467f3312656435f31703c1485a7dbc716a'],
+  [
+    'run_step',
+    'keep_finished_step',
+    '81f60e62ec5f6e688747c50783083582587bcd5db3a55ea1033c51875cd4298e',
+  ],
+].map(([table = '', name = '', sha256 = '']) => ({
+  object: `poc.${table}.${name}`,
+  exempts: ['table-trigger'],
+  reason: 'Refuses an update of its own row; reads and writes nothing else',
+  trigger: {
+    definition:
+      `CREATE TRIGGER ${name} BEFORE UPDATE ON poc.${table} ` +
+      `FOR EACH ROW EXECUTE FUNCTION poc.${name}()`,
+    sha256,
+  },
+}));
 const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA, ...POC_TRIGGERS];
 
 /** An entry of the product's list for a table that is not there would be a stale one. */

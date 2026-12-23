@@ -32,7 +32,10 @@ const TEST_DIRECTORY = '^(apps|packages|modules)/[^/]+/test/';
 const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 
 // Subpath entries a package declares besides its root. Each needs a rule saying who may use it.
-const SUBPATH_ENTRIES = ['^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$'];
+const SUBPATH_ENTRIES = [
+  '^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$',
+  '^packages/identity/src/better-auth/index\\.ts$',
+];
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
 const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
@@ -40,6 +43,12 @@ const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
 // The audit only reads; the parts that set a tenant context stay out of its reach.
 const POC_AUDIT = '^poc/common/test/catalog-audit\\.db\\.test\\.ts$';
 const CATALOG_AUDIT = '^packages/testing/src/leak-gate/(catalog|allowlist)\\.ts$';
+// The authentication library, resolved or not, and the one place that may know it (ADR-0014).
+const AUTH_LIBRARY = ['(^|/)node_modules/@?better-auth/', '^@?better-auth($|/)'];
+const AUTH_ADAPTER = '^packages/identity/src/better-auth/';
+// `better-auth/{minimal,adapters,api,crypto,db}`: no entry that opens a database or migrates one.
+const AUTH_LIBRARY_ENTRIES =
+  '(^|/)node_modules/better-auth/dist/(auth/minimal|(adapters|api|crypto|db)/index)\\.(mjs|d\\.mts)$';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -218,6 +227,24 @@ module.exports = {
       { path: entry('bootstrap') },
     ),
     rule(
+      'auth-library-restricted',
+      'Better Auth stays behind the port: only its adapter in packages/identity imports it.',
+      { pathNot: AUTH_ADAPTER },
+      { path: AUTH_LIBRARY },
+    ),
+    rule(
+      'auth-adapter-restricted',
+      'Whoever has the adapter can open sessions: only the composition root makes one.',
+      { pathNot: [TEST_FILE, '^apps/server/', AUTH_ADAPTER] },
+      { path: [AUTH_ADAPTER, '^@aibos/identity/better-auth($|/)'] },
+    ),
+    rule(
+      'auth-library-entries',
+      'The adapter gives the library its database: no entry that opens or migrates one itself.',
+      { path: AUTH_ADAPTER },
+      { path: AUTH_LIBRARY, pathNot: AUTH_LIBRARY_ENTRIES },
+    ),
+    rule(
       'leak-gate-restricted',
       'The leak gate sets any tenant context it likes: nothing else may use it, tests included.',
       // What POC_AUDIT may reach is said by `poc-catalog-audit-only`.
@@ -248,6 +275,8 @@ module.exports = {
           '^poc/',
           MIGRATION_CHECK,
           '^packages/db/(src/test-support|test)/',
+          // The helpers its tests share; no production file may import them.
+          '^packages/identity/test/support/',
         ],
       },
       { path: entry('test-support') },

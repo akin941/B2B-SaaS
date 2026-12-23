@@ -290,6 +290,49 @@ const violations: Violation[] = [
     files: { 'packages/identity/src/violation.ts': imports(`@aibos/db/src/${file}`) },
     links: [['packages/identity', 'packages/db']],
   })),
+  ...[
+    'packages/identity/src/violation.ts',
+    'packages/identity/src/auth-port.ts',
+    'packages/identity/test/violation.db.test.ts',
+    'apps/server/src/violation.ts',
+    'apps/server/src/violation.test.ts',
+    'modules/crm/src/violation.ts',
+    'scripts/violation.ts',
+  ].flatMap((file) =>
+    ['better-auth/minimal', '@better-auth/core'].map((library): Violation => ({
+      title: `${file} -> ${library}`,
+      rule: 'auth-library-restricted',
+      files: { [file]: imports(library) },
+    })),
+  ),
+  ...['modules/crm', 'packages/organization', 'packages/testing', 'packages/registry'].map(
+    (from): Violation => ({
+      title: `${from} -> @aibos/identity/better-auth`,
+      rule: 'auth-adapter-restricted',
+      files: { [`${from}/src/violation.ts`]: imports('@aibos/identity/better-auth') },
+      links: [[from, 'packages/identity']],
+    }),
+  ),
+  {
+    title: 'the root entry of identity re-exporting the adapter',
+    rule: 'auth-adapter-restricted',
+    files: { 'packages/identity/src/index.ts': reexports('./better-auth/index.ts') },
+  },
+  {
+    title: 'type-only import of the authentication library',
+    rule: 'auth-library-restricted',
+    files: {
+      'packages/identity/src/violation.ts':
+        "import type { BetterAuthOptions } from 'better-auth/minimal';\nexport type O = BetterAuthOptions;\n",
+    },
+  },
+  ...['better-auth', 'better-auth/db/migration', 'better-auth/plugins', '@better-auth/core'].map(
+    (library): Violation => ({
+      title: `the adapter -> ${library}`,
+      rule: 'auth-library-entries',
+      files: { 'packages/identity/src/better-auth/violation.ts': imports(library) },
+    }),
+  ),
   ...['modules/crm', 'apps/server', 'packages/identity', 'packages/db'].flatMap((from) =>
     ['violation.ts', 'violation.test.ts'].map((file): Violation => ({
       title: `${from}/src/${file} -> the raw executor of the leak gate`,

@@ -147,7 +147,8 @@ describe('publishEvent', () => {
   });
 });
 
-const REFUSED = { code: '42501', message: /violates row-level security policy.*job_common/ };
+/** By `publish_own`: the other policy has a name of its own in the message. */
+const REFUSED = { code: '42501', message: /row-level security policy for table "job_common"/ };
 
 describe('the database takes a job for the tenant and actor of the transaction alone', () => {
   it('not with the context of another tenant', async () => {
@@ -156,9 +157,15 @@ describe('the database takes a job for the tenant and actor of the transaction a
     await expect(work).rejects.toMatchObject({ code: '42501' });
   });
 
+  /** With the settings of its queue, so that only what the job says of itself can be wrong. */
   const insert = (tx: TenantTx, data: object) =>
-    sql`INSERT INTO pgboss.job_common (id, name, data, keep_until)
-        VALUES (${newId()}, 'sample.first', ${JSON.stringify(data)}::jsonb, now())`.execute(tx);
+    sql`INSERT INTO pgboss.job_common
+          (id, name, data, policy, retry_limit, retry_delay, retry_backoff, retry_delay_max,
+           expire_seconds, deletion_seconds, keep_until, dead_letter, heartbeat_seconds)
+        SELECT ${newId()}::uuid, name, ${JSON.stringify(data)}::jsonb, policy, retry_limit,
+               retry_delay, retry_backoff, retry_delay_max, expire_seconds, deletion_seconds,
+               now() + retention_seconds * interval '1 second', dead_letter, heartbeat_seconds
+        FROM pgboss.queue WHERE name = 'sample.first'`.execute(tx);
 
   // What module code could write by hand, with a valid form throughout.
   it.each<[string, (own: object) => object]>([
@@ -178,7 +185,7 @@ describe('the database takes a job for the tenant and actor of the transaction a
     ['a text', () => 'text' as never],
     ['a list', (own) => [own]],
   ])('not one that names %s', async (_, forge) => {
-    const own = { tenantId: acme, actor: member };
+    const own = { type: Noted.type, tenantId: acme, actor: member };
     await expect(inAcme((tx) => insert(tx, forge(own)))).rejects.toMatchObject({
       code: REFUSED.code,
       message: expect.stringMatching(REFUSED.message) as string,

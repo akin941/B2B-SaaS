@@ -52,7 +52,7 @@ ALTER TABLE pgboss.queue_stats FORCE ROW LEVEL SECURITY;
 ALTER TABLE pgboss.instance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pgboss.instance FORCE ROW LEVEL SECURITY;
 
--- The one row condition that matters. A job says whose it is, and module code can reach any table
+-- The two row conditions that matter. A job says whose it is, and module code can reach any table
 -- through its transaction: the database takes a job only for the tenant and the actor that the
 -- transaction was opened for (app.open_tenant_transaction). The worker checks the rest.
 CREATE POLICY publish_own ON pgboss.job_common FOR INSERT TO app_runtime
@@ -64,6 +64,26 @@ CREATE POLICY publish_own ON pgboss.job_common FOR INSERT TO app_runtime
           WHEN 'system' THEN 'system:' || (data #>> '{actor,name}')
         END = (SELECT nullif(current_setting('app.actor_id', true), ''))
   );
+-- And only as `publishEvent` writes it: to a queue that has subscribed to the event, with the settings
+-- of that queue. They are what keeps one job from stopping all others (a policy with a unique index,
+-- retries without end, a time that a sweep cannot add to). Restrictive, so that it holds beside every
+-- other policy. A setting without a value is equal to no value, and to nothing else.
+CREATE POLICY publish_as_queue ON pgboss.job_common AS RESTRICTIVE FOR INSERT TO app_runtime
+  WITH CHECK (EXISTS (
+    SELECT FROM pgboss.queue AS q JOIN pgboss.subscription AS s ON s.name = q.name
+    WHERE q.name = job_common.name
+      AND s.event = job_common.data ->> 'type'
+      AND q.policy IS NOT DISTINCT FROM job_common.policy
+      AND q.retry_limit IS NOT DISTINCT FROM job_common.retry_limit
+      AND q.retry_delay IS NOT DISTINCT FROM job_common.retry_delay
+      AND q.retry_backoff IS NOT DISTINCT FROM job_common.retry_backoff
+      AND q.retry_delay_max IS NOT DISTINCT FROM job_common.retry_delay_max
+      AND q.expire_seconds IS NOT DISTINCT FROM job_common.expire_seconds
+      AND q.deletion_seconds IS NOT DISTINCT FROM job_common.deletion_seconds
+      AND q.dead_letter IS NOT DISTINCT FROM job_common.dead_letter
+      AND q.heartbeat_seconds IS NOT DISTINCT FROM job_common.heartbeat_seconds
+      AND job_common.keep_until = now() + q.retention_seconds * interval '1 second'
+  ));
 CREATE POLICY read_settings ON pgboss.queue FOR SELECT TO app_runtime USING (true);
 CREATE POLICY read_settings ON pgboss.subscription FOR SELECT TO app_runtime USING (true);
 

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format, inspect } from 'node:util';
@@ -14,9 +14,11 @@ afterAll(() => {
 
 const value = randomBytes(12).toString('hex');
 let files = 0;
-function file(content: string): string {
+function file(content: string, mode = 0o644): string {
   const path = join(directory, String(files++));
   writeFileSync(path, content);
+  // Whatever the umask is.
+  chmodSync(path, mode);
   return path;
 }
 
@@ -69,6 +71,11 @@ describe('loadConfig', () => {
       () => ({ TOKEN_FILE: directory }),
       'TOKEN_FILE names a file that cannot be read',
     ],
+    ...[0o666, 0o664, 0o602].map((mode): [string, () => Record<string, string>, string] => [
+      `a file of mode ${mode.toString(8)}`,
+      () => ({ TOKEN_FILE: file(value, mode) }),
+      'TOKEN_FILE names a file that others than its owner can write',
+    ]),
     ['an empty file', () => ({ TOKEN_FILE: file('') }), 'TOKEN_FILE names an empty file'],
     ['a blank file', () => ({ TOKEN_FILE: file(' \n\n') }), 'TOKEN_FILE names an empty file'],
     [

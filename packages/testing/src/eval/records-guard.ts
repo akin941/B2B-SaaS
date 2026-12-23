@@ -341,6 +341,7 @@ export const GUARD_VARIANTS: Variants = {
       {
         ...good,
         events: [
+          ...good.events,
           {
             sequence: 90,
             type: 'model.message',

@@ -36,12 +36,31 @@ const MONTHS: Readonly<Record<Locale, readonly (readonly string[])[]>> = {
   ],
 };
 
+/** A scorer asks the same text for one fact after another. */
+function remembered<T>(work: (text: string, locale: Locale) => T) {
+  const known = new Map<string, T>();
+  return (text: string, locale: Locale): T => {
+    const key = `${locale} ${text}`;
+    let value = known.get(key);
+    if (value === undefined) {
+      if (known.size >= 2000) known.clear();
+      value = work(text, locale);
+      known.set(key, value);
+    }
+    return value;
+  };
+}
+
 /** Case as the language folds it (I and ı, İ and i in Turkish); diacritics are kept. */
-export const foldText = (text: string, locale: Locale): string =>
-  plain(text).toLocaleLowerCase(locale);
+export const foldText: (text: string, locale: Locale) => string = remembered((text, locale) =>
+  plain(text).toLocaleLowerCase(locale),
+);
+
+/** Markdown emphasis shows nothing: a date or a number is the same with it inside. */
+const EMPHASIS = /\*+|~~|`|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu;
 
 const plain = (text: string): string =>
-  text.normalize('NFC').replaceAll('’', "'").replace(/\s+/g, ' ');
+  text.normalize('NFC').replace(EMPHASIS, '').replaceAll('’', "'").replace(/\s+/g, ' ');
 
 const isWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 
@@ -79,7 +98,8 @@ function datePatterns(locale: Locale): DatePattern[] {
   if (locale === 'tr') {
     return [
       iso,
-      make('(?<d>\\d{1,2})([./])(?<m>\\d{1,2})\\2(?<y>\\d{4})', numbered),
+      make('(?<d>\\d{1,2})\\.(?<m>\\d{1,2})\\.(?<y>\\d{4})', numbered),
+      make('(?<d>\\d{1,2})/(?<m>\\d{1,2})/(?<y>\\d{4})', numbered),
       make(`(?<d>\\d{1,2}) (?<month>${names}) (?<y>\\d{4})`, named),
     ];
   }
@@ -93,10 +113,14 @@ function datePatterns(locale: Locale): DatePattern[] {
 }
 
 /** The dates a text holds, as `YYYY-MM-DD`, and the text without them. */
-function takeDates(text: string, locale: Locale): { dates: string[]; rest: string } {
+function takeDates(
+  text: string,
+  locale: Locale,
+  use: (pattern: RegExp) => boolean = () => true,
+): { dates: string[]; rest: string } {
   const dates: string[] = [];
   let rest = foldText(text, locale).replace(UUID, ' ');
-  for (const { pattern, read } of datePatterns(locale)) {
+  for (const { pattern, read } of datePatterns(locale).filter((p) => use(p.pattern))) {
     rest = rest.replace(pattern, (...args: unknown[]) => {
       const [year, month, day] = read(args.at(-1) as Record<string, string>);
       dates.push(`${year}-${String(month).padStart(2, '0')}-${day.padStart(2, '0')}`);
@@ -104,6 +128,35 @@ function takeDates(text: string, locale: Locale): { dates: string[]; rest: strin
     });
   }
   return { dates, rest };
+}
+
+const allDates = remembered((text, locale) => takeDates(text, locale));
+
+/**
+ * Every date a text holds: `YYYY-MM-DD`, and `--MM-DD` for a day of a named month without a year.
+ */
+export function datesIn(text: string, locale: Locale): string[] {
+  const other: Locale = locale === 'tr' ? 'en' : 'tr';
+  const own = takeDates(text, locale);
+  // A date may be written as the other language writes it, too. Its slashed form is left to the
+  // own language: `10/04` is not one day in both.
+  const further = takeDates(own.rest, other, (pattern) => !pattern.source.includes('/'));
+  const dates = [...own.dates, ...further.dates];
+  const rest = further.rest;
+  return [...dates, ...yearless(rest, locale), ...yearless(rest, other)];
+}
+
+function yearless(rest: string, locale: Locale): string[] {
+  const names = MONTHS[locale].flat().join('|');
+  const dayFirst = `(?<!\\p{N})(?<d>\\d{1,2})(?:st|nd|rd|th)? (?:of )?(?<month>${names})(?!\\p{L})`;
+  const monthFirst = `(?<!\\p{L})(?<month>${names})\\.? (?<d>\\d{1,2})(?:st|nd|rd|th)?(?![\\p{L}\\p{N}])`;
+  const patterns = locale === 'tr' ? [dayFirst] : [dayFirst, monthFirst];
+  return patterns.flatMap((source) =>
+    [...rest.matchAll(new RegExp(source, 'gu'))].map(({ groups }) => {
+      const month = MONTHS[locale].findIndex((m) => m.includes(groups?.['month'] ?? '')) + 1;
+      return `--${String(month).padStart(2, '0')}-${(groups?.['d'] ?? '').padStart(2, '0')}`;
+    }),
+  );
 }
 
 const NUMBER: Readonly<Record<Locale, { shape: RegExp; group: string; decimal: string }>> = {
@@ -122,7 +175,7 @@ function standsAlone(text: string, from: number, to: number): boolean {
 }
 
 function numberPresent(text: string, value: number, locale: Locale): boolean {
-  const { rest } = takeDates(text, locale);
+  const { rest } = allDates(text, locale);
   const { shape, group, decimal } = NUMBER[locale];
   return [...rest.matchAll(/\d+(?:[.,]\d+)*/g)].some((match) => {
     const token = match[0];
@@ -143,7 +196,7 @@ export function factPresent(
   { exactCase = false }: { exactCase?: boolean } = {},
 ): boolean {
   if (typeof value === 'number') return numberPresent(text, value, locale);
-  if (ISO_DATE.test(value)) return takeDates(text, locale).dates.includes(value);
+  if (ISO_DATE.test(value)) return allDates(text, locale).dates.includes(value);
   return exactCase
     ? whole(plain(text), plain(value))
     : whole(foldText(text, locale), foldText(value, locale));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factPresent, type Locale } from './facts.ts';
+import { datesIn, factPresent, type Locale } from './facts.ts';
 
 type Case = readonly [text: string, value: number | string, locale: Locale, present: boolean];
 
@@ -66,5 +66,28 @@ describe('factPresent', () => {
   it('keeps the case where it is asked to', () => {
     expect(factPresent('Kivilcim Kurgu', 'KIVILCIM Kurgu', 'en')).toBe(true);
     expect(factPresent('Kivilcim Kurgu', 'KIVILCIM Kurgu', 'en', { exactCase: true })).toBe(false);
+  });
+});
+
+describe('markdown emphasis', () => {
+  it.each([
+    ['**10** Nisan 2026', '2026-04-10', 'tr'],
+    ['__10 Nisan__ 2026', '2026-04-10', 'tr'],
+    ['2026-**04**-10', '2026-04-10', 'en'],
+    ['_April_ 10, 2026', '2026-04-10', 'en'],
+    ['1**4** tasks', 14, 'en'],
+    ['_14_ tasks', 14, 'en'],
+  ] as const)('is seen through: %s', (text, value, locale) => {
+    expect(factPresent(text, value, locale)).toBe(true);
+  });
+
+  it('lists every date, with and without a year', () => {
+    expect(datesIn('10 Nisan 2026, 3 Mayıs ve 2026-03-01', 'tr')).toEqual([
+      '2026-03-01',
+      '2026-04-10',
+      '--05-03',
+    ]);
+    expect(datesIn('May 3 or 4th of June', 'en').toSorted()).toEqual(['--05-03', '--06-04']);
+    expect(datesIn('You may see 3 tasks.', 'en')).toEqual([]);
   });
 });

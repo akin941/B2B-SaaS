@@ -81,6 +81,16 @@ describe('health', () => {
     expect(await get(app, 'ready')).toEqual(NOT_READY);
   });
 
+  it('asks again after a check that never ended', async () => {
+    let calls = 0;
+    const app = serving(
+      () => (calls++ === 0 ? new Promise(() => undefined) : Promise.resolve()),
+      50,
+    );
+    expect(await get(app, 'ready')).toEqual(NOT_READY);
+    expect(await get(app, 'ready')).toEqual(OK);
+  });
+
   it('asks the database once for all who ask at the same time', async () => {
     const release = Promise.withResolvers<undefined>();
     const ping = vi.fn(() => release.promise);

@@ -25,3 +25,18 @@
 ## Proxy
 
 `HTTP_TRUSTED_PROXIES` virgülle ayrılmış adres listesidir; boşsa hiçbir yönlendirme başlığına güvenilmez. **Proxy'lerin tam adreslerini yazın.** IPv4'te /8'den, IPv6'da /16'dan geniş ağ, bütün IPv4'ü kapsayan IPv6 ağı ve IPv4-mapped aralıkta /104'ten geniş ağ açılışta reddedilir.
+
+## Günlük
+
+Her satır `src/logging.ts` içindeki **tek fonksiyondan** geçer; standard error'a bir JSON satırı yazılır. Pino ve Fastify logger'ı yoktur; `console.*` lint hatasıdır (komut satırı girişleri adlarıyla muaftır).
+
+- **Kapalı alan kümesi:** `time`, `level`, `event`, `requestId`, `route`, `method`, `status`, `durationMs`, `tenantId`, `actorType`, `actorId`, `code`, `sqlstate`, `jobId`, `eventId`, `error` (ad), `at` (yalnız dosya ve satır), `port`, `check`, `fields` (şema yolları), `count`; fonksiyonun kendisi `dropped` ve `truncated` ekler. Bilinmeyen alan ve biçimine uymayan değer düşürülür ve `dropped` ile sayılır.
+- Gizli biçimli değer (`scripts/ci/secret-rules.toml`'un biçimden tanınan kuralları; test ikisini eşit tutar) ve her `Secret` `[redacted]` olur.
+- Hata iletisi, PostgreSQL `detail`, `where`, `hint`, parametreler, gövde, başlık, cookie, sorgu dizesi ve ham URL hiçbir zaman yazılmaz; `route` route kimliğidir.
+- Satır en çok **4096 bayttır**; aşan kayıt `time`, `level`, `event`, `requestId` ve `truncated: true` olarak yazılır.
+- Her cevaplanan istek için bir `request` satırı vardır. Kimsenin yakalamadığı hata ve ret `uncaught` olarak yazılır ve süreç 1 ile sonlanır (`endOnUncaught`, yalnız `main.ts`).
+- **Sınırlar:** Node'un kendi uyarıları (`process.emitWarning`) ve `main.ts`'nin kısa durum satırları (`server: …`) bu fonksiyondan geçmez. Biçim denetimi yalnız biçimi tanınan sırları yakalar: izin verilen bir alana yazılan tek kelimelik kişisel veri (ör. bir hata adı yapılmış ad) tanınamaz.
+
+## Ret kaydı
+
+Tenant bağlamı olan bir isteğin guard tarafından reddi (`policy` hayır dedi veya hata verdi) o tenant'ın audit'ine `outcome = denied`, route kimliği ve izin ile yazılır (`recordDenied`). Cevap (durum, gövde, başlıklar) değişmez. Kayıt cevaptan önce, port süresinden **kalan** kadar beklenir; süre yetmezse 403 yine verilir ve yazma arkada sürer. Yazılamazsa `audit-failed` günlüğe düşer. **Yük çarpanı:** imzalı bir üyenin reddedilen her isteği bir kısa transaction (bir insert) demektir; hız sınırı henüz yoktur.

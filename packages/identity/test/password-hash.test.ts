@@ -54,6 +54,7 @@ describe('a stored password', { timeout: 60_000 }, () => {
       'that would take too much memory',
       () => `$scrypt$v=1$ln=30,r=8,p=1$${'A'.repeat(22)}$${'A'.repeat(43)}`,
     ],
+    ['with more passes than we accept', (password) => stored(password, 17, 8, 5)],
     [
       'of the library',
       (password) => {

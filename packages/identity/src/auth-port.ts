@@ -35,6 +35,9 @@ export interface AuthPort {
   /**
    * Every success makes a new session. The caller sends `setCookies` as they are.
    *
+   * Each value is looked at, whatever its type. That there is an input at all is the caller's
+   * business: the types demand it, and the route has checked the body.
+   *
    * @throws AppError UNAVAILABLE (`AuthBusyError`) where too many passwords are being checked: no
    * refusal, and it counts against nobody
    */

@@ -166,6 +166,31 @@ describe('the adapter', () => {
     expect(await sessions()).toBe('123');
   });
 
+  it('refuses a row that is none', async () => {
+    const refused = new AuthStoreError('Not a row of "session"');
+    const expression = new (class {
+      toOperationNode() {
+        return {};
+      }
+    })();
+    for (const wrong of [() => session('4', 'a'), null, 'x', [session('4', 'a')], expression]) {
+      const row = wrong as unknown as Record<string, unknown>;
+      await expect(store.create({ model: 'session', data: row })).rejects.toThrow(refused);
+      const change = { model: 'session', where: where('id', '1'), update: row };
+      await expect(store.update(change)).rejects.toThrow(refused);
+      await expect(store.updateMany(change)).rejects.toThrow(refused);
+    }
+    expect(await sessions()).toBe('123');
+  });
+
+  it('refuses a limit that is no number of rows', async () => {
+    const refused = new AuthStoreError('The limit is not a number of rows');
+    for (const wrong of [always, null, undefined, '1', NaN, Infinity, 1.5, -1]) {
+      const query = { model: 'session', limit: wrong as unknown as number };
+      await expect(store.findMany(query)).rejects.toThrow(refused);
+    }
+  });
+
   it('refuses to sort or to skip, rather than to leave it out', async () => {
     const refused = new AuthStoreError('Sorting and paging are not supported');
     for (const more of [{ sortBy: { field: 'id', direction: 'asc' } }, { offset: 1 }]) {

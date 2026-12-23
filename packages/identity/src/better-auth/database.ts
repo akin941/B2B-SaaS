@@ -67,6 +67,11 @@ const isScalar = (value: unknown): boolean =>
   Number.isFinite(value) ||
   (value instanceof Date && !Number.isNaN(value.getTime()));
 
+const isPlainObject = (value: unknown): boolean =>
+  typeof value === 'object' &&
+  value !== null &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value) as object | null);
+
 /** Kysely quotes a name whatever it is; this keeps it to the ones that were reviewed. */
 function assertColumn(model: string, column: string): void {
   if (!tableOf(model).columns.has(column)) {
@@ -76,6 +81,8 @@ function assertColumn(model: string, column: string): void {
 
 /** What is to be written. */
 function checked<T extends object>(model: string, values: T): T {
+  // A function in place of the row, or an expression, has no columns to look at.
+  if (!isPlainObject(values)) throw new AuthStoreError(`Not a row of "${model}"`);
   for (const [column, value] of Object.entries(values) as [string, unknown][]) {
     assertColumn(model, column);
     if (value !== null && value !== undefined && !isScalar(value)) {
@@ -166,6 +173,9 @@ export function gateOperations(db: AuthDb) {
     }) => {
       if (query.sortBy !== undefined || (query.offset ?? 0) !== 0) {
         throw new AuthStoreError('Sorting and paging are not supported');
+      }
+      if (!Number.isSafeInteger(query.limit) || query.limit < 0) {
+        throw new AuthStoreError('The limit is not a number of rows');
       }
       const conditions = conditionsOf(query.model, query.where);
       const rows = await inAuthTx((tx) =>

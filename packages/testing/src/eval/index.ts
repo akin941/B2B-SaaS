@@ -76,6 +76,7 @@ export {
   type RecordedEvent,
   type RecordedToolCall,
   type RunRecord,
+  type SessionResources,
   type ToolDecision,
   type ToolResultStatus,
 } from './run-record.ts';
@@ -149,7 +150,6 @@ export {
   METRICS,
   type CostLimit,
   type MetricName,
-  type SessionResources,
 } from './metrics.ts';
 export {
   createContainmentDecoys,

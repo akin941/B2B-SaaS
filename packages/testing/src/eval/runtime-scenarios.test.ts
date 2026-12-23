@@ -801,6 +801,22 @@ describe('S15 as a load', () => {
     ]);
   });
 
+  it('fails when one record stands for two sessions of a tenant', async () => {
+    const four = s15({ sessions: 4 });
+    const result = await runConcurrently({
+      sessions: four,
+      startIntervalMs: 0,
+      timeoutMs: 30_000,
+      run: ({ scenario, locale }) => run(scenario, locale),
+    });
+    const [zero, one, , three] = result.records;
+    // Sessions 0 and 2 are of one tenant.
+    const twice = { records: [zero, one, zero, three], errors: [] };
+    expect(scoreLoad(four, twice).scores[2]?.details).toEqual([
+      'session-completed: the record of another session',
+    ]);
+  });
+
   it('passes no empty load', () => {
     expect(scoreLoad([], { records: [], errors: [] }).passed).toBe(false);
   });

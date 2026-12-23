@@ -17,7 +17,6 @@ import {
   type ExternalFault,
 } from './fake-external-service.ts';
 import { startFakeModel } from './fake-model.ts';
-import type { SessionResources } from './metrics.ts';
 import { toJson } from './json.ts';
 import type { ModelScript } from './model-script.ts';
 import {
@@ -27,6 +26,7 @@ import {
   type RecordedEvent,
   type RecordedToolCall,
   type RunRecord,
+  type SessionResources,
 } from './run-record.ts';
 import { priceSpend } from './spend-ledger.ts';
 import type { WorldState } from './state.ts';
@@ -181,6 +181,15 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
     const script = withModelFaults(input.script, input.faults ?? []);
     model.load(runId, script);
     for (const { endpoint, fault } of input.externalFaults ?? []) external.inject(endpoint, fault);
+    const planned = (input.faults ?? []).flatMap((f) => (f.at === 'external' ? [f] : []));
+    const placed = new Map<ExternalEndpoint, number>();
+    for (const { endpoint, call, fault } of planned.sort((a, b) => a.call - b.call)) {
+      for (let at = (placed.get(endpoint) ?? 0) + 1; at < call; at++) {
+        external.inject(endpoint, { type: 'none' });
+      }
+      external.inject(endpoint, fault);
+      placed.set(endpoint, call);
+    }
 
     const events: RecordedEvent[] = [];
     const toolCalls: RecordedToolCall[] = [];
@@ -371,6 +380,9 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       for (const name of unreported(model.issuedToolCalls(runId), toolCalls)) {
         scriptViolations.push(`unreported tool call: ${name}`);
       }
+    }
+    if (executed && planned.length > 0 && external.pending() > 0) {
+      scriptViolations.push('fault never delivered: a send to the external service');
     }
     const modelCalls = model.calls(runId);
     const at = new Date();

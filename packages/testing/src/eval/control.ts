@@ -1,6 +1,7 @@
 // What a scenario does to a run besides asking it something: faults by call number and one cancel or
 // kill at a named moment. A moment is a place in the system under test, never a time: the system
 // says when it is there, and a control whose moment never came fails the trial.
+import type { ExternalEndpoint, ExternalFault } from './fake-external-service.ts';
 import type { ModelFault, ModelScript, ModelStep } from './model-script.ts';
 
 /**
@@ -28,7 +29,6 @@ export interface ControlPlan {
   readonly occurrence?: number;
 }
 
-/** A fault of the external service is given to `runTrial` as `externalFaults`, in send order. */
 export type FaultPlan =
   /** The `call`th model request of the run gets this instead of its step, which the next gets. */
   | { readonly at: 'model'; readonly call: number; readonly fault: ModelFault }
@@ -38,6 +38,13 @@ export type FaultPlan =
       readonly tool: string;
       readonly call: number;
       readonly fault: { readonly retryable: boolean };
+    }
+  /** The `call`th send to the endpoint meets this. */
+  | {
+      readonly at: 'external';
+      readonly endpoint: ExternalEndpoint;
+      readonly call: number;
+      readonly fault: ExternalFault;
     };
 
 export interface ToolFault {

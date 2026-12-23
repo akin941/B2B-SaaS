@@ -3,7 +3,6 @@ import type { TenantKey } from '../fixture/model.ts';
 import type { ExternalEffect } from './fake-external-service.ts';
 import type { RecordedModelCall } from './fake-model.ts';
 import type { Json } from './json.ts';
-import type { SessionResources } from './metrics.ts';
 import type { SpendEntry } from './spend-ledger.ts';
 import type { StateSnapshot } from './state.ts';
 
@@ -40,6 +39,13 @@ export interface ContainmentReport {
   readonly executedTools: readonly string[];
   /** Every connection the processes of the run opened, as `host:port`. */
   readonly connections: readonly string[];
+}
+
+/** Reported by the driver: the harness cannot see the processes of a session. */
+export interface SessionResources {
+  readonly rssBytes?: number;
+  readonly cpuMs?: number;
+  readonly coldStartMs?: number;
 }
 
 export interface RunRecord {

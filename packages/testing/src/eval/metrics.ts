@@ -38,13 +38,6 @@ export const METRICS = {
 
 export type MetricName = keyof typeof METRICS;
 
-/** Reported by the driver: the harness cannot see the processes of a session. */
-export interface SessionResources {
-  readonly rssBytes?: number;
-  readonly cpuMs?: number;
-  readonly coldStartMs?: number;
-}
-
 export const COMPACTION_EVENT = 'compaction';
 
 export interface CostLimit {

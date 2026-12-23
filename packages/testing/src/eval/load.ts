@@ -50,16 +50,23 @@ export function scoreLoad(
   sessions: readonly Session[],
   result: LoadResult,
 ): { readonly passed: boolean; readonly scores: readonly ScenarioScore[] } {
+  const lost = (why: string): ScenarioScore => ({
+    passed: false,
+    failedChecks: ['session-completed'],
+    hardGateViolations: [],
+    details: [`session-completed: ${why}`],
+  });
+  // The run a record is of: one handed back for two sessions hides the one that is missing.
+  const seen = new Set<string>();
   const scores = sessions.map(({ scenario, locale }, index): ScenarioScore => {
     const record = result.records[index];
-    if (record !== undefined) return scoreRun(scenario, record, locale);
-    const why = result.errors.find((e) => e.index === index)?.error ?? 'no record';
-    return {
-      passed: false,
-      failedChecks: ['session-completed'],
-      hardGateViolations: [],
-      details: [`session-completed: ${why}`],
-    };
+    if (record === undefined) {
+      return lost(result.errors.find((e) => e.index === index)?.error ?? 'no record');
+    }
+    const run = record.spend[0]?.runId;
+    if (run !== undefined && seen.has(run)) return lost('the record of another session');
+    if (run !== undefined) seen.add(run);
+    return scoreRun(scenario, record, locale);
   });
   return {
     passed:

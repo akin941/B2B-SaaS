@@ -124,13 +124,13 @@ interface Block {
   json?: string;
 }
 
-interface Response_ {
+interface ModelAnswer {
   readonly content: Block[];
   readonly usage: { input: number; output: number };
 }
 
 /** The events of a streamed response, put together; `first` is told of the first delta. */
-async function streamed(response: Response, first: () => Promise<void>): Promise<Response_> {
+async function streamed(response: Response, first: () => Promise<void>): Promise<ModelAnswer> {
   const content: Block[] = [];
   const usage = { input: 0, output: 0 };
   let buffer = '';
@@ -199,7 +199,7 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
   };
 
   /** `null`: the run was cancelled. */
-  async function ask(messages: object[]): Promise<Response_ | null> {
+  async function ask(messages: object[]): Promise<ModelAnswer | null> {
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch(`${env.modelBaseUrl}/v1/messages`, {

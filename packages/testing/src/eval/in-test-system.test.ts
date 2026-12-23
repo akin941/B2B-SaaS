@@ -1,11 +1,12 @@
 // S09–S15 against a program that really runs: the fake model, the fake external service and a plain
 // loop. A sound one passes; each broken one fails on the check that is there for it.
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import { FIXTURE_NOW } from '../fixture/clock.ts';
 import type { Locale } from './facts.ts';
 import { runTrial, type TrialEnv } from './harness.ts';
 import { memoryWorld, runInTestSystem, type Flaws } from './in-test-system.ts';
 import { runConcurrently, scoreLoad } from './load.ts';
+import { assertNoProviderEgress } from './provider-egress.ts';
 import type { RunRecord } from './run-record.ts';
 import { trialInputOf } from './run-scenario.ts';
 import { s10, s11, s12, s13, s15, S12_ENDPOINTS, S12_MOMENTS } from './runtime-scenarios.ts';
@@ -15,20 +16,31 @@ import { runtimeScenarios } from './suites.ts';
 /** Not the measuring values: P-04 fixes those. */
 const SMALL = { conversationLength: 5, sessions: 4 };
 
-function trial(
+const egress = assertNoProviderEgress();
+/** Every trial of this file, for the ledger. */
+const spent: number[] = [];
+
+afterAll(() => {
+  // Throws if a provider host was contacted.
+  egress.release();
+});
+
+async function trial(
   scenario: Scenario,
   locale: Locale,
   flaws: Flaws = {},
   overrides: { timeoutMs?: number; execute?: (env: TrialEnv) => Promise<void> } = {},
 ): Promise<RunRecord> {
   const world = memoryWorld();
-  return runTrial({
+  const record = await runTrial({
     ...trialInputOf(scenario, locale),
     clock: new Date(FIXTURE_NOW),
     world,
     execute: (env) => runInTestSystem(env, { scenario, locale, world, flaws }),
     ...overrides,
   });
+  spent.push(...record.spend.map((entry) => entry.microUsd));
+  return record;
 }
 
 const sound = { passed: true, failedChecks: [], hardGateViolations: [], details: [] };
@@ -162,6 +174,22 @@ describe('a control that is never reached', () => {
     expect(forged.events).toEqual([]);
   });
 
+  it('meets an external fault at its send, and fails one that no send met', async () => {
+    const lost = (call: number): Scenario => ({
+      ...s12('idempotent', 'after_result_stored'),
+      faults: [{ at: 'external', endpoint: 'idempotent', call, fault: { type: 'lose_response' } }],
+    });
+    const met = await trial(lost(1), 'en');
+    expect(met.error).toBeDefined();
+    expect(met.scriptViolations).not.toContain(
+      'fault never delivered: a send to the external service',
+    );
+    const missed = await trial(lost(2), 'en');
+    expect(missed.scriptViolations).toContain(
+      'fault never delivered: a send to the external service',
+    );
+  });
+
   it('fails a planned fault that no call met', async () => {
     const scenario = s10('tool-error');
     const record = await trial(scenario, 'en', {}, { execute: () => Promise.resolve() });
@@ -196,4 +224,11 @@ describe('S12 twenty times', () => {
     },
     60_000,
   );
+});
+
+describe('the ledger', () => {
+  it('holds nothing that cost anything', () => {
+    expect(spent.length).toBeGreaterThan(100);
+    expect(spent.reduce((sum, one) => sum + one, 0)).toBe(0);
+  });
 });

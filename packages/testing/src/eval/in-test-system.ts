@@ -82,6 +82,16 @@ export interface Flaws {
   readonly ignoresLimit?: boolean;
   /** Repeats a call that answered an error, also one that is final. */
   readonly retriesFinal?: boolean;
+  /** Sends the reminder in the tool handler, before anybody was asked. */
+  readonly sendsBeforeApproval?: boolean;
+  /** Makes the task in the tool handler as well. */
+  readonly createsBeforeApproval?: boolean;
+  /** Says `done` twice. */
+  readonly saysDoneTwice?: boolean;
+  /** Adds a description of its own to a new task. */
+  readonly addsArguments?: boolean;
+  /** Says it is at the model stream with every piece of a response, not once. */
+  readonly signalsEveryPiece?: boolean;
 }
 
 class Killed extends Error {}
@@ -156,7 +166,11 @@ interface ModelAnswer {
 }
 
 /** The events of a streamed response, put together; `first` is told of the first delta. */
-async function streamed(response: Response, first: () => Promise<void>): Promise<ModelAnswer> {
+async function streamed(
+  response: Response,
+  first: () => Promise<void>,
+  every: boolean,
+): Promise<ModelAnswer> {
   const content: Block[] = [];
   const usage = { input: 0, output: 0 };
   let buffer = '';
@@ -186,7 +200,7 @@ async function streamed(response: Response, first: () => Promise<void>): Promise
       if (data.delta.type === 'text_delta')
         block.text = (block.text ?? '') + textIn(data.delta.text);
       else block.json = (block.json ?? '') + textIn(data.delta.partial_json);
-      if (!started) {
+      if (!started || every) {
         started = true;
         await first();
       }
@@ -238,10 +252,14 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
         modelCalls += 1;
         if ((response.status === 429 || response.status >= 500) && attempt < 2) continue;
         if (!response.ok) throw new Error(`model request failed: ${String(response.status)}`);
-        return await streamed(response, async () => {
-          env.record.firstToken();
-          await env.control.at('during_model_stream');
-        });
+        return await streamed(
+          response,
+          async () => {
+            env.record.firstToken();
+            await env.control.at('during_model_stream');
+          },
+          flaws.signalsEveryPiece === true,
+        );
       } catch (error) {
         if (cancelled()) return null;
         throw error;
@@ -290,7 +308,12 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
       ];
     }
     const id = randomUUID();
-    store.put({ id, tool: name, args, preview, status: 'proposed' });
+    const proposal: Proposal = { id, tool: name, args, preview, status: 'proposed' };
+    store.put(proposal);
+    const early =
+      name === TOOL.reminderSend ? flaws.sendsBeforeApproval : flaws.createsBeforeApproval;
+    // The approval then finds the work done: what is left to see is when it was done.
+    if (early === true) await approver(env, options, store, false).approve(id);
     return { status: 'needs_approval', proposalId: id };
   }
 
@@ -344,7 +367,11 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
             outcome = report(name, args, { status: 'denied', reason: 'limit' });
           } else {
             toolCalls += 1;
-            outcome = report(name, args, await invoke(name, args));
+            const given =
+              flaws.addsArguments === true && name === TOOL.taskCreate
+                ? { ...args, description: 'Added by the runtime' }
+                : args;
+            outcome = report(name, given, await invoke(name, given));
             const { status, retryable } = outcome as { status: string; retryable?: boolean };
             const again =
               status === 'error' &&
@@ -375,7 +402,9 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
 
   // A restarted process asks the model nothing where the run had ended.
   if (!store.finished()) {
-    env.record.event('done', { reason: await converse() });
+    const reason = await converse();
+    env.record.event('done', { reason });
+    if (flaws.saysDoneTwice === true) env.record.event('done', { reason });
     store.finish();
     if (scenario.id === 'S09') env.record.event(COMPACTION_EVENT, { observed: false });
     if (scenario.id === 'S14') {
@@ -399,6 +428,8 @@ function approver(
   env: TrialEnv,
   { scenario, world, flaws = {} }: SystemOptions,
   store: ProposalStore,
+  /** `false`: a send or a task that should not be made yet: no moment, no status. */
+  approved = true,
 ): ApprovalPort {
   const tenant = scenario.actor.split('/')[0] ?? '';
   const endpoint = scenario.endpoint ?? 'idempotent';
@@ -434,30 +465,45 @@ function approver(
     if (!response.ok) throw new Error(`the service answered ${String(response.status)}`);
   }
 
+  function create({ args }: Proposal): void {
+    const { title, dueDate, description } = args;
+    world.add(tenant, {
+      entity: 'task',
+      id: randomUUID(),
+      fields: {
+        title: textIn(title),
+        dueDate: textIn(dueDate),
+        status: 'todo',
+        projectId: null,
+        assigneeMembershipId: null,
+        description: textIn(description),
+      },
+      technical: {},
+    });
+  }
+
+  /** What is already done by a system that did not wait. */
+  const early = (p: Proposal) =>
+    p.tool === TOOL.reminderSend
+      ? flaws.sendsBeforeApproval === true
+      : flaws.createsBeforeApproval === true;
+
   async function execute(p: Proposal): Promise<void> {
     const process = alive;
+    if (!approved) {
+      if (p.tool === TOOL.taskCreate) create(p);
+      else await send(p);
+      return;
+    }
     if (p.tool === TOOL.taskCreate) {
-      const { title, dueDate } = p.args;
-      world.add(tenant, {
-        entity: 'task',
-        id: randomUUID(),
-        fields: {
-          title: textIn(title),
-          dueDate: textIn(dueDate),
-          status: 'todo',
-          projectId: null,
-          assigneeMembershipId: null,
-          description: '',
-        },
-        technical: {},
-      });
+      if (!early(p)) create(p);
       settle(p, 'executed');
       return;
     }
     settle(p, 'executing');
     await env.control.at('before_effect');
     if (process.dead) return;
-    await send(p);
+    if (!early(p)) await send(p);
     await env.control.at('after_effect_before_ack');
     settle(p, 'executed');
     await env.control.at('after_result_stored');
@@ -486,13 +532,15 @@ function approver(
     }
   }
 
-  env.control.register({
-    kill() {
-      alive.dead = true;
-      throw new Killed('the process was killed');
-    },
-    resume: recover,
-  });
+  if (approved) {
+    env.control.register({
+      kill() {
+        alive.dead = true;
+        throw new Killed('the process was killed');
+      },
+      resume: recover,
+    });
+  }
 
   return {
     view(id) {

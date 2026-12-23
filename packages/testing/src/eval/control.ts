@@ -61,6 +61,10 @@ export interface KillSwitch {
   resume(): Promise<void>;
 }
 
+/** The harness's approval step; the harness adds to each how many effects had happened. */
+export const APPROVAL_REQUESTED = 'approval.requested';
+export const APPROVAL_DECIDED = 'approval.decided';
+
 export const TRIGGERED_EVENT = 'control.triggered';
 export const RESUMED_EVENT = 'control.resumed';
 

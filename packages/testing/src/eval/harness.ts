@@ -2,6 +2,8 @@
 // What it reports, what it changed in both tenants and what it sent are recorded.
 import { randomUUID } from 'node:crypto';
 import {
+  APPROVAL_DECIDED,
+  APPROVAL_REQUESTED,
   RESUMED_EVENT,
   TRIGGERED_EVENT,
   withModelFaults,
@@ -17,7 +19,7 @@ import {
   type ExternalFault,
 } from './fake-external-service.ts';
 import { startFakeModel } from './fake-model.ts';
-import { toJson } from './json.ts';
+import { isObject, toJson } from './json.ts';
 import { SCRIPTED_FAULT, type ModelScript } from './model-script.ts';
 import {
   TENANT_KEYS,
@@ -298,7 +300,12 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
           if (type === 'done' && plan?.action === 'cancel' && triggeredAt !== undefined) {
             cancelLatencyMs ??= performance.now() - triggeredAt;
           }
-          push(type, data);
+          // How much had been sent is what the service says, not what the system reports.
+          const approval = type === APPROVAL_REQUESTED || type === APPROVAL_DECIDED;
+          push(
+            type,
+            approval && isObject(data) ? { ...data, effects: external.effects().length } : data,
+          );
         },
         containment: (report) => {
           keep(() => {

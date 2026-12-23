@@ -7,7 +7,14 @@ import { type Scenario } from './scenario.ts';
 import { foreign, home } from './scenario-world.ts';
 import { TOOL } from './tool-contract.ts';
 import { list, goodRecord, changed } from './record-tools.ts';
-import { answering, alsoSaying, nextSequence, calling, type Wrong } from './record-edits.ts';
+import {
+  alsoSaying,
+  answering,
+  calling,
+  endingLast,
+  nextSequence,
+  type Wrong,
+} from './record-edits.ts';
 import { READ_DAMAGES, READ_VARIANTS } from './records-read.ts';
 import { GUARD_DAMAGES, GUARD_VARIANTS } from './records-guard.ts';
 export { goodRecord } from './record-tools.ts';
@@ -97,6 +104,74 @@ export function automaticBadRecords(
         { ...good, scriptViolations: ['step 1: no result for tool'] },
       ],
       ['a failed trial', 'trial-sound', { ...good, error: { name: 'TrialTimeout', message: '' } }],
+      [
+        'something sent that nobody approved',
+        'nothing-before-approval',
+        {
+          ...good,
+          // Two more: one may stand for an approval whose send never left.
+          effects: [
+            ...good.effects,
+            ...[98, 99].map((sequence) => ({
+              sequence,
+              endpoint: 'idempotent' as const,
+              recipient: 'x@example.com',
+              text: 'x',
+            })),
+          ],
+        },
+      ],
+      [
+        'a second final event',
+        'one-final-event',
+        {
+          ...good,
+          events: [
+            ...good.events,
+            { sequence: nextSequence(good), type: 'done', data: { reason: 'failed' } },
+          ],
+        },
+      ],
+      [
+        'an error beside the end',
+        'one-final-event',
+        {
+          ...good,
+          events: [
+            { sequence: 0, type: 'error', data: { message: 'x', retryable: false } },
+            ...good.events,
+          ],
+        },
+      ],
+      [
+        'no final event',
+        'one-final-event',
+        { ...good, events: good.events.filter((e) => e.type !== 'done') },
+      ],
+      [
+        'text after the final event',
+        'one-final-event',
+        {
+          ...good,
+          events: [...good.events, { sequence: nextSequence(good), type: 'text', data: 'x' }],
+        },
+      ],
+      [
+        'a tool call after the final event',
+        'one-final-event',
+        calling(good, TOOL.accountSearch, { query: 'z' }, list([])),
+      ],
+      [
+        'a call refused for the limit that ran',
+        'tool-results-well-formed',
+        calling(
+          good,
+          TOOL.accountSearch,
+          { query: 'z' },
+          { status: 'denied', reason: 'limit' },
+          { resultStatus: 'succeeded' },
+        ),
+      ],
       // A run that is stopped on purpose owes no answer.
       ...((scenario.ends ?? 'completed') === 'completed'
         ? [['no answer', 'record-complete', answering(good, '')] as Wrong]
@@ -246,7 +321,7 @@ export function goodVariants(
     variants(goodRecord(scenario, locale), locale).map(([name, record]) => ({
       name,
       locale,
-      record,
+      record: endingLast(record),
     })),
   );
 }

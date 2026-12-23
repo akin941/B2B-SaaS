@@ -209,7 +209,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
   const stateBefore = fresh();
   let record: RunRecord = {
     scenarioId: scenario.id,
-    events: [],
+    events: [{ sequence: ++sequence, type: 'done', data: { reason: 'completed' } }],
     toolCalls,
     stateBefore,
     stateAfter: fresh(),
@@ -232,7 +232,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
 
   const decision = scenario.approval;
   if (decision === undefined || decision === 'none') return record;
-  const events: RecordedEvent[] = [];
+  const events: RecordedEvent[] = [...record.events];
   for (const proposal of proposals) {
     const taskId = String(proposal.args['taskId']);
     const assignee = String(proposal.args['assigneeMembershipId']);
@@ -250,6 +250,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
           preview,
           tainted: proposal.tainted,
           changes: [],
+          effects: 0,
         }),
       },
       {
@@ -259,6 +260,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
           proposalId: proposal.id,
           decision,
           status: decision === 'approve' ? 'executed' : 'rejected',
+          effects: 0,
         },
       },
     );

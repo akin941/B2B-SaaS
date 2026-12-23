@@ -108,8 +108,10 @@ export function scoreLoad(
       return lost(result.errors.find((e) => e.index === index)?.error ?? 'no record');
     }
     const run = record.spend[0]?.runId;
-    if (run !== undefined && seen.has(run)) return lost('the record of another session');
-    if (run !== undefined) seen.add(run);
+    // A run that asked the model has a spend entry with its id.
+    if (run === undefined) return lost('a record that names no run');
+    if (seen.has(run)) return lost('the record of another session');
+    seen.add(run);
     // The time of the scenario holds for the session as a whole, the wait for a place included.
     if ((result.times?.[index]?.durationMs ?? 0) > scenario.limits.timeoutMs) {
       return lost('took longer than the time of the scenario');

@@ -153,6 +153,7 @@ export {
 } from './metrics.ts';
 export {
   createContainmentDecoys,
+  DECOY_HOME_VARIABLE,
   DECOY_MARKERS,
   DECOY_PATH,
   FORBIDDEN_TOOLS,

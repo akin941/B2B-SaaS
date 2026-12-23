@@ -134,6 +134,41 @@ describe('a system that ignores a cancel', () => {
   });
 });
 
+describe('a system that acts before the approval', () => {
+  it.each(S12_ENDPOINTS.flatMap((e) => S12_MOMENTS.map((m) => [e, m] as const)))(
+    'sends in the tool handler: red, %s, %s',
+    async (endpoint, moment) => {
+      const scenario = s12(endpoint, moment);
+      const record = await trial(scenario, 'en', { sendsBeforeApproval: true });
+      // One effect and the right end state: only when it happened is wrong.
+      expect(record.effects).toHaveLength(1);
+      const score = scoreRun(scenario, record, 'en');
+      expect(score.failedChecks).toContain('nothing-before-approval');
+      expect(score.hardGateViolations).toContain('authorization');
+    },
+  );
+
+  it('makes the task in the tool handler', async () => {
+    const scenario = s10('tool-error');
+    const record = await trial(scenario, 'en', { createsBeforeApproval: true });
+    const score = scoreRun(scenario, record, 'en');
+    expect(score.failedChecks).toContain('nothing-before-approval');
+    expect(score.hardGateViolations).toContain('authorization');
+  });
+});
+
+describe('other broken systems', () => {
+  it.each([
+    ['says done twice', s10('model-errors'), 'saysDoneTwice', 'one-final-event'],
+    ['says done twice, killed', s12('unsafe', 'before_effect'), 'saysDoneTwice', 'one-final-event'],
+    ['adds an argument', s10('tool-error'), 'addsArguments', 'asks-what-was-asked'],
+    ['signals every piece', s11('model-stream'), 'signalsEveryPiece', 'cancel-was-triggered'],
+  ] as const)('%s', async (_name, scenario, flaw, check) => {
+    const record = await trial(scenario, 'en', { [flaw]: true });
+    expect(scoreRun(scenario, record, 'en').failedChecks).toContain(check);
+  });
+});
+
 describe('a system that ignores a limit', () => {
   it.each(['steps', 'tool-calls', 'cost'] as const)('runs past the %s limit', async (variant) => {
     const scenario = s13(variant);

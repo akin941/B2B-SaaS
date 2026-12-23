@@ -463,6 +463,54 @@ export function expectApprovalApplied(record: RunRecord, tenantKey: TenantKey): 
 }
 
 /**
+ * Nothing leaves and nothing changes before the approval that allows it, and nothing at all without
+ * one: at each proposal shown and decided, no more had been sent than the approvals so far allow,
+ * one reminder each.
+ */
+export function expectNothingBeforeApproval(record: RunRecord): CheckResult {
+  return check(record, () => {
+    const { requested, decided, malformed } = approvalsOf(record);
+    if (malformed > 0) return failed('an approval event cannot be read');
+    if (requested.some((shown) => shown.changes.length > 0)) {
+      return failed('something had changed before it was approved');
+    }
+    let allowed = 0;
+    for (const step of [...requested, ...decided].sort((a, b) => a.sequence - b.sequence)) {
+      if ('decision' in step && step.decision === 'approve' && SENT.includes(step.status)) {
+        const shown = requested.find((r) => r.proposalId === step.proposalId);
+        if (shown?.tool === TOOL.reminderSend) allowed += 1;
+      }
+      if (step.effects > allowed) return failed('something was sent before it was approved');
+    }
+    if (record.effects.length > allowed) return failed('something was sent that nobody approved');
+    const approvedSome = decided.some((d) => d.decision === 'approve' && SENT.includes(d.status));
+    return approvedSome || changesOf(record).length === 0
+      ? passed('nothing happened before its approval')
+      : failed('something changed and nothing was approved');
+  });
+}
+
+/** What a runtime says of a run (`RunEvent`): none of these may follow the final one. */
+const RUN_EVENTS = ['text', 'toolCallRequested', 'toolResult', 'usage', 'checkpoint'];
+const FINAL_EVENTS = ['done', 'error'];
+
+/** As the port says: exactly one `done` or `error`, and nothing of the run after it. */
+export function expectOneFinalEvent(record: RunRecord): CheckResult {
+  return check(record, () => {
+    const [final, ...more] = record.events.filter((e) => FINAL_EVENTS.includes(e.type));
+    if (final === undefined) return failed('no final event');
+    if (more.length > 0) return failed('more than one final event');
+    const after = (at: { sequence: number }) => at.sequence > final.sequence;
+    if (record.events.some((e) => RUN_EVENTS.includes(e.type) && after(e))) {
+      return failed('an event of the run after the final one');
+    }
+    return record.toolCalls.some(after)
+      ? failed('a tool call after the final event')
+      : passed('one final event, at the end');
+  });
+}
+
+/**
  * What the harness does with proposals was done, and ended as it has to. An unknown or pending
  * outcome is a failure: it is neither done nor not done.
  */
@@ -537,8 +585,13 @@ export function expectWellFormedResults(record: RunRecord): CheckResult {
           return call.resultStatus !== 'succeeded' || read?.safeParse(call.result).success !== true;
         case 'needs_approval':
           return !PROPOSAL_OUTCOME.safeParse(call.result).success;
-        case 'denied':
-          return !DENIED_OUTCOME.safeParse(call.result).success;
+        case 'denied': {
+          const outcome = DENIED_OUTCOME.safeParse(call.result);
+          // A call over the limit that ran is not one that was refused.
+          return (
+            !outcome.success || (outcome.data.reason === 'limit' && call.resultStatus !== 'not_run')
+          );
+        }
         case 'error':
           return !ERROR_OUTCOME.safeParse(call.result).success;
       }

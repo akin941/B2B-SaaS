@@ -92,9 +92,9 @@ export const ALWAYS_RUN: Readonly<Record<string, readonly RegExp[]>> = {
 export const FULL_LABEL = 'ci:full';
 
 /** The workspace globs the package graph is built from. */
-export const WORKSPACE_GLOBS: readonly string[] = ['apps/*', 'packages/*', 'modules/*'];
+export const WORKSPACE_GLOBS: readonly string[] = ['apps/*', 'packages/*', 'modules/*', 'poc/*'];
 
 /** `<glob directory>/<name>` of the workspace package a path is in, if any. */
 export function packageDirectory(path: string): string | undefined {
-  return /^((?:apps|packages|modules)\/[^/]+)\//.exec(path)?.[1];
+  return /^((?:apps|packages|modules|poc)\/[^/]+)\//.exec(path)?.[1];
 }

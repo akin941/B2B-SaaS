@@ -114,6 +114,8 @@ const DATABASE_AND_GATE = [...DATABASE, 'packages/testing/**'];
 /** Later blocks replace the whole rule, so each one lists everything that applies to its files. */
 const syntax = (extensions, selectors) => {
   const files = [`{apps,packages,modules}/**/*.{${extensions}}`];
+  // What a file loads is restricted in poc/ as well; the database restrictions are not.
+  const loading = [`{apps,packages,modules,poc}/**/*.{${extensions}}`];
   const loads = messages(selectors, UNSEEN);
   const driver = [
     ...messages(DRIVER_SELECTORS, DRIVER),
@@ -121,15 +123,15 @@ const syntax = (extensions, selectors) => {
     ...messages(SERVER_SELECTORS, SERVER),
   ];
   const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
-  const block = (ignores, ...restrictions) => ({
-    files,
+  const block = (ignores, restrictions, where = files) => ({
+    files: where,
     ignores,
     rules: { 'no-restricted-syntax': ['error', ...restrictions] },
   });
   return [
-    block([], ...loads),
-    block(DATABASE, ...loads, ...driver),
-    block(DATABASE_AND_GATE, ...loads, ...driver, ...gate),
+    block([], loads, loading),
+    block(DATABASE, [...loads, ...driver]),
+    block(DATABASE_AND_GATE, [...loads, ...driver, ...gate]),
   ];
 };
 const driverImports = {
@@ -155,22 +157,19 @@ const driverImports = {
     ],
   },
 };
+const loaderImports = (names) => [
+  'error',
+  { paths: names.map((name) => ({ name, message: UNSEEN })) },
+];
+const LOADER_NAMES = LOADERS.flatMap((name) => [name, `node:${name}`]);
 const runtimeLoads = {
-  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  files: ['{apps,packages,modules,poc}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   // No eslint comment can switch a rule off here: the restrictions would be worth nothing.
   linterOptions: { noInlineConfig: true },
   rules: {
     'no-eval': 'error',
     'no-new-func': 'error',
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: LOADERS.flatMap((name) => [name, `node:${name}`]).map((name) => ({
-          name,
-          message: UNSEEN,
-        })),
-      },
-    ],
+    'no-restricted-imports': loaderImports(LOADER_NAMES),
     // Only the global: a class named Worker from a job library is an ordinary class.
     // node:worker_threads is refused by no-restricted-imports.
     'no-restricted-globals': [
@@ -180,6 +179,15 @@ const runtimeLoads = {
         checkGlobalObject: true,
       },
     ],
+  },
+};
+// The one exception of poc/: this test runs `pnpm db:migrate` as a user would.
+const pocMigrateTest = {
+  files: ['poc/common/test/migrate.db.test.ts'],
+  rules: {
+    'no-restricted-imports': loaderImports(
+      LOADER_NAMES.filter((name) => name !== 'node:child_process'),
+    ),
   },
 };
 /** The loaders, and the modules that can listen: one rule, so one list of both. */
@@ -192,10 +200,7 @@ const serverImports = {
       'error',
       {
         paths: [
-          ...LOADERS.flatMap((name) => [name, `node:${name}`]).map((name) => ({
-            name,
-            message: UNSEEN,
-          })),
+          ...LOADER_NAMES.map((name) => ({ name, message: UNSEEN })),
           ...['fastify', 'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2'].map(
             (name) => ({ name, message: SERVER }),
           ),
@@ -217,8 +222,8 @@ export default defineConfig(
     // Generated output only: a source folder named coverage or .turbo is still linted.
     'coverage/',
     '.turbo/',
-    '{apps,packages,modules}/*/coverage/',
-    '{apps,packages,modules}/*/.turbo/',
+    '{apps,packages,modules,poc}/*/coverage/',
+    '{apps,packages,modules,poc}/*/.turbo/',
     '.superpowers',
   ]),
   js.configs.recommended,
@@ -241,6 +246,7 @@ export default defineConfig(
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   runtimeLoads,
+  pocMigrateTest,
   driverImports,
   serverImports,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),

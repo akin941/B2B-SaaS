@@ -17,7 +17,7 @@ export function lintFiles(
     writeFileSync(join(scratch, file), content);
   }
   const packages = [...files.keys()].flatMap(
-    (file) => /^(apps|packages|modules)\/[^/]+/.exec(file)?.[0] ?? [],
+    (file) => /^(apps|packages|modules|poc)\/[^/]+/.exec(file)?.[0] ?? [],
   );
   for (const dir of new Set([...packages, '.'])) {
     const up = dir === '.' ? './' : '../../';

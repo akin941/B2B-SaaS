@@ -27,11 +27,16 @@ const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const scratch = mkdtempSync(join(tmpdir(), 'boundaries-'));
 
 /** Packages that do not exist yet but already have (or must be caught without) a rule. */
-const FUTURE_PACKAGES = ['packages/runtime-fixture', 'packages/unlisted-fixture'];
+const FUTURE_PACKAGES = [
+  'packages/runtime-fixture',
+  'packages/unlisted-fixture',
+  'poc/second-fixture',
+];
 
 function nameOf(dir: string): string {
   const [top, name] = dir.split('/') as [string, string];
-  return top === 'modules' ? `@aibos/module-${name}` : `@aibos/${name}`;
+  if (top === 'modules') return `@aibos/module-${name}`;
+  return top === 'poc' ? `@aibos/poc-${name}` : `@aibos/${name}`;
 }
 
 function write(file: string, content: string): void {
@@ -383,6 +388,104 @@ const violations: Violation[] = [
     },
     links: [['modules/crm', 'packages/testing']],
   },
+  ...[
+    'packages/identity',
+    'packages/organization',
+    'packages/authz',
+    'packages/ai-core',
+    'packages/model-gateway',
+    'packages/registry',
+    'modules/crm',
+    'apps/server',
+  ].flatMap((to) => direction(`poc -> ${to}`, 'poc-allowed-deps', 'poc/common', to)),
+  {
+    title: 'package -> poc by package name',
+    rule: 'no-poc-imports',
+    files: { 'packages/testing/src/violation.ts': imports('@aibos/poc-common') },
+    links: [['packages/testing', 'poc/common']],
+  },
+  {
+    title: 'poc -> @aibos/db/migrate',
+    rule: 'db-migrate-restricted',
+    files: { 'poc/common/src/violation.ts': imports('@aibos/db/migrate') },
+  },
+  {
+    title: 'poc -> a file inside the database gate',
+    rule: 'no-deep-import',
+    files: {
+      'poc/common/src/violation.ts': imports('../../../packages/db/src/gate/db.ts'),
+    },
+  },
+  {
+    title: "poc -> another package's public entry by relative path",
+    rule: 'no-relative-cross-package',
+    files: {
+      'poc/common/src/violation.ts': imports('../../../packages/contracts/src/index.ts'),
+    },
+  },
+  {
+    title: 'poc -> scripts/',
+    rule: 'poc-no-code-outside-workspace',
+    files: {
+      'scripts/helper.ts': 'export {};\n',
+      'poc/common/src/violation.ts': imports('../../../scripts/helper.ts'),
+    },
+  },
+  // A file directly under poc/ is held to the same list as a package.
+  ...['apps/server', 'modules/work'].map((to): Violation => ({
+    title: `a loose file in poc/ -> ${to}`,
+    rule: 'poc-allowed-deps',
+    files: { 'poc/loose.ts': imports(`../${to}/src/index.ts`) },
+  })),
+  {
+    title: 'poc/common -> a loose file in poc/ that re-exports product code',
+    rule: 'poc-allowed-deps',
+    files: {
+      'poc/loose.ts': reexports('../apps/server/src/index.ts'),
+      'poc/common/src/violation.ts': imports('../../loose.ts'),
+    },
+  },
+  {
+    title: 'a loose file in poc/ -> a file inside the database gate',
+    rule: 'no-deep-import',
+    files: { 'poc/loose.ts': imports('../packages/db/src/gate/db.ts') },
+  },
+  {
+    title: 'a loose file in poc/ -> a package by relative path',
+    rule: 'no-relative-cross-package',
+    files: { 'poc/loose.ts': imports('../packages/contracts/src/index.ts') },
+  },
+  ...direction(
+    'a second poc package -> apps/server',
+    'poc-allowed-deps',
+    'poc/second-fixture',
+    'apps/server',
+  ),
+  ...['src/violation.ts', 'test/violation.db.test.ts'].map((file): Violation => ({
+    title: `poc/common/${file} -> the catalog audit`,
+    rule: 'leak-gate-restricted',
+    files: {
+      [`poc/common/${file}`]: imports('../../../packages/testing/src/leak-gate/catalog.ts'),
+    },
+  })),
+  ...[
+    'src/leak-gate/behaviour.ts',
+    'src/leak-gate/rows.ts',
+    'test/leak-gate/behaviour-database.ts',
+  ].map((file): Violation => ({
+    title: `the catalog audit test of the PoC -> ${file}`,
+    rule: 'poc-catalog-audit-only',
+    files: {
+      'poc/common/test/catalog-audit.db.test.ts': imports(`../../../packages/testing/${file}`),
+    },
+  })),
+  {
+    title: 'the catalog audit test of the PoC -> a file inside the database gate',
+    rule: 'poc-catalog-audit-only',
+    files: {
+      'poc/common/test/catalog-audit.db.test.ts': imports('../../../packages/db/src/gate/db.ts'),
+    },
+  },
   {
     title: 'production file -> a helper in the test directory',
     rule: 'no-test-from-production',
@@ -412,6 +515,12 @@ const SUBPATH_IMPORTS: [file: string, specifier: string, from?: string][] = [
   ['packages/testing/src/scratch-db.ts', '@aibos/db/test-support', 'packages/testing'],
   ['modules/crm/src/scratch.test.ts', '@aibos/db/test-support', 'modules/crm'],
   ['scripts/ci/check-migrations/extra.ts', '../../../packages/db/src/test-support/index.ts'],
+  ['poc/common/src/open.ts', '@aibos/db/bootstrap'],
+  ['poc/common/src/scratch.ts', '@aibos/db/test-support'],
+  // Production code of poc/ may use packages/testing: nothing here ships.
+  ['poc/common/src/fixture.ts', '@aibos/testing'],
+  ['poc/common/src/config.ts', '@aibos/config'],
+  ['poc/common/src/contracts.ts', '@aibos/contracts'],
 ];
 
 /** Allowed directions: the rules must not reject these. */
@@ -426,6 +535,7 @@ const allowed: [from: string, to: string][] = [
   ['packages/runtime-fixture', 'packages/ai-ports'],
   ['packages/identity', 'packages/db'],
   ['packages/testing', 'modules/crm'],
+  ['poc/second-fixture', 'poc/common'],
 ];
 
 const pristine = mkdtempSync(join(tmpdir(), 'boundaries-pristine-'));
@@ -475,7 +585,11 @@ afterAll(() => {
   rmSync(pristine, { recursive: true, force: true });
 });
 
-describe('boundary check', () => {
+// Every case runs dependency-cruiser on a tree of its own. Measured on a busy four-core machine:
+// median 2.1 to 3.8 s, slowest 6.0 s; the default limit of 5 s made cases fail by load alone.
+const BOUNDARY_TIMEOUT_MS = 30_000;
+
+describe('boundary check', { timeout: BOUNDARY_TIMEOUT_MS }, () => {
   it('passes on the clean tree', () => {
     reset();
     const { status, output } = boundaries();
@@ -497,7 +611,7 @@ describe('boundary check', () => {
       packages: string[];
     };
     const entries = packages.flatMap((glob) => {
-      const found = globSync(glob, { cwd: root });
+      const found = globSync(glob, { cwd: root }).filter((path) => path !== 'poc/README.md');
       expect(found, glob).not.toEqual([]);
       return found.map((dir) => `${dir}/src/index.ts`);
     });
@@ -528,9 +642,29 @@ describe('boundary check', () => {
     expect(status).toBe(0);
   });
 
+  it('allows the catalog audit test of the PoC the audit and its allow-list', () => {
+    reset();
+    write(
+      'poc/common/test/catalog-audit.db.test.ts',
+      ['catalog', 'allowlist']
+        .map((name) => `import '../../../packages/testing/src/leak-gate/${name}.ts';\n`)
+        .join('') + 'export {};\n',
+    );
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
   it('ignores generated output at the repository root and under a package root', () => {
     reset();
-    for (const dir of ['coverage', '.turbo', 'packages/db/coverage', 'modules/crm/.turbo']) {
+    for (const dir of [
+      'coverage',
+      '.turbo',
+      'packages/db/coverage',
+      'modules/crm/.turbo',
+      'poc/common/coverage',
+      'poc/common/.turbo',
+    ]) {
       write(`${dir}/generated.js`, imports('not-a-real-package'));
     }
     const { status, output } = boundaries();

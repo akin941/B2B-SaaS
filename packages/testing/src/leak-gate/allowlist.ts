@@ -81,6 +81,7 @@ export interface ReplacementPolicy {
 export interface RolePrivileges {
   app_runtime: readonly string[];
   app_auth: readonly string[];
+  app_queue: readonly string[];
 }
 
 export interface AllowlistEntry {
@@ -148,7 +149,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 3;
+export const MIN_TENANT_TABLES: number = 4;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -164,7 +165,7 @@ const journalTable = (table: string): AllowlistEntry[] => [
       'tenant-primary-key',
     ],
     reason: JOURNAL,
-    privileges: { app_runtime: [], app_auth: [] },
+    privileges: { app_runtime: [], app_auth: [], app_queue: [] },
   },
   { object: `migrations.${table}.${table}_pkey`, exempts: ['tenant-unique'], reason: JOURNAL },
 ];
@@ -176,7 +177,7 @@ const TENANT_OPENER: AllowlistEntry = {
   reason:
     'Sets the tenant of a transaction, once: app_runtime may not call set_config itself, so that ' +
     'no query given as text can change the tenant',
-  privileges: { app_runtime: ['EXECUTE'], app_auth: [] },
+  privileges: { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] },
   sha256: '46fb03f0aa0245a659119fe5e3e1b8c5a87cfbe430b4e83ecf127f0894e88f9b',
 };
 
@@ -187,7 +188,7 @@ const USER_OPENER: AllowlistEntry = {
   reason:
     'Names the person of a transaction before a tenant is chosen, once: app_auth may not call ' +
     'set_config itself, for the same reason as app_runtime (ADR-0025)',
-  privileges: { app_runtime: [], app_auth: ['EXECUTE'] },
+  privileges: { app_runtime: [], app_auth: ['EXECUTE'], app_queue: [] },
   sha256: '43db91d09c83ce14ea8f1d5aa693a3fc8b41f27ecaa38385e164f8271d4f30b8',
 };
 
@@ -212,7 +213,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     object: 'app',
     exempts: ['auth-grants'],
     reason: 'app_auth reaches the three tables and the opener below; CREATE stays with app_owner',
-    privileges: { app_runtime: ['USAGE'], app_auth: ['USAGE'] },
+    privileges: { app_runtime: ['USAGE'], app_auth: ['USAGE'], app_queue: [] },
   },
   {
     object: 'app.tenant',
@@ -236,6 +237,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     privileges: {
       app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,locale,version,updated_at)'],
       app_auth: ['SELECT(id,slug,name,locale,status)'],
+      app_queue: [],
     },
   },
   {
@@ -298,6 +300,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
         'INSERT(id,email,display_name,status,auth_issuer,auth_subject,version)',
         'UPDATE(status,auth_issuer,auth_subject,version,updated_at)',
       ],
+      app_queue: [],
     },
   },
   ...[
@@ -333,6 +336,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     privileges: {
       app_runtime: ['SELECT', 'INSERT', 'UPDATE(status,version,updated_at)'],
       app_auth: ['SELECT(id,tenant_id,user_id,type,status)'],
+      app_queue: [],
     },
   },
 ];
@@ -348,7 +352,7 @@ const PRE_LOGIN_ROWS: ReplacementPolicy = {
 };
 const libraryTable = (name: string, app_auth: readonly string[]): LibraryTable => ({
   name,
-  privileges: { app_runtime: [], app_auth },
+  privileges: { app_runtime: [], app_auth, app_queue: [] },
   policies: app_auth.length > 0 ? [PRE_LOGIN_ROWS] : [],
 });
 
@@ -366,7 +370,7 @@ const AUTH_LIBRARY: LibrarySchemaEntry = {
     // The library expects the table; nothing that is switched on uses it.
     libraryTable('verification', []),
   ],
-  sequences: { app_runtime: [], app_auth: [] },
+  sequences: { app_runtime: [], app_auth: [], app_queue: [] },
 };
 
 /**
@@ -384,7 +388,106 @@ const ORG_NODE: AllowlistEntry = {
   privileges: {
     app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,status,version,updated_at)'],
     app_auth: [],
+    app_queue: [],
   },
+};
+
+/** Everything on one table of the queue, to one role. */
+const queuePolicy = (
+  name: string,
+  role: string,
+  command: ReplacementPolicy['command'] = 'ALL',
+): ReplacementPolicy => ({
+  ...{ name, roles: [role], command, permissive: true, using: 'true' },
+  check: command === 'SELECT' ? null : 'true',
+});
+/** A job is taken only for the tenant and the actor that the transaction was opened for. */
+const PUBLISH_OWN: ReplacementPolicy = {
+  ...{ name: 'publish_own', roles: ['app_runtime'], command: 'INSERT', permissive: true },
+  using: null,
+  check: `(((data ->> 'tenantId'::text) = ( SELECT NULLIF(current_setting('app.tenant_id'::text, true), ''::text) AS "nullif")) AND (
+CASE (data #>> '{actor,type}'::text[])
+    WHEN 'human'::text THEN (data #>> '{actor,membershipId}'::text[])
+    WHEN 'agent'::text THEN (data #>> '{actor,serviceIdentityId}'::text[])
+    WHEN 'system'::text THEN ('system:'::text || (data #>> '{actor,name}'::text[]))
+    ELSE NULL::text
+END = ( SELECT NULLIF(current_setting('app.actor_id'::text, true), ''::text) AS "nullif")))`,
+};
+const queueTable = (
+  name: string,
+  app_queue: readonly string[] = [],
+  app_runtime: readonly string[] = [],
+  policies: readonly ReplacementPolicy[] = [],
+): LibraryTable => ({
+  name,
+  privileges: { app_runtime, app_auth: [], app_queue },
+  policies: [
+    // Without it the forced row-level security would hide the rows from a migration of the library.
+    queuePolicy('migrations', 'app_owner'),
+    ...(app_queue.length > 0 ? [queuePolicy('queue_worker', 'app_queue')] : []),
+    ...policies,
+  ],
+});
+const READ_SETTINGS = queuePolicy('read_settings', 'app_runtime', 'SELECT');
+
+/** The tables of the job library, with the jobs of every tenant (packages/events/README.md). */
+const QUEUE_LIBRARY: LibrarySchemaEntry = {
+  kind: 'library-schema',
+  schema: 'pgboss',
+  reason:
+    'Jobs of all tenants, kept by the job library. app_runtime adds a job for the tenant and actor ' +
+    'of its transaction and reads none; app_queue runs the library and reaches nothing else; the ' +
+    'worker verifies every job against the tables of its tenant before it acts. Payloads carry ids',
+  tables: [
+    queueTable('version', ['SELECT', 'UPDATE(flow_on)']),
+    queueTable(
+      'queue',
+      [
+        'SELECT',
+        'UPDATE(monitor_claim_on,monitor_on,maintain_on,deferred_count,blocked_count,queued_count,' +
+          'ready_count,active_count,failed_count,total_count,retained_count,retained_on,' +
+          'singletons_active,ready_history)',
+      ],
+      [
+        'SELECT(name,policy,retry_limit,retry_delay,retry_backoff,retry_delay_max,expire_seconds,' +
+          'retention_seconds,deletion_seconds,dead_letter,heartbeat_seconds)',
+      ],
+      [READ_SETTINGS],
+    ),
+    queueTable('subscription', ['SELECT'], ['SELECT(event,name)'], [READ_SETTINGS]),
+    queueTable('job', ['INSERT']),
+    queueTable(
+      'job_common',
+      ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      [
+        'INSERT(id,name,data,policy,retry_limit,retry_delay,retry_backoff,retry_delay_max,' +
+          'expire_seconds,deletion_seconds,keep_until,dead_letter,heartbeat_seconds)',
+      ],
+      [PUBLISH_OWN],
+    ),
+    queueTable('job_dependency', ['SELECT', 'DELETE']),
+    queueTable('instance', ['SELECT', 'UPDATE(stopped_on)', 'DELETE']),
+    // The features that use these are off.
+    ...['schedule', 'bam', 'warning', 'queue_stats'].map((name) => queueTable(name)),
+  ],
+  sequences: { app_runtime: [], app_auth: [], app_queue: [] },
+};
+const QUEUE_CLOCK: AllowlistEntry = {
+  object: 'pgboss.job_now()',
+  exempts: ['executable-function'],
+  reason: 'What time it is, in every statement of the job library: now() and nothing else',
+  privileges: { app_runtime: [], app_auth: [], app_queue: ['EXECUTE'] },
+  sha256: '3f827e651af737cc16b9094387f67010edb3eb7d4d7daf1b2a043d91e222d434',
+};
+/** A tenant table with the tenant policy, listed for its privileges like the one above. */
+const PROCESSED_EVENT: AllowlistEntry = {
+  object: 'app.processed_event',
+  exempts: ['policy-exact'],
+  reason:
+    'The tenant policy and no other. Append-only: whoever could change or delete a row could have ' +
+    'the effect of an event twice',
+  replacement: [tenantPolicy('tenant_id')],
+  privileges: { app_runtime: ['SELECT', 'INSERT'], app_auth: [], app_queue: [] },
 };
 
 export const ALLOWLIST: readonly AllowlistItem[] = [
@@ -392,7 +495,10 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   USER_OPENER,
   ...PRE_LOGIN,
   AUTH_LIBRARY,
+  QUEUE_LIBRARY,
+  QUEUE_CLOCK,
   ORG_NODE,
+  PROCESSED_EVENT,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),

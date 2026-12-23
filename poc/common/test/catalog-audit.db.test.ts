@@ -18,7 +18,7 @@ const POC_SCHEMA: AllowlistItem = {
   object: 'poc',
   exempts: ['unknown-schema'],
   reason: 'Throwaway schema of the proof of concept; its tables follow the tenant table contract',
-  privileges: { app_runtime: ['USAGE'], app_auth: [] },
+  privileges: { app_runtime: ['USAGE'], app_auth: [], app_queue: [] },
 };
 const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
 
@@ -33,7 +33,7 @@ type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 let scratch: ScratchDb;
 const clients: Client[] = [];
 let owner: Client;
-let roleClients: Record<'app_runtime' | 'app_auth', Client>;
+let roleClients: Record<'app_runtime' | 'app_auth' | 'app_queue', Client>;
 
 beforeAll(async () => {
   scratch = await createScratchDatabase({
@@ -45,7 +45,11 @@ beforeAll(async () => {
     return client;
   };
   owner = await connect('app_owner');
-  roleClients = { app_runtime: await connect('app_runtime'), app_auth: await connect('app_auth') };
+  roleClients = {
+    app_runtime: await connect('app_runtime'),
+    app_auth: await connect('app_auth'),
+    app_queue: await connect('app_queue'),
+  };
 });
 afterAll(async () => {
   await Promise.all(clients.map((client) => client.end()));

@@ -6,7 +6,7 @@ export interface CatalogClient {
 }
 
 /** The roles the application connects as. Every grant rule covers all of them. */
-export const APPLICATION_ROLES = ['app_runtime', 'app_auth'] as const;
+export const APPLICATION_ROLES = ['app_runtime', 'app_auth', 'app_queue'] as const;
 export type ApplicationRole = (typeof APPLICATION_ROLES)[number];
 
 export const OWNER = 'app_owner';

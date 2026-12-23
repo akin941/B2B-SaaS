@@ -13,8 +13,9 @@ export interface Tx {
 
 export interface NewRow {
   /**
-   * Every column the row needs except `tenant_id`, which the suite adds itself. The primary key
-   * columns must be here, with values never used before.
+   * Every column the row needs except the one that says whose it is (`tenant_id`, or `id` of the
+   * tenant root), which the suite adds itself. The rest of the primary key must be here, with
+   * values never used before.
    */
   values: Readonly<Record<string, unknown>>;
   /**
@@ -24,21 +25,28 @@ export interface NewRow {
   change: { readonly column: string; readonly value: unknown };
 }
 
-export type WritePrivilege = 'UPDATE' | 'DELETE';
+/** `MOVE` is `UPDATE` of the column that says whose the row is. */
+export type WritePrivilege = 'UPDATE' | 'DELETE' | 'MOVE';
 
 export interface RowFactory {
   /**
-   * What `app_runtime` must NOT be able to do, for an append-only table. It is checked, not
+   * What `app_runtime` must NOT be able to do: an append-only table, for one. It is checked, not
    * trusted: a statement that works although it is named here is a finding, and so is one that
    * is refused although it is not.
    */
   denied?: readonly WritePrivilege[];
   /**
+   * Columns whose values are unique across all tenants, on purpose and on the allowlist. Checked as
+   * well: the value of another tenant's row must be refused in them, and in no other column.
+   */
+  acrossTenants?: readonly string[];
+  /**
    * Inserts the rows the new one refers to, as this tenant, and returns the new row WITHOUT
    * inserting it: the suite does that in every way it has to test, so that only this table's
-   * policy can refuse it, never the one of a parent.
+   * policy can refuse it, never the one of a parent. `auth` is a session of `app_auth`, outside
+   * that transaction, for parents that only that role may write.
    */
-  row(tx: Tx, tenantId: string): Promise<NewRow>;
+  row(tx: Tx, tenantId: string, auth: Tx): Promise<NewRow>;
 }
 
 /** By `schema.table`. */
@@ -51,4 +59,57 @@ export const rowFactories: RowFactories = registered;
 export function registerRowFactory(table: string, factory: RowFactory): void {
   if (registered.has(table)) throw new Error(`Two row factories for ${table}`);
   registered.set(table, factory);
+}
+
+/** What a factory of the two kinds below makes its rows with. */
+export interface Hands {
+  /** As `app_runtime`, in a transaction of this tenant. */
+  as<T>(tenantId: string, work: (tx: Tx) => Promise<T>): Promise<T>;
+  /** A session of `app_auth`. */
+  auth: Tx;
+}
+
+/** Rows of which each reader may see its own share. */
+export interface SharedRows {
+  /** By tenant or by person, the keys each may see: exactly these, and none of them nothing. */
+  visible: ReadonlyMap<string, readonly string[]>;
+  /** Every key that was made, also those that nobody listed above sees. */
+  all: readonly string[];
+}
+
+/** For a global table: `app_runtime` reads what a tenant may see of it and writes nothing. */
+export interface GlobalFactory {
+  /** One column with a value of its own in every row. */
+  key: string;
+  /**
+   * For a table of people, in which `app_auth` changes the row of the person it is for: a column it
+   * may change and another valid value.
+   */
+  change?: { readonly column: string; readonly value: unknown };
+  /** For two tenants nobody has used before, the first of which sorts before the second. */
+  rows(hands: Hands, tenants: readonly [string, string]): Promise<SharedRows>;
+}
+
+/** For a tenant table that `app_auth` reads: what a person sees before a tenant is chosen. */
+export interface PreLoginFactory {
+  /** One column `app_auth` may read, with a value of its own in every row. */
+  key: string;
+  /** For two people nobody has used before, the first of whom sorts before the second. */
+  rows(hands: Hands, people: readonly [string, string]): Promise<SharedRows>;
+}
+
+const globals = new Map<string, GlobalFactory>();
+const preLogin = new Map<string, PreLoginFactory>();
+
+export const globalFactories: ReadonlyMap<string, GlobalFactory> = globals;
+export const preLoginFactories: ReadonlyMap<string, PreLoginFactory> = preLogin;
+
+export function registerGlobalFactory(table: string, factory: GlobalFactory): void {
+  if (globals.has(table)) throw new Error(`Two factories for the global table ${table}`);
+  globals.set(table, factory);
+}
+
+export function registerPreLoginFactory(table: string, factory: PreLoginFactory): void {
+  if (preLogin.has(table)) throw new Error(`Two pre-login factories for ${table}`);
+  preLogin.set(table, factory);
 }

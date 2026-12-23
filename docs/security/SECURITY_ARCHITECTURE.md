@@ -149,7 +149,7 @@ Model: paylaşılan şema, her tenant tablosunda `tenant_id NOT NULL`, FORCE RLS
 
 ### 4.1 PostgreSQL ayrıntıları ([N05](../research/notes/05-authz-tenancy-supabase.md))
 
-- Roller: `app_owner` (tablo sahibi, yalnız migration); `app_runtime` (`NOSUPERUSER NOBYPASSRLS`, hiçbir tablonun sahibi değil, `TRUNCATE` yok); gerekirse `app_platform` (cross-tenant iş; ayrı pool, ayrı secret, her kullanım audit'li).
+- Roller: `app_owner` (tablo sahibi, yalnız migration); `app_runtime` (`NOSUPERUSER NOBYPASSRLS`, hiçbir tablonun sahibi değil, `TRUNCATE` yok); `app_auth` (yalnız tenant seçilmeden önce: kişi araması ve tek bir kişinin üyelikleri; ayrı pool, ayrı secret, [ADR-0025](../decisions/adr/0025-pre-login-database-role.md)); gerekirse `app_platform` (cross-tenant iş; ayrı pool, ayrı secret, her kullanım audit'li).
 - Her tenant tablosunda `ENABLE` **ve** `FORCE ROW LEVEL SECURITY`; policy'de `USING` ve `WITH CHECK`; ayar yoksa `NULL` → eşleşme yok.
 - Context yalnız transaction kapsamlıdır: `SET LOCAL` veya `set_config(..., true)`. Session düzeyi `SET` yasaktır (pooled connection'da sonraki istemciye taşınır).
 - Tek giriş kapısı `withTenantTx(ctx, fn)`; ham pool export edilmez.

@@ -1,16 +1,19 @@
 /** What `withTenantTx` and its handle throw. No message carries a value of the caller. */
 
-/** No tenant context, or not one that `issueTenantContext` made for this `Db`. */
+/**
+ * No tenant context, or not one that `issueTenantContext` made for this `Db`; or no user id for a
+ * transaction of the pre-login role.
+ */
 export class TenantContextError extends Error {
   override readonly name = 'TenantContextError';
 }
 
-/** `withTenantTx` inside an open one, of the same `Db` or another. Pass the `tx` on instead. */
+/** A transaction inside an open one, of the same `Db` or another, of either kind. Pass the `tx` on instead. */
 export class NestedTenantTxError extends Error {
   override readonly name = 'NestedTenantTxError';
 
   constructor() {
-    super('withTenantTx was called inside an open tenant transaction: pass the tx as a parameter');
+    super('A transaction was asked for inside an open one: pass the tx as a parameter');
   }
 }
 

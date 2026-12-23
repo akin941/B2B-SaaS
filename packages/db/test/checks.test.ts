@@ -21,7 +21,7 @@ async function failure(work: Promise<unknown>): Promise<string> {
 }
 
 describe('a connection', () => {
-  const good = { version: 180000, tenant: null, actor: null };
+  const good = { version: 180000, tenant: null, actor: null, person: null };
   const check = (state: object | undefined) =>
     failure(
       checkConnection(
@@ -36,17 +36,20 @@ describe('a connection', () => {
             }),
         },
         [],
+        [],
+        [],
       ),
     );
 
   it.each<[string, object | undefined, string]>([
     ['PostgreSQL 18, nothing set', good, 'passed'],
-    ['an emptied setting', { ...good, tenant: '', actor: '' }, 'passed'],
+    ['an emptied setting', { ...good, tenant: '', actor: '', person: '' }, 'passed'],
     ['PostgreSQL 17', { ...good, version: 179999 }, 'server-version'],
     ['no version', { ...good, version: null }, 'server-version'],
     ['no answer', undefined, 'server-version'],
     ['a tenant', { ...good, tenant: 'x' }, 'tenant-setting'],
     ['an actor', { ...good, actor: 'x' }, 'tenant-setting'],
+    ['a user', { ...good, person: 'x' }, 'tenant-setting'],
   ])('with %s', async (_, state, expected) => {
     expect(await check(state)).toBe(expected);
   });

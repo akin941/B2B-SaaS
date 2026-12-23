@@ -13,6 +13,7 @@ export const EXEMPTIBLE_RULES = [
   'tenant-index',
   'tenant-primary-key',
   'composite-fk',
+  'fk-cascade',
   'tenant-unique',
   'view-invoker',
   'definer-function',
@@ -95,7 +96,8 @@ export interface AllowlistEntry {
   replacement?: readonly ReplacementPolicy[];
   /**
    * Required with `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`,
-   * `definer-function`, `executable-function` and `auth-grants`.
+   * `definer-function`, `executable-function` and `auth-grants`. Of a global table `SELECT`,
+   * `INSERT` and `UPDATE` name their columns: one that is added later is nobody's until it is here.
    */
   privileges?: RolePrivileges;
   /**
@@ -103,6 +105,13 @@ export interface AllowlistEntry {
    * of `pg_get_functiondef` with `search_path = pg_catalog, pg_temp`. The violation prints it.
    */
   sha256?: string;
+  /**
+   * With `tenant-column` in `exempts`, for a table that is still a tenant's but says so in another
+   * column: the tenant root, where it is `id`. It must be a `uuid` and the whole primary key, and a
+   * foreign key to the table must pair it with `tenant_id`. The table counts as a tenant table and
+   * the behaviour gate tries it like every other one. Without this the table is global.
+   */
+  isolation?: string;
 }
 
 /**
@@ -126,7 +135,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 0;
+export const MIN_TENANT_TABLES: number = 2;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -158,8 +167,167 @@ const TENANT_OPENER: AllowlistEntry = {
   sha256: '46fb03f0aa0245a659119fe5e3e1b8c5a87cfbe430b4e83ecf127f0894e88f9b',
 };
 
+/** The same file; used by `withUserTx` alone. */
+const USER_OPENER: AllowlistEntry = {
+  object: 'app.open_user_transaction(uuid)',
+  exempts: ['definer-function', 'executable-function', 'auth-grants'],
+  reason:
+    'Names the person of a transaction before a tenant is chosen, once: app_auth may not call ' +
+    'set_config itself, for the same reason as app_runtime (ADR-0025)',
+  privileges: { app_runtime: [], app_auth: ['EXECUTE'] },
+  sha256: '43db91d09c83ce14ea8f1d5aa693a3fc8b41f27ecaa38385e164f8271d4f30b8',
+};
+
+/** As PostgreSQL prints the conditions of the policies below. */
+const setting = (name: string) =>
+  `( SELECT (NULLIF(current_setting('${name}'::text, true), ''::text))::uuid AS "nullif")`;
+/** No tenant and no person: the policy of app.membership for the same role says which are found. */
+const memberExists = (condition: string) =>
+  `(EXISTS ( SELECT\n   FROM app.membership m\n  WHERE (m.${condition})))`;
+const tenantPolicy = (column: string): ReplacementPolicy => ({
+  name: 'tenant_isolation',
+  roles: ['app_runtime'],
+  command: 'ALL',
+  permissive: true,
+  using: `(${column} = ${setting('app.tenant_id')})`,
+  check: `(${column} = ${setting('app.tenant_id')})`,
+});
+
+/** Who somebody is and where they belong, which app_auth asks before there is a tenant (ADR-0025). */
+const PRE_LOGIN: readonly AllowlistEntry[] = [
+  {
+    object: 'app',
+    exempts: ['auth-grants'],
+    reason: 'app_auth reaches the three tables and the opener below; CREATE stays with app_owner',
+    privileges: { app_runtime: ['USAGE'], app_auth: ['USAGE'] },
+  },
+  {
+    object: 'app.tenant',
+    isolation: 'id',
+    exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
+    reason:
+      'Tenant root: the row is the tenant, so its own id is the isolation column. app_auth reads ' +
+      'what a person chooses a tenant by, of the tenants that person has a membership in. A tenant ' +
+      'does not change its own status, slug or currency',
+    replacement: [
+      tenantPolicy('id'),
+      {
+        name: 'own_tenants',
+        roles: ['app_auth'],
+        command: 'SELECT',
+        permissive: true,
+        using: memberExists('tenant_id = tenant.id'),
+        check: null,
+      },
+    ],
+    privileges: {
+      app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,locale,version,updated_at)'],
+      app_auth: ['SELECT(id,slug,name,locale,status)'],
+    },
+  },
+  {
+    object: 'app.tenant.tenant_pkey',
+    exempts: ['tenant-unique'],
+    reason: 'Tenant root: the key is the isolation column itself',
+  },
+  {
+    object: 'app.tenant.tenant_slug_key',
+    exempts: ['tenant-unique'],
+    reason:
+      'A slug is an address, unique across tenants on purpose: whoever provisions a tenant learns ' +
+      'that one is taken',
+  },
+  {
+    object: 'app.app_user',
+    exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
+    reason:
+      'Global: a person may belong to several tenants, and is looked up before one is chosen. No ' +
+      'business data. A tenant reads who its members are, not how they sign in, and changes nobody. ' +
+      'app_auth looks up and adds anyone, and changes the one person its transaction is for',
+    replacement: [
+      {
+        name: 'look_up',
+        roles: ['app_auth'],
+        command: 'SELECT',
+        permissive: true,
+        using: 'true',
+        check: null,
+      },
+      {
+        name: 'sign_up',
+        roles: ['app_auth'],
+        command: 'INSERT',
+        permissive: true,
+        using: null,
+        check: 'true',
+      },
+      {
+        name: 'own_account',
+        roles: ['app_auth'],
+        command: 'UPDATE',
+        permissive: true,
+        using: `(id = ${setting('app.user_id')})`,
+        check: `(id = ${setting('app.user_id')})`,
+      },
+      {
+        name: 'tenant_members',
+        roles: ['app_runtime'],
+        command: 'SELECT',
+        permissive: true,
+        using: memberExists('user_id = app_user.id'),
+        check: null,
+      },
+    ],
+    privileges: {
+      app_runtime: ['SELECT(id,email,display_name,status)'],
+      app_auth: [
+        'SELECT(id,email,display_name,status,auth_issuer,auth_subject,version)',
+        'INSERT(id,email,display_name,status,auth_issuer,auth_subject,version)',
+        'UPDATE(status,auth_issuer,auth_subject,version,updated_at)',
+      ],
+    },
+  },
+  ...[
+    ['app_user_pkey', 'Global table: the key of a person'],
+    ['app_user_email_key', 'One person per address, whatever the tenant; only app_auth writes it'],
+    [
+      'app_user_auth_key',
+      'One person per identity of the authentication port; only app_auth writes it',
+    ],
+  ].map(([key = '', reason = '']): AllowlistEntry => ({
+    object: `app.app_user.${key}`,
+    exempts: ['tenant-unique'],
+    reason,
+  })),
+  {
+    object: 'app.membership',
+    exempts: ['policy-exact', 'auth-grants'],
+    reason:
+      'A tenant table of which app_runtime changes the status alone: whose membership it is stays, ' +
+      'and so does the row. app_auth reads the memberships of the one person ' +
+      'its transaction was opened for, and writes none',
+    replacement: [
+      tenantPolicy('tenant_id'),
+      {
+        name: 'own_memberships',
+        roles: ['app_auth'],
+        command: 'SELECT',
+        permissive: true,
+        using: `(user_id = ${setting('app.user_id')})`,
+        check: null,
+      },
+    ],
+    privileges: {
+      app_runtime: ['SELECT', 'INSERT', 'UPDATE(status,version,updated_at)'],
+      app_auth: ['SELECT'],
+    },
+  },
+];
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
+  USER_OPENER,
+  ...PRE_LOGIN,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),
@@ -189,4 +357,5 @@ export interface TriedElsewhere {
 
 export const TRIED_ELSEWHERE: readonly TriedElsewhere[] = [
   { object: TENANT_OPENER.object, test: 'packages/db/test/opener.db.test.ts' },
+  { object: USER_OPENER.object, test: 'packages/db/test/auth-db.db.test.ts' },
 ];

@@ -208,12 +208,14 @@ describe('app_auth', () => {
     await expect(auth.query(sql)).rejects.toMatchObject(DENIED);
   });
 
-  it('has no privilege on the schema or the table', async () => {
+  it('may use the schema and nothing in a table that names no grant for it', async () => {
     const { rows } = await auth.query(
-      `SELECT has_schema_privilege('app', 'USAGE, CREATE') AS schema,
-              (SELECT count(*)::int FROM pg_class c, aclexplode(c.relacl) a
-               WHERE a.grantee = current_user::regrole) AS relations`,
+      `SELECT has_schema_privilege('app', 'USAGE') AS usage,
+              has_schema_privilege('app', 'CREATE') AS create,
+              has_any_column_privilege($1, 'SELECT, INSERT, UPDATE, REFERENCES')
+                OR has_table_privilege($1, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN') AS relation`,
+      [table],
     );
-    expect(rows).toEqual([{ schema: false, relations: 0 }]);
+    expect(rows).toEqual([{ usage: true, create: false, relation: false }]);
   });
 });

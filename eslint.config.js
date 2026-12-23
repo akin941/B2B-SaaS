@@ -56,7 +56,7 @@ const DRIVER_SELECTORS = [
   `ImportExpression[source.value=/${DRIVER_MODULE}/]`,
   `CallExpression[callee.name='require'][arguments.0.value=/${DRIVER_MODULE}/]`,
 ];
-const SETTING = String.raw`/(?<![\w$])(set_config|SET_CONFIG)(?![\w$])|app\.tenant_id|\b(SET\s+(LOCAL|ROLE|SESSION)|set\s+(local|role|session))\b/`;
+const SETTING = String.raw`/(?<![\w$])(set_config|SET_CONFIG)(?![\w$])|app\.(tenant|user)_id|\b(SET\s+(LOCAL|ROLE|SESSION)|set\s+(local|role|session))\b/`;
 const CONTEXT_SELECTORS = [`Literal[value=${SETTING}]`, `TemplateElement[value.raw=${SETTING}]`];
 // A name that is written here, or looked up in a constant: never one that came from outside.
 const NOT_FIXED =
@@ -92,8 +92,9 @@ const SQL_TEXT_SELECTORS = [
 // not who gets it from there. The functions are called and nothing else, so they cannot be exported
 // under any name or in any wrapper. scripts/ci/__tests__/bootstrap-exports.test.ts checks the
 // entries of all packages by type.
-const BOOTSTRAP = 'createDb and issueTenantContext are only called, never passed on or exported.';
-const BOOTSTRAP_NAMES = '/^(createDb|issueTenantContext)$/';
+const BOOTSTRAP =
+  'createDb, createAuthDb and issueTenantContext are only called, never passed on or exported.';
+const BOOTSTRAP_NAMES = '/^(createDb|createAuthDb|issueTenantContext)$/';
 const BOOTSTRAP_MODULE = '/^@aibos.db.bootstrap$/';
 const BOOTSTRAP_SELECTORS = [
   `ExportNamedDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
@@ -102,14 +103,26 @@ const BOOTSTRAP_SELECTORS = [
   `ImportExpression[source.value=${BOOTSTRAP_MODULE}]`,
   `CallExpression[callee.name='require'][arguments.0.value=${BOOTSTRAP_MODULE}]`,
   `ImportSpecifier[imported.name='createDb']:not([local.name='createDb'])`,
+  `ImportSpecifier[imported.name='createAuthDb']:not([local.name='createAuthDb'])`,
   `ImportSpecifier[imported.name='issueTenantContext']:not([local.name='issueTenantContext'])`,
   `Identifier[name=${BOOTSTRAP_NAMES}]:not(CallExpression > .callee):not(ImportSpecifier > Identifier)`,
+];
+
+// The same entry serves packages that open tenants and none that ask who somebody is.
+const PRE_LOGIN = 'Only packages/identity and apps/server work before a tenant is chosen.';
+const PRE_LOGIN_SELECTORS = [
+  `ImportDeclaration[source.value=${BOOTSTRAP_MODULE}] > ImportSpecifier[imported.name=/^(createAuthDb|AuthDb|AuthTx)$/]`,
 ];
 
 const messages = (selectors, message) => selectors.map((selector) => ({ selector, message }));
 const DATABASE = ['packages/db/**'];
 /** What sets the tenant or tests that: the two packages, and nothing else. */
 const DATABASE_AND_GATE = [...DATABASE, 'packages/testing/**'];
+/** Who may use the pre-login role: as above, the two named in the message, and test files. */
+const WITH_PRE_LOGIN = [
+  ...DATABASE_AND_GATE,
+  ...['packages/identity/**', 'apps/server/**', '**/*.{test,spec}.*'],
+];
 
 /** Later blocks replace the whole rule, so each one lists everything that applies to its files. */
 const syntax = (extensions, selectors) => {
@@ -132,6 +145,12 @@ const syntax = (extensions, selectors) => {
     block([], loads, loading),
     block(DATABASE, [...loads, ...driver]),
     block(DATABASE_AND_GATE, [...loads, ...driver, ...gate]),
+    block(WITH_PRE_LOGIN, [
+      ...loads,
+      ...driver,
+      ...gate,
+      ...messages(PRE_LOGIN_SELECTORS, PRE_LOGIN),
+    ]),
   ];
 };
 const driverImports = {
@@ -178,6 +197,19 @@ const runtimeLoads = {
         globals: ['Worker', 'SharedWorker'].map((name) => ({ name, message: UNSEEN })),
         checkGlobalObject: true,
       },
+    ],
+  },
+};
+// The case of an address must not depend on where the server runs: a Turkish locale makes ı of I.
+const localeCase = {
+  files: ['packages/identity/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  rules: {
+    'no-restricted-properties': [
+      'error',
+      ...['toLocaleLowerCase', 'toLocaleUpperCase'].map((property) => ({
+        property,
+        message: 'It follows the locale of the process. Use toLowerCase or toUpperCase.',
+      })),
     ],
   },
 };
@@ -260,6 +292,7 @@ export default defineConfig(
   runtimeLoads,
   pocMigrateTest,
   driverImports,
+  localeCase,
   serverImports,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),

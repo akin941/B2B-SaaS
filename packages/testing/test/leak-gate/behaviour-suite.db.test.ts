@@ -5,11 +5,23 @@ import { statSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runPolicyBehaviour } from '../../src/leak-gate/behaviour.ts';
 import {
+  globalFactories,
+  preLoginFactories,
+  registerGlobalFactory,
+  registerPreLoginFactory,
   registerRowFactory,
   rowFactories,
+  type GlobalFactory,
   type NewRow,
+  type PreLoginFactory,
   type RowFactory,
+  type SharedRows,
 } from '../../src/leak-gate/rows.ts';
+import {
+  runGlobalBehaviour,
+  runPreLoginBehaviour,
+  type SharedOptions,
+} from '../../src/leak-gate/shared.ts';
 import {
   createTemplate,
   extraRoots,
@@ -124,6 +136,167 @@ describe('the behaviour suite', () => {
   });
 });
 
+describe('the tenant root', () => {
+  const TENANT = 'app.tenant';
+  const run = async (change: Partial<RowFactory>) => {
+    const factory = rowFactories.get(TENANT);
+    if (!factory) throw new Error('no factory');
+    const factories = new Map([...rowFactories, [TENANT, { ...factory, ...change }]]);
+    const { findings } = await runPolicyBehaviour({ ...(await copy.options(TENANT)), factories });
+    return [...new Set(findings.map(({ check }) => check))];
+  };
+
+  it('is tried by its own column, and must say which values are unique across tenants', async () => {
+    expect(await run({})).toEqual([]);
+    expect(await run({ acrossTenants: [] })).toEqual(['shared-key']);
+    // Said of a column that is not.
+    expect(await run({ acrossTenants: ['slug', 'name'] })).toEqual(['shared-key']);
+    expect(await run({ denied: ['MOVE'] })).toEqual(['own-row']);
+    // A row that cannot be moved for lack of the privilege is said to be so.
+    expect(await run({ denied: ['DELETE'] })).toEqual(['tenant-move']);
+  });
+
+  it('has a factory that leaves out the column the suite sets', async () => {
+    const row = () =>
+      Promise.resolve({ values: { id: randomUUID() }, change: { column: 'name', value: 'x' } });
+    expect(await run({ row })).toEqual(['invalid-factory']);
+  });
+});
+
+describe('the suites of the shared tables', () => {
+  const GLOBAL = 'app.app_user';
+  const MEMBERS = 'app.membership';
+  const shares = (visible: [string, string[]][], all: string[]): SharedRows => ({
+    ...{ visible: new Map(visible), all },
+  });
+  const run = async (change: Partial<SharedOptions>) => {
+    const options = { ...(await copy.shared()), ...change };
+    const { findings } = await (change.globalFactories
+      ? runGlobalBehaviour(options)
+      : runPreLoginBehaviour(options));
+    return findings.map(({ check, table, detail }) => `${check} ${table}: ${detail}`);
+  };
+  /** The same mistakes in either kind of factory. */
+  const kinds = [
+    {
+      kind: 'global',
+      table: GLOBAL,
+      with: (factory?: GlobalFactory, name = GLOBAL) =>
+        run({
+          globalFactories: new Map([
+            ...globalFactories,
+            ...(factory ? [[name, factory] as const] : []),
+          ]),
+        }),
+      without: () => run({ globalFactories: new Map() }),
+    },
+    {
+      kind: 'pre-login',
+      table: MEMBERS,
+      with: (factory?: PreLoginFactory, name = MEMBERS) =>
+        run({
+          preLoginFactories: new Map([
+            ...preLoginFactories,
+            ...(factory ? [[name, factory] as const] : []),
+          ]),
+        }),
+      without: () => run({ preLoginFactories: new Map() }),
+    },
+  ];
+
+  it.each(kinds)('need a factory for every table, and none for another: $kind', async (one) => {
+    expect(await one.with()).toEqual([]);
+    expect((await one.without()).join()).toContain(`missing-factory ${one.table}`);
+    const stale = await one.with(
+      { key: 'id', rows: () => Promise.resolve(shares([], [])) },
+      'app.gone',
+    );
+    expect(stale).toHaveLength(1);
+    expect(stale[0]).toContain('stale-factory app.gone');
+  });
+
+  it.each(
+    kinds.flatMap((one) => {
+      const cases: [string, GlobalFactory['rows'], string][] = [
+        ['throws', () => Promise.reject(new Error('no rows')), 'the factory failed: no rows'],
+        [
+          'gives a reader nothing',
+          (_, [a]) => Promise.resolve(shares([[a, ['x']]], ['x', 'y'])),
+          'without a row of its own',
+        ],
+        [
+          'shows everyone everything',
+          (_, [a, b]) =>
+            Promise.resolve(
+              shares(
+                [
+                  [a, ['x']],
+                  [b, ['x']],
+                ],
+                ['x'],
+              ),
+            ),
+          'every reader sees every row',
+        ],
+        [
+          'names a row it did not make',
+          (_, [a, b]) =>
+            Promise.resolve(
+              shares(
+                [
+                  [a, ['x']],
+                  [b, ['z']],
+                ],
+                ['x', 'y'],
+              ),
+            ),
+          'an unknown key',
+        ],
+      ];
+      return cases.map(([title, rows, message]) => ({ ...one, title, rows, message }));
+    }),
+  )('refuse a $kind factory that $title', async ({ with: use, table, rows, message }) => {
+    const findings = await use({ key: 'id', rows });
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain(`invalid-factory ${table}`);
+    expect(findings[0]).toContain(message);
+  });
+
+  it('refuse a second factory for a table', () => {
+    const factory = { key: 'id', rows: () => Promise.reject(new Error()) };
+    expect(() => {
+      registerGlobalFactory(GLOBAL, factory);
+    }).toThrow('Two factories for the global table');
+    expect(() => {
+      registerPreLoginFactory(MEMBERS, factory);
+    }).toThrow('Two pre-login factories');
+  });
+
+  it('need to know what app_auth may change of a person', async () => {
+    const factory = globalFactories.get(GLOBAL);
+    if (!factory) throw new Error('no factory');
+    const { change, ...silent } = factory;
+    expect(change).toBeDefined();
+    const findings = await run({ globalFactories: new Map([[GLOBAL, silent]]) });
+    expect(findings.join()).toContain('the factory must say what');
+  });
+
+  it('refuse a table on which the allowlist lets a role do more than they try', async () => {
+    const { globals, tables } = await copy.shared();
+    const writable = globals.map((ref) => ({
+      ...ref,
+      privileges: { ...ref.privileges, app_runtime: ['SELECT', 'UPDATE'] },
+    }));
+    const global = await run({
+      globals: writable.filter((ref) => ref.name === 'app_user'),
+      globalFactories,
+    });
+    expect(global.join()).toContain(`invalid-factory ${GLOBAL}`);
+    const auth = tables.map((ref) => ({ ...ref, auth: ref.auth.length > 0 ? ['UPDATE'] : [] }));
+    expect((await run({ tables: auth })).join()).toContain(`invalid-factory ${MEMBERS}`);
+  });
+});
+
 describe('an append-only table', () => {
   const denied: RowFactory = { ...always(row), denied: ['UPDATE', 'DELETE'] };
 
@@ -140,7 +313,7 @@ describe('an append-only table', () => {
       expect(await run(denied)).toContain('own-row');
       await other.owner.query(`REVOKE UPDATE, DELETE ON ${SAMPLE} FROM app_runtime`);
       expect(await run(denied)).toEqual([]);
-      expect(await run(always(row))).toEqual(['own-row']);
+      expect(await run(always(row))).toEqual(['own-row', 'tenant-move']);
 
       // The rest is still checked.
       await other.owner.query(`ALTER TABLE ${SAMPLE} DISABLE ROW LEVEL SECURITY`);

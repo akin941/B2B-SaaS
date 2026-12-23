@@ -14,7 +14,9 @@ function leakGate(extra?: string) {
 
 const TABLES = 'app.leak_sample, app.leak_sample_child';
 
-describe('pnpm test:leak', () => {
+// One command took 59 s on a quiet machine, and takes longer beside other suites; a limit that is too short
+// says nothing about leaks.
+describe('pnpm test:leak', { timeout: 300_000 }, () => {
   it('succeeds on the clean schema and names what it checked', () => {
     const { status, output } = leakGate();
     expect(output).toContain(TABLES);

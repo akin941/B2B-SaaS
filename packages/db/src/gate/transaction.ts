@@ -24,8 +24,13 @@ import type pg from 'pg';
 import { TenantTxAbortedError, TenantTxClosedError, TenantTxRefusedError } from './errors.ts';
 import { observed } from './unawaited.ts';
 
+/** In no object: it only keeps one kind of handle from being passed for the other. */
+declare const KIND: unique symbol;
+
 /** Without tables (`{}`): a package names its own with `tx.$extendTables<ItsTables>()`. */
-export type TenantTx = Transaction<object>;
+export type TenantTx = Transaction<object> & { readonly [KIND]?: 'tenant' };
+/** The same as `app_auth`, before there is a tenant. */
+export type AuthTx = Transaction<object> & { readonly [KIND]?: 'pre-login' };
 
 /** One statement, whatever its text: the extended protocol refuses a second one. */
 export function send(client: pg.ClientBase, text: string, values: readonly unknown[] = []) {
@@ -46,12 +51,12 @@ export function send(client: pg.ClientBase, text: string, values: readonly unkno
 const ALLOWED = /^[\s(]*(select|insert|update|delete|merge|with|values)\b/i;
 /**
  * What changes settings, or runs a query given as text, which could. The database refuses these to
- * app_runtime (infra/compose/initdb/per-database/database.sql), and that is what protects the
+ * the application roles (infra/compose/initdb/per-database/database.sql), and that is what protects the
  * tenant; here they fail earlier and with a better message. Whole names only, and an identifier
  * with Unicode escapes, which can spell any name.
  */
 const FORBIDDEN =
-  /(?<![\w$])(set_config|pg_settings|query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|ts_stat|ts_rewrite|open_tenant_transaction)(?![\w$])|(?<![\w$])u&"/i;
+  /(?<![\w$])(set_config|pg_settings|query_to_xml|query_to_xmlschema|query_to_xml_and_xmlschema|ts_stat|ts_rewrite|open_(?:tenant|user)_transaction)(?![\w$])|(?<![\w$])u&"/i;
 
 const refusal = (message: string) => observed(new TenantTxRefusedError(message));
 
@@ -241,7 +246,7 @@ const COUNTED = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
 /** One open transaction on one connection, from after its context is set until it settles. */
 export class Session {
   readonly #client: pg.ClientBase;
-  readonly tx: TenantTx;
+  readonly tx: Transaction<object>;
   #open = true;
   /** Settles, and never rejects, when the last query in line is done. */
   #last: Promise<void> | undefined;

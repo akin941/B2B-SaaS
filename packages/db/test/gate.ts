@@ -1,15 +1,18 @@
 /** A scratch database with the sample tenant tables, and a `Db` on it. */
 import { Secret } from '@aibos/config';
-import { newId, type TenantContext } from '@aibos/contracts';
+import { newId, UserId, type TenantContext } from '@aibos/contracts';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import {
+  createAuthDb,
   createDb,
   issueTenantContext,
+  type AuthDb,
   type DbConfig,
   type TenantContextInput,
 } from '../src/bootstrap/index.ts';
 import type { Db, TenantTx } from '../src/index.ts';
+import { findMigrationRoots } from '../src/migrate/index.ts';
 import {
   createScratchDatabase,
   localConnection,
@@ -24,6 +27,12 @@ const samples = resolve(repositoryRoot, 'packages/testing/fixtures/migrations');
 export const createSampleDatabase = (): Promise<ScratchDb> =>
   createScratchDatabase({ migrationRoots: [samples] });
 
+/** Every real table of the application, and the sample ones. */
+export const createRealDatabase = async (): Promise<ScratchDb> =>
+  createScratchDatabase({
+    migrationRoots: [...(await findMigrationRoots(repositoryRoot)), samples],
+  });
+
 export function configFor(
   database: string,
   { role = 'app_runtime', via = 'pooler' }: Partial<LocalTarget> = {},
@@ -36,6 +45,14 @@ export const openDb = (
   scratch: ScratchDb,
   { via, ...config }: Partial<DbConfig> & Pick<LocalTarget, 'via'> = {},
 ): Promise<Db> => createDb({ ...configFor(scratch.name, via && { via }), ...config });
+
+export const openAuthDb = (
+  scratch: ScratchDb,
+  { via = 'pooler', ...config }: Partial<DbConfig> & Pick<LocalTarget, 'via'> = {},
+): Promise<AuthDb> =>
+  createAuthDb({ ...configFor(scratch.name, { role: 'app_auth', via }), ...config });
+
+export const newUserId = (): UserId => UserId.parse(newId());
 
 export const input = (tenantId: string = newId()): TenantContextInput => ({
   tenantId,

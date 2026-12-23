@@ -275,6 +275,55 @@ describe('workspace layout', () => {
   const rootScripts = (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Manifest)
     .scripts as Record<string, string>;
 
+  /** The packages with a database suite that `pnpm test:db` does not start. */
+  const withoutDatabaseTests = (chain: string, manifests: readonly Manifest[]): string[] => {
+    const started = chain.split(' && ');
+    return manifests
+      .filter(({ name = '', scripts }) => {
+        const command = `pnpm --filter ${name} test:db`;
+        return scripts?.['test:db'] !== undefined && !started.includes(command);
+      })
+      .map(({ name = '' }) => name);
+  };
+  const manifests = directories.map(
+    (dir) => JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as Manifest,
+  );
+
+  it('starts the database tests of every package that has some', () => {
+    const chain = rootScripts['test:db'] ?? '';
+    expect(withoutDatabaseTests(chain, manifests)).toEqual([]);
+    expect(manifests.filter(({ scripts }) => scripts?.['test:db']).length).toBeGreaterThan(2);
+    // Every package with a database test has the script.
+    const files = execFileSync(
+      'git',
+      ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+      },
+    ).split('\0');
+    const tested = directories.filter((dir) =>
+      files.some((file) => file.startsWith(`${dir}/`) && file.endsWith('.db.test.ts')),
+    );
+    const scripted = directories.filter((_, i) => manifests[i]?.scripts?.['test:db']);
+    // packages/testing has its own command, `pnpm test:leak`; the proofs of concept share one part.
+    const shared = tested.filter((dir) => dir.startsWith('poc/'));
+    expect(tested.filter((dir) => dir !== 'packages/testing' && !shared.includes(dir))).toEqual(
+      scripted,
+    );
+    expect(shared).not.toEqual([]);
+    expect(chain).toMatch(/ && vitest run --dir poc .*\.db\.test\.( &&|$)/);
+  });
+
+  it('notices a package whose database tests nobody starts', () => {
+    const added = { name: '@aibos/organization', scripts: { 'test:db': 'vitest run' } };
+    const chain = rootScripts['test:db'] ?? '';
+    expect(withoutDatabaseTests(chain, [...manifests, added])).toEqual(['@aibos/organization']);
+    // Half a name, or a mention that starts nothing, does not count.
+    const similar = `${chain} && pnpm --filter @aibos/organization-x test:db && echo ${added.name}`;
+    expect(withoutDatabaseTests(similar, [added])).toEqual(['@aibos/organization']);
+  });
+
   it('has no root script that narrows a task', () => {
     expect(narrowedScripts(rootScripts)).toEqual([]);
   });

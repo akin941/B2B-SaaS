@@ -86,18 +86,25 @@ export interface Index {
   usable: boolean;
   tenantFirst: boolean;
   tenantInKey: boolean;
+  /** `name type` of every column of the key, in order. */
+  columns: string[];
 }
 
 export interface ForeignKey {
   schema: string;
+  /** The table it is on. */
+  source: string;
   targetSchema: string;
   target: string;
   key: string;
-  paired: boolean;
+  /** The column of the target that `tenant_id` is paired with, or null. */
+  tenantTarget: string | null;
   enforced: boolean;
   validated: boolean;
   /** `ON DELETE` or `ON UPDATE` sets `tenant_id` to its default or to NULL. */
   setsTenant: boolean;
+  /** The actions, where they are more than a refusal: `ON DELETE CASCADE`, for one. */
+  actions: string[];
 }
 
 export interface Routine {
@@ -227,12 +234,16 @@ const QUERIES = {
            coalesce(i.indkey[0] = ${TENANT_ATTRIBUTE('c.oid')}, false) AS "tenantFirst",
            EXISTS (SELECT FROM unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, place)
                    WHERE u.place <= i.indnkeyatts AND u.attnum = ${TENANT_ATTRIBUTE('c.oid')})
-             AS "tenantInKey"
+             AS "tenantInKey",
+           ARRAY(SELECT format('%s %s', a.attname, format_type(a.atttypid, NULL))
+                 FROM unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, place)
+                 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = u.attnum
+                 WHERE u.place <= i.indnkeyatts ORDER BY u.place) AS columns
     FROM pg_index i JOIN pg_class x ON x.oid = i.indexrelid
     JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE ${USER_SCHEMA}`,
   foreignKeys: `
-    SELECT n.nspname::text AS schema, tn.nspname::text AS "targetSchema",
+    SELECT n.nspname::text AS schema, ${RELATION} AS source, tn.nspname::text AS "targetSchema",
            format('%I.%I', tn.nspname, t.relname) AS target,
            format('%I.%I.%I', n.nspname, c.relname, k.conname) AS key,
            k.conenforced AS enforced, k.convalidated AS validated,
@@ -242,9 +253,13 @@ const QUERIES = {
                 = ANY (coalesce(nullif(k.confdelsetcols, '{}'), k.conkey)))
              OR (k.confupdtype IN ('n', 'd') AND ${TENANT_ATTRIBUTE('c.oid')} = ANY (k.conkey)),
              false) AS "setsTenant",
-           EXISTS (SELECT FROM unnest(k.conkey, k.confkey) u(source, target)
-                   WHERE u.source = ${TENANT_ATTRIBUTE('c.oid')}
-                     AND u.target = ${TENANT_ATTRIBUTE('t.oid')}) AS paired
+           ARRAY(SELECT format('ON %s %s', a.event, CASE a.action WHEN 'c' THEN 'CASCADE'
+                               WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END)
+                 FROM (VALUES ('DELETE', k.confdeltype), ('UPDATE', k.confupdtype)) a(event, action)
+                 WHERE a.action NOT IN ('a', 'r')) AS actions,
+           (SELECT a.attname::text FROM unnest(k.conkey, k.confkey) u(source, target)
+            JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = u.target
+            WHERE u.source = ${TENANT_ATTRIBUTE('c.oid')}) AS "tenantTarget"
     FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     JOIN pg_class t ON t.oid = k.confrelid JOIN pg_namespace tn ON tn.oid = t.relnamespace

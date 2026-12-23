@@ -11,8 +11,11 @@ import { checkPlans, type PlanResult } from '../../src/leak-gate/plans.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
 
 const ROWS = 20_000;
-const SAMPLE: TableRef = { schema: 'app', name: 'leak_sample' };
-const CHILD: TableRef = { schema: 'app', name: 'leak_sample_child' };
+const sample = (name: string): TableRef => ({
+  ...{ schema: 'app', name, tenantColumn: 'tenant_id', auth: [] },
+});
+const SAMPLE = sample('leak_sample');
+const CHILD = sample('leak_sample_child');
 
 let template: ScratchDb;
 let copy: Copy;

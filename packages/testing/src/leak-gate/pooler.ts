@@ -4,7 +4,7 @@
  * one connection served two tenants, so a run that never sees that fails.
  */
 import type { TableRef } from './catalog.ts';
-import { tableName, tableSql, type Finding, type RunWith, type Tenants } from './bench.ts';
+import { quote, tableName, tableSql, type Finding, type RunWith, type Tenants } from './bench.ts';
 import type { Tx } from './rows.ts';
 
 export interface PoolerOptions {
@@ -66,7 +66,8 @@ async function look(tx: Tx, tables: readonly TableRef[]): Promise<Seen> {
   );
   const rows = new Map<string, string[]>();
   for (const table of tables) {
-    const { rows: found } = await tx.query(`SELECT tenant_id::text AS t FROM ${tableSql(table)}`);
+    const owner = quote(table.tenantColumn);
+    const { rows: found } = await tx.query(`SELECT ${owner}::text AS t FROM ${tableSql(table)}`);
     rows.set(
       tableName(table),
       found.map((row) => String(row['t'])),

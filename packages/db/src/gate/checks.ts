@@ -5,6 +5,7 @@ import {
   assertRuntimeRole,
   RuntimeRoleError,
   TENANT_OPENER,
+  USER_OPENER,
   type RoleViolation,
 } from '../role-assert.ts';
 
@@ -13,13 +14,13 @@ export type DbCheck =
   | 'connection'
   /** Older than PostgreSQL 18. */
   | 'server-version'
-  /** A connection comes with a tenant or an actor already set. */
+  /** A connection comes with a tenant, an actor or a user already set. */
   | 'tenant-setting'
   /** The role could get around row-level security. `cause` is the `RuntimeRoleError`. */
   | 'role'
   /** A setting of one client's session is visible to another, or that could not be ruled out. */
   | 'session-isolation'
-  /** The database did not open a transaction for the tenant and the actor it was asked for. */
+  /** The database did not open a transaction for whom it was asked to. */
   | 'opener';
 
 /**
@@ -52,10 +53,16 @@ const MIN_VERSION = 180_000;
 
 const STATE = `SELECT pg_catalog.current_setting('server_version_num')::int AS version,
   pg_catalog.current_setting('app.tenant_id', true) AS tenant,
-  pg_catalog.current_setting('app.actor_id', true) AS actor`;
+  pg_catalog.current_setting('app.actor_id', true) AS actor,
+  pg_catalog.current_setting('app.user_id', true) AS person`;
 
 /** The roles whose privileges the bootstrap file resets, PUBLIC among them. */
 const RESET = ['app_runtime', 'app_auth', 'PUBLIC'];
+/** Who the file gives each opener to, and nobody else. */
+const HOLDERS: Readonly<Record<string, string>> = {
+  [TENANT_OPENER]: 'app_runtime',
+  [USER_OPENER]: 'app_auth',
+};
 
 /** Running the bootstrap file again cures this one. Tested case by case: say no more than it does. */
 function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
@@ -68,9 +75,15 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
       return RESET.includes(role);
     case 'missing-function':
     case 'function-grant-option':
-      return role === 'app_runtime' && detail === TENANT_OPENER;
+      return detail !== undefined && HOLDERS[detail] === role;
+    // The other role's opener.
+    case 'application-function':
+      return (
+        RESET.includes(role) &&
+        Object.keys(HOLDERS).some((f) => f === detail && HOLDERS[f] !== role)
+      );
     case 'shared-function':
-      return RESET.some((other) => detail === `${TENANT_OPENER} to ${other}`);
+      return Object.keys(HOLDERS).some((f) => RESET.some((to) => detail === `${f} to ${to}`));
     case 'shared-set-config':
       return RESET.some((other) => detail?.endsWith(` to ${other}`));
     default:
@@ -78,29 +91,50 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
   }
 }
 
+/** Tables and policies are the migrations': the bootstrap file does not touch them. */
+const TABLE_DRIFT: readonly RoleViolation['property'][] = [
+  'rls-disabled',
+  'rls-not-forced',
+  'open-policy',
+];
+
 /** A database made before the bootstrap file was changed, or without it, or changed by hand. */
 const remedy = ({ violations }: RuntimeRoleError): string =>
-  violations.every(curedByBootstrap)
-    ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
-      'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
-    : '';
+  violations.some(({ property }) => TABLE_DRIFT.includes(property))
+    ? '. Apply the missing migrations, or restore the tables and policies to what the migrations ' +
+      'state: database.sql does not repair tables and policies.'
+    : violations.every(curedByBootstrap)
+      ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
+        'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
+      : '';
 
 /** Outside of any transaction, on a connection that is about to be used. */
 export async function checkConnection(
   client: CheckClient,
   allowedRoleSettings: readonly string[],
+  functions: readonly string[],
+  openPolicies: readonly string[],
 ): Promise<void> {
   try {
     const { rows } = await client.query(STATE, []);
-    const [state] = rows as { version: number; tenant: string | null; actor: string | null }[];
+    const [state] = rows as {
+      version: number;
+      tenant: string | null;
+      actor: string | null;
+      person: string | null;
+    }[];
     if (!state || !(state.version >= MIN_VERSION)) {
       throw new DbCheckError('server-version', 'PostgreSQL 18 or newer is required');
     }
     // A custom setting that was used once in a session reads '' after a reset, not NULL.
-    if (![state.tenant, state.actor].every((value) => value === null || value === '')) {
-      throw new DbCheckError('tenant-setting', 'a new connection already has a tenant or an actor');
+    const { tenant, actor, person } = state;
+    if (![tenant, actor, person].every((value) => value === null || value === '')) {
+      throw new DbCheckError(
+        'tenant-setting',
+        'a new connection already has a tenant, an actor or a user',
+      );
     }
-    await assertRuntimeRole(client, allowedRoleSettings);
+    await assertRuntimeRole(client, allowedRoleSettings, functions, openPolicies);
   } catch (error) {
     if (error instanceof RuntimeRoleError) {
       throw new DbCheckError('role', `${error.message}${remedy(error)}`, error);
@@ -121,7 +155,7 @@ export interface ProbeClient {
   end(): Promise<void>;
 }
 
-/** One message, so one transaction. app_runtime cannot call set_config. */
+/** One message, so one transaction. No application role can call set_config. */
 const mark = (value: string) =>
   `BEGIN; SET app.start_up_probe = '${value}'; SELECT pg_catalog.pg_backend_pid() AS pid; COMMIT`;
 const LOOK = `SELECT pg_catalog.pg_backend_pid() AS pid,

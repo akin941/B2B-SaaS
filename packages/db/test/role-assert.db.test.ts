@@ -7,7 +7,13 @@ import {
   RuntimeRoleError,
   type RoleViolation,
 } from '../src/bootstrap/index.ts';
-import { SQL_TEXT_FUNCTIONS, TENANT_OPENER } from '../src/role-assert.ts';
+import {
+  PRE_LOGIN_OPEN_POLICIES,
+  SQL_TEXT_FUNCTIONS,
+  TENANT_OPENER,
+  USER_OPENER,
+} from '../src/role-assert.ts';
+import { createScratchDatabase } from '../src/test-support/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
@@ -86,6 +92,11 @@ async function violationsOfLogin(
   }
 }
 
+/** A table with row-level security in force: without it that would be reported as well. */
+const protectedTable = (name: string, columns: string): string =>
+  `CREATE TABLE ${name} (${columns});
+   ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY; ALTER TABLE ${name} FORCE ROW LEVEL SECURITY`;
+
 /** A database of the test's own, without the application schema. */
 async function temporaryDatabase(suffix: string, owner = 'postgres'): Promise<string> {
   const database = `${run}_${suffix}`;
@@ -103,9 +114,15 @@ describe('assertRuntimeRole passes', () => {
   ] as const)('%s (pooled: %s)', async (role, pooled) => {
     const client = await connect(role, { pooled });
     try {
-      // app_auth has no opener: it works before there is a tenant.
-      const functions = role === 'app_auth' ? [[], []] : [];
-      await expect(assertRuntimeRole(client, ...functions)).resolves.toBeUndefined();
+      const [own, other] =
+        role === 'app_auth' ? [USER_OPENER, TENANT_OPENER] : [TENANT_OPENER, USER_OPENER];
+      // Whether or not the migrations were applied to this database.
+      const open = role === 'app_auth' ? PRE_LOGIN_OPEN_POLICIES : [];
+      await expect(assertRuntimeRole(client, [], [own], open)).resolves.toBeUndefined();
+      // As the other role it fails twice over.
+      const refused = assertRuntimeRole(client, [], [other]);
+      await expect(refused).rejects.toThrow(`missing-function [${other}]`);
+      await expect(refused).rejects.toThrow(`application-function [${own}]`);
     } finally {
       await client.end();
     }
@@ -169,10 +186,22 @@ describe('assertRuntimeRole fails', () => {
     });
   });
 
+  // In a database of its own: a superuser holds every privilege on whatever tables the shared one has.
   it('for a role with SUPERUSER, and names everything that implies', async () => {
     const role = await temporaryRole('superuser', 'SUPERUSER');
-    const violations = await violationsOfLogin(role);
+    const scratch = await createScratchDatabase();
+    const boss = await scratch.connect('superuser');
+    let violations: readonly RoleViolation[];
+    try {
+      await boss.query(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM app_runtime`);
+      violations = await violationsOfLogin(role, { database: scratch.name });
+    } finally {
+      await boss.end();
+      await scratch.drop();
+    }
     expect(violations.map((v) => v.property).sort()).toEqual([
+      // The opener of the other role.
+      'application-function',
       'authid-read',
       'create-in-app',
       'create-in-database',
@@ -225,7 +254,7 @@ describe('assertRuntimeRole fails', () => {
     const role = await temporaryRole(suffix);
     const table = `app.${run}_${suffix}`;
     cleanups.push(`DROP TABLE IF EXISTS ${table}`);
-    await admin.query(`CREATE TABLE ${table} (id int PRIMARY KEY)`);
+    await admin.query(protectedTable(table, 'id int PRIMARY KEY'));
     await admin.query(`GRANT ${privilege} ON ${table} TO ${role}`);
     expect(await violationsOfLogin(role)).toEqual([{ property, role }]);
   });
@@ -233,7 +262,7 @@ describe('assertRuntimeRole fails', () => {
   it('for a privilege app_runtime holds only through PUBLIC', async () => {
     const table = `app.${run}_public_grant`;
     cleanups.push(`DROP TABLE IF EXISTS ${table}`);
-    await admin.query(`CREATE TABLE ${table} (id int)`);
+    await admin.query(protectedTable(table, 'id int'));
     await admin.query(`GRANT TRUNCATE ON ${table} TO PUBLIC`);
     const client = await connect('app_runtime');
     try {
@@ -325,6 +354,25 @@ describe('assertRuntimeRole fails', () => {
     }
   });
 
+  it('for a role that holds both openers, whichever pool it is meant for', async () => {
+    const role = await temporaryRole('both');
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO ${role}`);
+    const client = await connectAs({ user: role, password: secret });
+    try {
+      for (const [own, other] of [
+        [TENANT_OPENER, USER_OPENER],
+        [USER_OPENER, TENANT_OPENER],
+      ] as const) {
+        await expect(assertRuntimeRole(client, [], [own])).rejects.toThrow(
+          `application-function [${other}]`,
+        );
+      }
+    } finally {
+      await client.end();
+      await admin.query(`REVOKE EXECUTE ON FUNCTION ${USER_OPENER} FROM ${role}`);
+    }
+  });
+
   it('for an application schema that is not app_owner’s', async () => {
     const role = await temporaryRole('schema_owner');
     await admin.query('ALTER SCHEMA app OWNER TO postgres');
@@ -378,6 +426,44 @@ describe('assertRuntimeRole fails', () => {
     } finally {
       await admin.query('REVOKE SET ON PARAMETER session_replication_role FROM PUBLIC');
     }
+  });
+
+  // The tables themselves; the drift tests have the same on the real ones.
+  it('for a table it can touch without row-level security in force, or open to everyone', async () => {
+    const role = await temporaryRole('table');
+    const table = `app.${run}_table`;
+    cleanups.push(`DROP TABLE IF EXISTS ${table}`);
+    await admin.query(`CREATE TABLE ${table} (id int, note text)`);
+    // Nothing it could do with it: not its problem.
+    expect(await violationsOfLogin(role)).toEqual([]);
+    const report = (property: RoleViolation['property'], detail = table) => [
+      { property, role, detail },
+    ];
+    for (const privilege of ['SELECT (id)', 'INSERT', 'UPDATE (note)', 'DELETE']) {
+      await admin.query(`GRANT ${privilege} ON ${table} TO ${role}`);
+      expect(await violationsOfLogin(role), privilege).toEqual(report('rls-disabled'));
+      await admin.query(`REVOKE ALL ON ${table} FROM ${role}`);
+    }
+    await admin.query(`GRANT SELECT ON ${table} TO PUBLIC;
+                       ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
+    expect(await violationsOfLogin(role)).toEqual(report('rls-not-forced'));
+    await admin.query(`ALTER TABLE ${table} FORCE ROW LEVEL SECURITY`);
+    expect(await violationsOfLogin(role)).toEqual([]);
+
+    const name = `open on ${table} for SELECT`;
+    await admin.query(`CREATE POLICY open ON ${table} FOR SELECT TO ${role} USING (true)`);
+    expect(await violationsOfLogin(role)).toEqual(report('open-policy', name));
+    const client = await connectAs({ user: role, password: secret });
+    try {
+      await expect(assertRuntimeRole(client, [], [TENANT_OPENER], [name])).resolves.toBeUndefined();
+    } finally {
+      await client.end();
+    }
+    // One of another role, and one that only narrows, open nothing for it.
+    await admin.query(`ALTER POLICY open ON ${table} TO app_owner;
+      CREATE POLICY narrow ON ${table} AS RESTRICTIVE FOR SELECT TO ${role} USING (true)`);
+    expect(await violationsOfLogin(role)).toEqual([]);
+    await admin.query(`DROP TABLE ${table}`);
   });
 
   it('for the owner of the current database', async () => {
@@ -478,7 +564,7 @@ describe('assertRuntimeRole fails', () => {
     const table = `app.${run}_shadowed`;
     const schema = `${run}_evil`;
     cleanups.push(`DROP TABLE IF EXISTS ${table}`, `DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    await admin.query(`CREATE TABLE ${table} (id int)`);
+    await admin.query(protectedTable(table, 'id int'));
     await admin.query(`GRANT TRUNCATE ON ${table} TO ${role}`);
     await admin.query(`CREATE SCHEMA ${schema}`);
     await admin.query(`GRANT USAGE ON SCHEMA ${schema} TO ${role}`);

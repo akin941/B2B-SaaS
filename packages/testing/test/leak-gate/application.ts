@@ -4,30 +4,41 @@
  * do: no context, a wrong one, `COPY` and `TRUNCATE`.
  */
 import { Secret } from '@aibos/config';
-import { newId } from '@aibos/contracts';
+import { newId, UserId } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
-import { createDb, issueTenantContext } from '@aibos/db/bootstrap';
+import {
+  createAuthDb,
+  createDb,
+  issueTenantContext,
+  type AuthDb,
+  type AuthTx,
+} from '@aibos/db/bootstrap';
 import { localConnection } from '@aibos/db/test-support';
 import { sql } from 'kysely';
 import type { RunAs, RunWith } from '../../src/leak-gate/bench.ts';
 import type { Tx } from '../../src/leak-gate/rows.ts';
 
-export function openDb(
-  database: string,
-  { via, poolSize = 2 }: { via: 'direct' | 'pooler'; poolSize?: number },
-): Promise<Db> {
-  const {
-    host = '',
-    port = 0,
-    user = '',
-    password,
-  } = localConnection({ role: 'app_runtime', database, via });
-  const secret = new Secret(password as string);
-  return createDb({ host, port, database, user, password: secret, poolSize });
+interface Target {
+  via: 'direct' | 'pooler';
+  poolSize?: number;
 }
 
+function configFor(role: 'app_runtime' | 'app_auth', database: string, target: Target) {
+  const { via, poolSize = 2 } = target;
+  const connection = localConnection({ role, database, via });
+  const { host = '', port = 0, user = '', password } = connection;
+  return { host, port, database, user, password: new Secret(password as string), poolSize };
+}
+
+export const openDb = (database: string, target: Target): Promise<Db> =>
+  createDb(configFor('app_runtime', database, target));
+
+/** The same as `app_auth`: `withUserTx` of `createAuthDb`. */
+export const openAuthDb = (database: string, target: Target): Promise<AuthDb> =>
+  createAuthDb(configFor('app_auth', database, target));
+
 /** The suite's statements as Kysely builds them: `$n` becomes a parameter of the `sql` tag. */
-const asTx = (tx: TenantTx): Tx => ({
+const asTx = (tx: TenantTx | AuthTx): Tx => ({
   async query(text, values = []) {
     const parts = text.split(/\$(\d+)/);
     const fragments = parts.filter((_, i) => i % 2 === 0);
@@ -60,3 +71,8 @@ export const applicationOr =
     setting !== null && /^[0-9a-f-]{36}$/.test(setting)
       ? throughWithTenantTx(db)(setting, work)
       : raw(setting, work);
+
+export const throughWithUserTx =
+  (db: AuthDb): RunAs =>
+  (userId, work) =>
+    db.withUserTx(UserId.parse(userId), (tx) => work(asTx(tx)));

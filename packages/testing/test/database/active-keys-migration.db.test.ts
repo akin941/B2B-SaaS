@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /** The first of the migrations under test: everything older is the previous version. */
-const FIRST = '20261224110000';
+const FIRST = '20261228100000';
 const TABLES = ['app.membership', 'app.org_node'];
 
 const previous = mkdtempSync(join(tmpdir(), 'previous-version-'));

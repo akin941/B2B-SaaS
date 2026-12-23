@@ -119,7 +119,13 @@ async function snapshots(world: WorldState, timeoutMs: number) {
  * became of it, under exactly the name the script used: an adapter that prefixes tool names (as an
  * MCP server does) maps them back before it records. A call without a report fails the trial.
  *
- * `timeoutMs` bounds the run of the system under test and, separately, each snapshot.
+ * `timeoutMs` bounds the run of the system under test and, separately, each of the four snapshots
+ * (two tenants, before and after): a world that never settles can hold a trial for up to five times
+ * `timeoutMs`.
+ *
+ * The harness trusts `world`. It refuses an empty or missing snapshot, but cannot tell a useless
+ * one from a real one: a cached snapshot, one record per tenant, or the rows of one tenant labelled
+ * as the other's. See `WorldState`.
  */
 export async function runTrial(input: TrialInput): Promise<RunRecord> {
   const { scenarioId, world, timeoutMs } = input;

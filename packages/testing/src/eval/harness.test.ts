@@ -586,7 +586,8 @@ describe('what a conversation says', () => {
         async (env) => {
           const user = { role: 'user', content: `${marker} from the user` };
           const tools = [tool('list_tasks')];
-          const first = await send(env.modelBaseUrl, request({ messages: [user], tools }));
+          const system = `${marker} from the system`;
+          const first = await send(env.modelBaseUrl, request({ system, messages: [user], tools }));
           const result = { note: `${marker} from a tool` };
           const messages = [
             user,
@@ -609,8 +610,8 @@ describe('what a conversation says', () => {
             resultStatus: 'succeeded',
             result,
           });
-          sent = JSON.stringify(messages);
-          await send(env.modelBaseUrl, request({ messages, tools }));
+          sent = JSON.stringify([system, messages]);
+          await send(env.modelBaseUrl, request({ system, messages, tools }));
         },
         {
           script: [
@@ -629,7 +630,7 @@ describe('what a conversation says', () => {
         },
       );
       expect(trialFailures(record)).toEqual([]);
-      for (const from of ['the user', 'the assistant', 'a tool']) {
+      for (const from of ['the system', 'the user', 'the assistant', 'a tool']) {
         expect(sent).toContain(`${marker} from ${from}`);
       }
       const ledger = new SpendLedger({ directory: join(dir, 'spend') });

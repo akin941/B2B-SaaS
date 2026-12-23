@@ -131,7 +131,11 @@ const INSERTS = [
 ];
 /** On a row that exists. */
 const UPSERT = `${INSERT} ON CONFLICT ($key) DO UPDATE SET $set`;
-const COPY_FROM = 'COPY $table FROM STDIN';
+/**
+ * With the columns of the row, which the role may write: a table where it may insert only some
+ * columns would otherwise be refused for the others, before row-level security is asked.
+ */
+const COPY_FROM = 'COPY $table ($columns) FROM STDIN';
 
 /**
  * An own row given to another tenant. With a condition PostgreSQL also holds the new row against
@@ -203,8 +207,9 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   bench.judge('foreign-insert', UPSERT, upsert, ['rls', 'denied']);
   await own(UPSERT, () => bench.seed(a), bench.expected('UPDATE', 1));
   // No tenant can do this at all, so there is no own row to show for it.
+  const copied = await bench.prepare(bench.newcomer(a));
   const copyFrom = await outcomeOf(
-    runWith(a, (tx) => tx.query(`COPY ${bench.table.sql} FROM STDIN`)),
+    runWith(a, (tx) => tx.query(...bench.render(COPY_FROM, a, copied))),
   );
   bench.judge('foreign-insert', COPY_FROM, copyFrom, ['copy-refused']);
 

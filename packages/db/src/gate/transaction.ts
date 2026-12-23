@@ -144,6 +144,10 @@ class SessionExecutor extends DefaultQueryExecutor {
     this.#session = session;
   }
 
+  get session(): Session {
+    return this.#session;
+  }
+
   /** A plugin copies the text parts it is given: the copies are templates as far as these were. */
   override transformQuery<T extends RootOperationNode>(node: T, queryId: QueryId): T {
     if (this.plugins.length === 0) return node;
@@ -201,6 +205,30 @@ class SessionExecutor extends DefaultQueryExecutor {
   override withoutPlugins(): SessionExecutor {
     return new SessionExecutor(this.#session);
   }
+}
+
+/** The tenant context each open transaction of a tenant was opened with. */
+const contexts = new WeakMap<Session, unknown>();
+
+/** The session behind a handle, or behind any handle made of it. */
+function sessionOf(tx: Transaction<object>): Session | undefined {
+  const executor = tx.getExecutor();
+  return executor instanceof SessionExecutor ? executor.session : undefined;
+}
+
+/** Called by `withTenantTx` alone, with the context it has just checked. */
+export function openedFor(tx: Transaction<object>, context: object): void {
+  const session = sessionOf(tx);
+  if (session) contexts.set(session, context);
+}
+
+/**
+ * Whether `tx` is an open tenant transaction that was opened with this very context object: not a
+ * copy, not the context of another transaction.
+ */
+export function isOpenedWith(tx: TenantTx, context: object): boolean {
+  const session = sessionOf(tx);
+  return session?.isOpen === true && contexts.get(session) === context;
 }
 
 const dialect: Dialect = {

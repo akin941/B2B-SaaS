@@ -37,10 +37,14 @@ const ERRORS = [
 ];
 
 describe('the exports', () => {
-  it('of @aibos/db: two types and the errors, nothing that opens a connection', () => {
-    expect(exportsOf(entries.main)).toEqual(['Db', ...ERRORS, 'TenantTx'].sort());
-    expect(Object.keys(main).sort()).toEqual(ERRORS);
-    for (const value of Object.values(main)) {
+  it('of @aibos/db: two types, the errors and one check, nothing that opens a connection', () => {
+    const values = [...ERRORS, 'isOpenedWith'];
+    expect(exportsOf(entries.main)).toEqual(['Db', ...values, 'TenantTx'].sort());
+    expect(Object.keys(main).sort()).toEqual(values.sort());
+    // Beside the errors, the one check: it answers yes or no and hands out nothing.
+    const { isOpenedWith, ...errors } = main;
+    expect(isOpenedWith).toBeInstanceOf(Function);
+    for (const value of Object.values(errors)) {
       expect(Object.create(value.prototype)).toBeInstanceOf(Error);
     }
   });

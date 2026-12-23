@@ -239,7 +239,7 @@ describe('a forged job', () => {
     expect(await effects()).toBe(before);
     const entries = worker.entries.slice(logged);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ event: 'job-rejected', consumer: consumer.name, reason });
+    expect(entries[0]).toMatchObject({ event: 'job-rejected', queue: consumer.name, reason });
     expect(entries[0]?.['jobId']).toBe(id);
   });
 
@@ -251,9 +251,9 @@ describe('a forged job', () => {
     }
     const known = [
       'event',
-      'consumer',
+      'queue',
       'jobId',
-      'attempt',
+      'count',
       'eventId',
       'tenantId',
       'requestId',

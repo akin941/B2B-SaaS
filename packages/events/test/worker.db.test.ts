@@ -138,7 +138,7 @@ describe('two tenants and one worker', () => {
     }
     for (const { nodeId } of events) expect(await effects(nodeId)).toBe(1);
     expect(worker.entries).toMatchObject([
-      { event: 'job-failed', reason: 'handler-failed', attempt: 1 },
+      { event: 'job-failed', reason: 'handler-failed', count: 1 },
     ]);
   });
 });
@@ -234,7 +234,7 @@ describe('a job that fails', () => {
       { name: NAME, state: 'failed', retry_count: 2, output: { reason: 'handler-failed' } },
       { name: 'dead_letter', state: 'created' },
     ]);
-    expect(worker.entries.map(({ event, attempt }) => [event, attempt])).toEqual([
+    expect(worker.entries.map(({ event, count }) => [event, count])).toEqual([
       ...[
         ['job-failed', 1],
         ['job-failed', 2],
@@ -490,9 +490,7 @@ describe('an event that nobody takes', () => {
     await makeQueue(database, 'sample.nobody');
     try {
       const worker = await run(effectOnce);
-      expect(worker.entries).toEqual([
-        { event: 'queue-without-consumer', queue: 'sample.nobody', type: Noted.type },
-      ]);
+      expect(worker.entries).toEqual([{ event: 'queue-without-consumer', queue: 'sample.nobody' }]);
     } finally {
       await database.owner.query(`DELETE FROM pgboss.subscription WHERE name = 'sample.nobody'`);
     }
@@ -513,7 +511,7 @@ describe('an event that nobody takes', () => {
     await fill(1);
     await until('the warning', () => Promise.resolve(worker.entries.length > 0));
     expect(worker.entries[0]).toEqual({
-      ...{ event: 'queue-warning', type: 'queue_backlog', queue: 'dead_letter', waiting: 101 },
+      ...{ event: 'queue-warning', code: 'queue_backlog', queue: 'dead_letter', count: 101 },
     });
   });
 });

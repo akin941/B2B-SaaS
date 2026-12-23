@@ -60,6 +60,8 @@ packages/contracts/src/context.*
 # What an event may carry, and the envelope a worker acts on
 packages/contracts/src/event.*
 packages/testing/**
+# What a log line may hold; named so that it stays critical if the server's line below changes.
+apps/server/src/logging.ts
 apps/server/**
 
 # Product-sensitive: AI and the query path

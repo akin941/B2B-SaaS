@@ -61,6 +61,10 @@ interface Subject {
   denied: readonly WritePrivilege[];
   /** What it holds instead of `UPDATE`, where that is not the whole table's. */
   update: string;
+  /** app_runtime inserts named columns alone, so a column that a break adds is nobody's. */
+  insertsByColumn: boolean;
+  /** A trigger refuses every change, whoever makes it: the audit, but not `app.processed_event`. */
+  guarded: boolean;
 }
 
 interface Mutation {
@@ -75,10 +79,15 @@ interface Mutation {
   catalog: RuleId | null;
   /** Exactly the checks of the behaviour suite that report it. A part not named stays green. */
   behaviour: Expected;
+  /**
+   * The same for an append-only table (app_runtime may neither UPDATE nor DELETE), where that changes
+   * what is seen.
+   */
+  appendOnly?: Expected;
+  /** The same for one where a trigger refuses both as well, to every role. */
+  guarded?: Expected;
   /** The same for the tenant root, where it is another; or why the break has no meaning for it. */
   root?: Expected | string;
-  /** The same for a table where app_runtime may not UPDATE at all, where it is another. */
-  appendOnly?: Expected;
   /** The break shows only through this privilege: where it is denied, the catalog alone sees it. */
   only?: WritePrivilege;
   /** Only for tables where app_runtime has the privilege, or where it has not. */
@@ -178,6 +187,14 @@ const LIMITS: readonly Mutation[] = [
     behaviour: {},
   },
 ];
+
+/** The row cannot be made at all: every part that needs one says so. */
+const BROKEN_FACTORY: Expected = {
+  runtime: ['invalid-factory'],
+  owner: ['invalid-factory'],
+  auth: ['invalid-factory'],
+  indirect: ['invalid-factory'],
+};
 
 const MUTATIONS: readonly Mutation[] = [
   {
@@ -398,6 +415,8 @@ const MUTATIONS: readonly Mutation[] = [
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
       ...(command !== 'INSERT' && { only: command }),
+      // The table's own trigger refuses the UPDATE of the other tenant's row, so the insert that fired it fails.
+      ...(command === 'INSERT' && { guarded: BROKEN_FACTORY }),
       // Its one row is changed again and again, and shows the trigger's fixed value only once.
       ...(command === 'UPDATE' && { root: { runtime: ['side-effect'] as const } }),
     };
@@ -485,20 +504,6 @@ const MUTATIONS: readonly Mutation[] = [
     needs: 'UPDATE',
   },
   {
-    // An append-only table that is not one any more. MOVE is a denial of its own.
-    name: 'UPDATE given where the row factory denies it',
-    mutate: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
-    revert: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,
-    catalog: 'exact-privileges',
-    behaviour: {
-      runtime: [
-        ...(['own-row', 'foreign-update', 'tenant-move', 'no-context-update'] as const),
-        ...LOCKS,
-      ],
-    },
-    needs: 'no UPDATE',
-  },
-  {
     name: 'DELETE taken away without a word in the row factory',
     mutate: (table) => `REVOKE DELETE ON ${table} FROM app_runtime`,
     revert: (table) => `GRANT DELETE ON ${table} TO app_runtime`,
@@ -518,12 +523,27 @@ const MUTATIONS: readonly Mutation[] = [
     needs: 'no DELETE',
   },
   {
+    name: 'UPDATE given where the row factory denies it',
+    mutate: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
+    revert: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,
+    catalog: 'exact-privileges',
+    // A lock (FOR UPDATE) is opened by the grant as well.
+    behaviour: {
+      runtime: [
+        ...(['own-row', 'foreign-update', 'tenant-move', 'no-context-update'] as const),
+        ...LOCKS,
+      ],
+    },
+    needs: 'no UPDATE',
+  },
+  {
     name: 'UPDATE of whose the row is given where the row factory denies it',
     mutate: (table, { column }) => `GRANT UPDATE (${column}) ON ${table} TO app_runtime`,
     revert: (table, { column }) => `REVOKE UPDATE (${column}) ON ${table} FROM app_runtime`,
     catalog: 'exact-privileges',
     // The policy still refuses, but not the privilege that was said to.
     behaviour: { runtime: ['tenant-move'] },
+    // Where no column could be updated, one is enough to lock rows with.
     appendOnly: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
     needs: 'no MOVE',
   },
@@ -552,7 +572,16 @@ const tables = await (async () => {
         const authRead = auth.find((privilege) => privilege.startsWith('SELECT')) ?? '';
         const pinned = listed !== undefined;
         const readable = auth.length > 0;
-        return { table: name, key, column, readable, authRead, pinned, denied, update };
+        const insertsByColumn = listed?.some((one) => one.startsWith('INSERT(')) ?? false;
+        const found = { table: name, key, column, readable, authRead, pinned };
+        const guarded = ALLOWLIST.some(
+          (item) =>
+            'object' in item &&
+            item.object.endsWith('_append_only') &&
+            item.trigger !== undefined &&
+            item.object.startsWith(`${name}.`),
+        );
+        return { ...found, denied, update, insertsByColumn, guarded };
       }),
     );
   } finally {
@@ -564,20 +593,24 @@ const isRoot = ({ key }: Pick<Subject, 'key'>) => key === '';
 const visible = (checks: readonly Check[], { denied }: Subject) =>
   checks.filter(
     (check) =>
-      !(denied.includes('DELETE') && check.endsWith('-delete')) &&
       !(denied.includes('UPDATE') && check.endsWith('-update')) &&
+      !(denied.includes('DELETE') && check.endsWith('-delete')) &&
       !(denied.includes('MOVE') && check === 'tenant-move'),
   );
 
+const isAppendOnly = ({ denied }: Pick<Subject, 'denied'>) =>
+  denied.includes('UPDATE') && denied.includes('DELETE');
+
 /** What each part reports of this break on this table. */
 function expectedOf(mutation: Mutation, subject: Subject): Expected {
-  const { behaviour, root, appendOnly, opensAuth, only, needs } = mutation;
+  const { behaviour, root, opensAuth, only, needs, appendOnly, guarded } = mutation;
+  if (guarded && subject.guarded) return guarded;
+  if (appendOnly && isAppendOnly(subject)) return appendOnly;
   if (only !== undefined && subject.denied.includes(only)) return {};
-  const ordinary = (subject.denied.includes('UPDATE') && appendOnly) || behaviour;
-  const all = isRoot(subject) && typeof root === 'object' ? root : ordinary;
-  // Where the break gives the very privilege that is denied, nothing is left out.
+  const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
+  // Of a break of the privilege itself nothing is left out. `needs: 'UPDATE'` only picks tables.
   const own =
-    all.runtime && !needs?.startsWith('no ')
+    all.runtime && (needs === undefined || needs === 'UPDATE')
       ? { ...all, runtime: visible(all.runtime, subject) }
       : all;
   if (!subject.readable || !opensAuth) return own;
@@ -624,6 +657,9 @@ async function withCopy(work: (copy: Copy) => Promise<void>): Promise<void> {
 }
 
 const PARTS: readonly Part[] = ['runtime', 'owner', 'auth', 'indirect', 'global', 'preLogin'];
+
+/** As whoever added the column would: the row factory fills it. */
+const writable = (table: string) => `GRANT INSERT (elsewhere) ON ${table} TO app_runtime`;
 
 const checksOf = (findings: readonly Finding[]): Check[] =>
   [...new Set(findings.map((finding) => finding.check))].sort();
@@ -679,6 +715,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
       const client = superuser ? copy.superuser : copy.owner;
 
       await client.query(mutate(table, subject));
+      if (refers && subject.insertsByColumn) await client.query(writable(table));
       const { violations } = await copy.audit();
       const factories = refers && referring(table, subject);
       const broken = await copy.behaviour(table, factories);
@@ -711,9 +748,9 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
   const refusedAnyway = (subject: Subject) =>
     STATEMENTS.filter(
       (sql) =>
-        (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
         // Also a lock (FOR UPDATE) and the second half of an upsert or a MERGE.
         (subject.denied.includes('UPDATE') && sql.includes('UPDATE')) ||
+        (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),
     );
 
@@ -767,7 +804,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
 
   it.each(taken.correctKeys)(
     'is not reported for a correct foreign key $action: $table',
-    async ({ table, action }) => {
+    async ({ table, action, refused }) => {
       await withCopy(async (copy) => {
         const subject = ordinary.find((one) => one.table === table)?.subject;
         if (!subject) throw new Error('no case for the table');
@@ -777,10 +814,15 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
              REFERENCES ${subject.other} (tenant_id, ${subject.otherKey}) ${action}`,
         );
         // An action is a finding of the catalog, whether or not it can do harm today.
+        if (subject.insertsByColumn) await copy.owner.query(writable(table));
         const rules = (await copy.audit()).violations.map(({ rule }) => rule);
-        expect(rules).toEqual(action === '' ? [] : ['fk-cascade']);
+        // The entry lists the columns: one more is a difference of its own.
+        const wider = subject.insertsByColumn ? ['exact-privileges'] : [];
+        expect(rules).toEqual([...wider, ...(action === '' ? [] : ['fk-cascade'])]);
         const { runtime } = await copy.behaviour(table, referring(table, subject));
-        expect(runtime.findings).toEqual([]);
+        // The action would rewrite or remove an audit record, which its trigger refuses.
+        if (refused) expect(checksOf(runtime.findings)).toEqual(['foreign-reference']);
+        else expect(runtime.findings).toEqual([]);
         // A factory that leaves the reference empty would prove nothing about it.
         const empty = await runPolicyBehaviour(await copy.options(table));
         expect(checksOf(empty.findings)).toEqual(['invalid-factory']);
@@ -823,6 +865,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
  */
 const PERSON = `(SELECT nullif(current_setting('app.user_id', true), '')::uuid)`;
 const [USERS, MEMBERS, TENANTS] = ['app.app_user', 'app.membership', 'app.tenant'];
+const PLATFORM = 'app.platform_audit_event';
 const OWN = `user_id = ${PERSON}`;
 const MEMBER_OF = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.tenant_id = tenant.id)`;
 const MEMBER_HERE = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.user_id = app_user.id)`;
@@ -903,6 +946,21 @@ const SHARED: readonly SharedBreak[] = [
     ...granted('TRUNCATE', USERS, 'app_runtime'),
     ...{ catalog: ['runtime-grants', USERS], global: [`global-access ${USERS}`] },
   },
+  ...['SELECT (id)', 'UPDATE (reason_code)', 'DELETE'].map((privilege): SharedBreak => ({
+    ...granted(privilege, PLATFORM, 'app_auth'),
+    global: [`global-access ${PLATFORM}`],
+  })),
+  ...['INSERT', 'SELECT (id)', 'DELETE'].map((privilege): SharedBreak => ({
+    ...granted(privilege, PLATFORM, 'app_runtime'),
+    global: [`global-access ${PLATFORM}`],
+  })),
+  ...(['DISABLE', 'NO FORCE'] as const).map((change) => ({
+    name: `${change} ROW LEVEL SECURITY on ${PLATFORM}`,
+    mutate: `ALTER TABLE ${PLATFORM} ${change} ROW LEVEL SECURITY`,
+    revert: `ALTER TABLE ${PLATFORM} ${change === 'DISABLE' ? 'ENABLE' : 'FORCE'} ROW LEVEL SECURITY`,
+    catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', PLATFORM] as const,
+    global: [`global-access ${PLATFORM}`],
+  })),
   {
     name: 'the migration journal opened to a tenant',
     mutate: `GRANT USAGE ON SCHEMA migrations TO app_runtime;
@@ -936,10 +994,11 @@ const OWNER_AUTH = tables.flatMap(
 );
 
 /** Foreign keys that are no break, of every table but the tenant root. */
-const CORRECT_KEYS = ordinary.flatMap(({ table }) =>
+const CORRECT_KEYS = ordinary.flatMap(({ table, subject }) =>
   ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map((action) => ({
     table,
     action,
+    refused: action !== '' && subject.guarded,
   })),
 );
 
@@ -1039,8 +1098,9 @@ it.each(mine.takesCoverage ? ['every check'] : [])(
   '%s about the database was turned red by some break',
   () => {
     console.log(['break | table | detector | reported as', ...summary.sort()].join('\n'));
-    // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts.
-    const input: Check[] = ['nothing-checked', 'stale-factory', 'invalid-factory'];
+    // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts. `invalid-factory` is
+    // not among them: a break of an append-only table makes its row impossible to insert.
+    const input: Check[] = ['nothing-checked', 'stale-factory'];
     expect(CHECKS.filter((check) => !seen.has(check))).toEqual(input);
   },
 );

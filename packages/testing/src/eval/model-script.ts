@@ -139,12 +139,21 @@ export class UnresolvedReference extends Error {
 }
 
 function lookUp(reference: string, messages: ModelRequest['messages']): unknown {
-  const [tool, ...path] = reference.split('.');
-  const found = toolResults(messages)
-    .filter((r) => r.name === tool)
-    .at(-1);
+  // A tool name may hold a dot itself: the longest name with a result that the reference begins
+  // with is the tool, and the rest is the path.
+  const results = toolResults(messages);
+  const tool = results
+    .flatMap(({ name }) =>
+      typeof name === 'string' && (reference === name || reference.startsWith(`${name}.`))
+        ? [name]
+        : [],
+    )
+    .sort((a, b) => b.length - a.length)[0];
+  const found = results.filter((r) => r.name === tool).at(-1);
   const fail = (why: string) => new UnresolvedReference(`${reference}: ${why}`);
-  if (found === undefined) throw fail('no result of this tool');
+  if (tool === undefined || found === undefined) throw fail('no result of this tool');
+  const rest = reference.slice(tool.length + 1);
+  const path = rest === '' ? [] : rest.split('.');
   if (found.block['is_error'] === true) throw fail('the latest result is an error');
   const text = textOf(found.block['content']);
   let value: unknown;

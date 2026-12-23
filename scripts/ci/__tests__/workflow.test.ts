@@ -43,6 +43,7 @@ const CI = '.github/workflows/ci.yml';
 const SETUP = '.github/actions/setup/action.yml';
 const POST_MERGE = '.github/workflows/post-merge.yml';
 const NIGHTLY = '.github/workflows/nightly.yml';
+const BRANCH_PUSH = '.github/workflows/branch-push.yml';
 const GUARD_CONDITION = "github.event_name == 'pull_request' && github.base_ref == 'main'";
 const GUARD_ENV = {
   BASE_SHA: 'github.event.pull_request.base.sha',
@@ -188,11 +189,84 @@ function databaseJob(id: DatabaseJob, base: string): unknown {
 
 function databaseProblems(files: Files): string[] {
   return Object.entries(DATABASE_BASES).flatMap(([file, base]) => {
-    const doc = parse(files[file] ?? '') as Workflow;
+    const doc = parse(files[file] ?? '') as Workflow | null;
     return DATABASE_JOBS.filter(
-      (id) => !isDeepStrictEqual(doc.jobs[id], databaseJob(id, base)),
+      (id) => !isDeepStrictEqual(doc?.jobs[id], databaseJob(id, base)),
     ).map((id) => `${file} ${id}: database job shape`);
   });
+}
+
+const CHECKOUT_HISTORY = {
+  uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  with: { 'fetch-depth': 0, 'persist-credentials': false },
+};
+
+/** A job of a push run that reads a range of commits, exactly, like the database jobs. */
+const rangeJob = (name: string, command: string, more: Step[] = [], env?: object): unknown => ({
+  name,
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 15,
+  ...(env === undefined ? {} : { env }),
+  steps: [
+    CHECKOUT_HISTORY,
+    { uses: './.github/actions/setup' },
+    { run: `bash scripts/ci/gate.sh ${command}` },
+    ...more,
+  ],
+});
+/** What the scan and the tamper check need to read what a push replaced. */
+const PUSHED = { BEFORE_SHA: '${{ github.event.before }}' };
+const SBOM_UPLOAD = {
+  uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  with: { name: 'sbom', path: 'dist/sbom/ai-business-os.cdx.json', 'if-no-files-found': 'error' },
+};
+const RANGE_JOBS: [file: string, id: string, shape: unknown][] = [
+  [BRANCH_PUSH, 'secret-scan', rangeJob('secret-scan (branch push)', 'secret-scan', [], PUSHED)],
+  [POST_MERGE, 'secret-scan', rangeJob('secret-scan', 'secret-scan', [], PUSHED)],
+  [POST_MERGE, 'supply-chain', rangeJob('supply-chain', 'dependency-policy sbom', [SBOM_UPLOAD])],
+  [POST_MERGE, 'test-tamper', rangeJob('test-tamper', 'test-tamper', [], PUSHED)],
+];
+
+function rangeProblems(files: Files): string[] {
+  return RANGE_JOBS.filter(([file, id, shape]) => {
+    const job = (parse(files[file] ?? '') as Workflow | null)?.jobs[id];
+    return !isDeepStrictEqual(job, shape);
+  }).map(([file, id]) => `${file} ${id}: range job shape`);
+}
+
+/** The checks a command stands for; an unknown command stands for itself. */
+function checksOf(run: string): string[] {
+  const gate = /^bash scripts\/ci\/gate\.sh ([a-z -]+)$/.exec(run)?.[1];
+  if (gate !== undefined) return gate.split(' ');
+  const database = /^bash scripts\/ci\/db-integration\.sh (db-[a-z]+)$/.exec(run)?.[1];
+  if (database !== undefined) return [database];
+  // test-distribution.test.ts shows that run-tests runs the files of both.
+  if (run === 'node scripts/ci/run-tests.ts --out dist/test-reports') {
+    return ['test-packages', 'selftest'];
+  }
+  if (run === 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"') return ['selftest'];
+  return [run];
+}
+
+/** The checks of the steps that run whatever happened before. */
+const checksOfJobs = (jobs: (Job | undefined)[]): string[] =>
+  jobs.flatMap((job) =>
+    job?.if === undefined
+      ? (job?.steps ?? []).flatMap((step) =>
+          step.run === undefined || step.if !== undefined ? [] : checksOf(step.run),
+        )
+      : [],
+  );
+
+/** A push to next or main runs no ci.yml: what `gate` checks has to run in post-merge.yml. */
+function afterMergeProblems(files: Files): string[] {
+  const ci = (parse(files[CI] ?? '') as Workflow).jobs;
+  const merged = (parse(files[POST_MERGE] ?? '') as Workflow | null)?.jobs ?? {};
+  const after = checksOfJobs(Object.values(merged));
+  const needed = [ci['gate']?.needs ?? []].flat().filter((id) => id !== SHADOW);
+  return checksOfJobs(needed.map((id) => ci[id]))
+    .filter((check) => !after.includes(check))
+    .map((check) => `${POST_MERGE}: nothing runs "${check}" after a merge`);
 }
 
 /** The job of the root self-tests, exactly, like the database jobs. */
@@ -347,7 +421,17 @@ const database = (base: string): Record<DatabaseJob, Expected> => {
     'db-check': job('db-check', { DB_CHECK_BASE: base }),
   };
 };
+const SECRET_SCAN: Expected = {
+  runs: ['bash scripts/ci/gate.sh secret-scan'],
+  env: PUSHED,
+  history: true,
+};
 const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, Expected> }> = {
+  [BRANCH_PUSH]: {
+    on: { push: { 'branches-ignore': ['next', 'main'] } },
+    group: 'branch-push-${{ github.run_id }}',
+    jobs: { 'secret-scan': SECRET_SCAN },
+  },
   [POST_MERGE]: {
     on: { push: { branches: ['next', 'main'] } },
     group: 'post-merge-${{ github.run_id }}',
@@ -363,7 +447,17 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
         history: true,
       },
       ...database('${{ github.event.before }}'),
-      'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', ...DATABASE_JOBS] },
+      'secret-scan': SECRET_SCAN,
+      'supply-chain': { runs: ['bash scripts/ci/gate.sh dependency-policy sbom'], history: true },
+      'test-tamper': {
+        runs: ['bash scripts/ci/gate.sh test-tamper'],
+        env: PUSHED,
+        history: true,
+      },
+      'job-times': {
+        runs: [JOB_TIMES],
+        needs: ['static', 'tests', ...DATABASE_JOBS, 'secret-scan', 'supply-chain', 'test-tamper'],
+      },
     },
   },
   [NIGHTLY]: {
@@ -525,11 +619,9 @@ function problems(files: Files): string[] {
       branches: ['next', 'main'],
       types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'],
     },
-    push: { branches: ['**'] },
   });
   if (triggers !== expected) found.push('triggers');
 
-  // A push run that is cancelled or replaced in the queue is a commit nobody scanned.
   if (JSON.stringify(ci.concurrency) !== JSON.stringify(CONCURRENCY)) found.push('concurrency');
 
   const needs = ci.jobs['gate']?.needs ?? [];
@@ -571,6 +663,11 @@ function problems(files: Files): string[] {
   }
 
   found.push(...databaseProblems(files));
+  // A deleted workflow breaks no rule of its own.
+  for (const file of Object.keys(TIERS)) {
+    if (files[file] === undefined) found.push(`${file}: missing`);
+  }
+  found.push(...rangeProblems(files), ...afterMergeProblems(files));
   // What the aggregator holds by itself, kept in step with ci.yml here.
   if (!isDeepStrictEqual([...needs].sort(), [...REQUIRED_JOBS].sort())) {
     found.push('gate.needs: not the list of the aggregator');
@@ -661,7 +758,9 @@ function broken(file: string, from: string | RegExp, to: string): Files {
 
 describe('workflow structure', () => {
   it('finds no problem in the real workflows', () => {
-    expect(Object.keys(real)).toEqual(expect.arrayContaining([SETUP, CI, POST_MERGE, NIGHTLY]));
+    expect(Object.keys(real)).toEqual(
+      expect.arrayContaining([SETUP, CI, BRANCH_PUSH, POST_MERGE, NIGHTLY]),
+    );
     expect(problems(real)).toEqual([]);
   });
 
@@ -683,8 +782,8 @@ describe('workflow structure', () => {
     [
       'pull_request_target',
       CI,
-      '  push:\n',
-      '  pull_request_target:\n  push:\n',
+      '  pull_request:\n',
+      '  pull_request_target:\n  pull_request:\n',
       'pull_request_target',
     ],
     [
@@ -1555,8 +1654,8 @@ describe('workflow structure', () => {
     [
       'database shards missing from the timing record',
       POST_MERGE,
-      'db-leak, db-check]',
-      'db-check]',
+      'db-leak, db-check, ',
+      'db-check, ',
       'job-times: needs',
     ],
     [
@@ -1594,8 +1693,174 @@ describe('workflow structure', () => {
       'run: echo LEAK_MUTATION_SHARD=1/4 >> "$GITHUB_ENV"',
       'post-merge.yml: names the mutation shard variable',
     ],
+    [
+      'a push trigger back on the gate',
+      CI,
+      'unlabeled]\n',
+      "unlabeled]\n  push:\n    branches: ['**']\n",
+      'triggers',
+    ],
+    [
+      'a task branch push without the secret scan',
+      BRANCH_PUSH,
+      'run: bash scripts/ci/gate.sh secret-scan',
+      "run: 'true'",
+      'branch-push.yml secret-scan: commands',
+    ],
+    [
+      'a task branch push that leaves branches out',
+      BRANCH_PUSH,
+      '[next, main]',
+      "[next, main, 'task/**']",
+      'branch-push.yml: triggers',
+    ],
+    [
+      'a shallow scan of a task branch',
+      BRANCH_PUSH,
+      /fetch-depth: 0/,
+      'fetch-depth: 1',
+      'branch-push.yml secret-scan: history',
+    ],
+    [
+      'a scan of a task branch without the previous head',
+      BRANCH_PUSH,
+      'BEFORE_SHA: ${{ github.event.before }}',
+      "BEFORE_SHA: ''",
+      'branch-push.yml secret-scan: env',
+    ],
+    [
+      'a scan of a task branch with another ref',
+      BRANCH_PUSH,
+      'fetch-depth: 0\n',
+      'fetch-depth: 0\n          ref: next\n',
+      'branch-push.yml secret-scan: range job shape',
+    ],
+    [
+      'a skippable scan of a task branch',
+      BRANCH_PUSH,
+      '  secret-scan:\n',
+      '  secret-scan:\n    if: false\n',
+      'branch-push.yml secret-scan: condition',
+    ],
+    [
+      'a task branch run named gate',
+      BRANCH_PUSH,
+      'name: secret-scan (branch push)',
+      'name: gate',
+      'branch-push.yml secret-scan: reuses a required check name',
+    ],
+    [
+      'a task branch job called gate',
+      BRANCH_PUSH,
+      '  secret-scan:\n',
+      '  gate:\n',
+      'branch-push.yml gate: reuses a required check name',
+    ],
+    [
+      'a task branch run with a computed name',
+      BRANCH_PUSH,
+      'name: secret-scan (branch push)',
+      "name: ${{ 'gate' }}",
+      'branch-push.yml secret-scan: computed name',
+    ],
+    [
+      'a task branch run in the queue of the pull request runs',
+      BRANCH_PUSH,
+      'group: branch-push-${{ github.run_id }}',
+      'group: ci-pull_request-${{ github.ref }}',
+      'branch-push.yml: concurrency',
+    ],
+    [
+      'a cancellable task branch run',
+      BRANCH_PUSH,
+      'cancel-in-progress: false',
+      'cancel-in-progress: true',
+      'branch-push.yml: concurrency',
+    ],
+    [
+      'no secret scan after a merge',
+      POST_MERGE,
+      / {2}secret-scan:\n[\s\S]*?gate\.sh secret-scan\n/,
+      '',
+      'post-merge.yml: nothing runs "secret-scan" after a merge',
+    ],
+    [
+      'no dependency policy after a merge',
+      POST_MERGE,
+      'gate.sh dependency-policy sbom',
+      'gate.sh sbom',
+      'post-merge.yml: nothing runs "dependency-policy" after a merge',
+    ],
+    [
+      'no SBOM after a merge',
+      POST_MERGE,
+      'gate.sh dependency-policy sbom',
+      'gate.sh dependency-policy',
+      'post-merge.yml: nothing runs "sbom" after a merge',
+    ],
+    [
+      'no test-tamper check after a merge',
+      POST_MERGE,
+      'run: bash scripts/ci/gate.sh test-tamper',
+      "run: 'true'",
+      'post-merge.yml: nothing runs "test-tamper" after a merge',
+    ],
+    [
+      'no generated-file boundaries after a merge',
+      POST_MERGE,
+      'typecheck lint format boundaries',
+      'typecheck lint format',
+      'post-merge.yml: nothing runs "boundaries" after a merge',
+    ],
+    [
+      'a check of the gate that no run repeats after a merge',
+      CI,
+      'run: bash scripts/ci/gate.sh typecheck\n',
+      'run: bash scripts/ci/gate.sh typecheck\n      - run: node scripts/ci/new-check.ts\n',
+      'post-merge.yml: nothing runs "node scripts/ci/new-check.ts" after a merge',
+    ],
+    [
+      'a skippable secret scan after a merge',
+      POST_MERGE,
+      '  secret-scan:\n',
+      '  secret-scan:\n    if: false\n',
+      'post-merge.yml: nothing runs "secret-scan" after a merge',
+    ],
+    [
+      'a tamper check after a merge without the previous head',
+      POST_MERGE,
+      /( {2}test-tamper:[\s\S]*?)BEFORE_SHA: \$\{\{ github\.event\.before \}\}/,
+      "BEFORE_SHA: ''",
+      'post-merge.yml test-tamper: env',
+    ],
+    [
+      'a shallow tamper check after a merge',
+      POST_MERGE,
+      /( {2}test-tamper:[\s\S]*?)fetch-depth: 0/,
+      'fetch-depth: 1',
+      'post-merge.yml test-tamper: history',
+    ],
+    [
+      'an SBOM that is not uploaded after a merge',
+      POST_MERGE,
+      'if-no-files-found: error',
+      'if-no-files-found: ignore',
+      'post-merge.yml supply-chain: range job shape',
+    ],
+    [
+      'a skippable secret scan in the gate',
+      CI,
+      '    name: secret-scan\n',
+      "    name: secret-scan\n    if: github.event_name == 'push'\n",
+      'secret-scan: conditional',
+    ],
   ])('rejects %s', (_, file, from, to, message) => {
     expect(problems(broken(file, from, to)).join('\n')).toContain(message);
+  });
+
+  it.each([BRANCH_PUSH, POST_MERGE, NIGHTLY])('rejects a repository without %s', (file) => {
+    const rest = Object.fromEntries(Object.entries(real).filter(([name]) => name !== file));
+    expect(problems(rest)).toContain(`${file}: missing`);
   });
 
   const sources: Files = Object.fromEntries(

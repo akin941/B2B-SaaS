@@ -57,12 +57,16 @@ describe('aggregate-gate', () => {
     const { status, stderr } = gate(JSON.stringify(all({ [job]: undefined })));
     expect(status).toBe(1);
     expect(stderr).toContain(`job "${job}": required, but not needed by gate`);
+    // Who means the change needs to know where the two lists are.
+    expect(stderr).toContain('.github/workflows/ci.yml');
+    expect(stderr).toContain('scripts/ci/gate-contract.ts');
   });
 
   it('fails on a job the list does not know, green as it is', () => {
     const { status, stderr } = gate(JSON.stringify(all({ extra: ok })));
     expect(status).toBe(1);
     expect(stderr).toContain('job "extra": not in the list of required jobs');
+    expect(stderr).toContain('REQUIRED_JOBS in scripts/ci/gate-contract.ts');
   });
 
   it.each(['', '{', 'success'])('fails on malformed JSON %j', (needs) => {
@@ -117,6 +121,7 @@ describe('aggregate-gate on a ci.yml that drops self-tests', () => {
     const { status, stderr } = decide(changed);
     expect(status).toBe(1);
     expect(stderr).toContain('ci-selftest');
+    expect(stderr).toContain('scripts/ci/gate-contract.ts');
   });
 
   it('fails when there is no ci.yml to read', () => {

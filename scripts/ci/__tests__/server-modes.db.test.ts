@@ -358,7 +358,14 @@ describe('api', () => {
     expect((await ready(address))[0]).toBe(200);
     server.signal(signal);
     expect(await server.ended).toBe(1);
-    expect(server.output()).toContain(`unrelated ${kind}`);
+    // What it died of, by name and place: the message of an error is never written.
+    const line = server
+      .output()
+      .split('\n')
+      .find((text) => text.includes('"event":"uncaught"'));
+    expect(line).toContain('"error":"Error"');
+    expect(server.output()).toContain('server-unrelated-errors.ts:');
+    expect(server.output()).not.toContain(`unrelated ${kind}`);
   });
 
   it('is not ready once the database is gone, and stays live', async () => {

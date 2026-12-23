@@ -76,7 +76,7 @@ Olayın **anlamı** değişiyorsa yeni sürüm değil, yeni bir olay adı ve yen
 
 `outcome-unknown` ile yeniden teslim edilen işin satır eklemesi, sunucuda hâlâ açık olan önceki transaction'ı **bekler**; bu yüzden "baktım, yoktu" durumu oluşmaz. Son denemede de sonuç bilinmiyorsa iş `dead_letter`'a düşer ve gerekçesi bunu söyler; yeniden kuyruğa koymak güvenlidir.
 
-Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır; payload ve hata iletisi yazılmaz.
+Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır; payload ve hata iletisi yazılmaz. Satırlar sunucunun tek günlük fonksiyonundan geçer ([apps/server](../../apps/server/README.md)): `queue` tüketicinin adıdır, `count` kaçıncı deneme olduğu (yığılma uyarısında bekleyen iş sayısı), `reason` gerekçe, `code` hatanın veya uyarının kodu.
 
 **Kira süresi** (`expire_seconds`, 120 sn) bir denemenin en uzun süresinden büyüktür: bağlantı bekleme 10 + rol denetimi 20 + `BEGIN` ve açıcı 10 + transaction sınırı 60 + son iki cevap (`COMMIT` veya son deyim, `ROLLBACK`) 10 = 110 sn (`longestAttemptMs`, `@aibos/db/bootstrap`; sayılar kapının kendi sabitleridir). `DB_TRANSACTION_TIMEOUT_MS` 70 sn veya üstüyse tüketicisi olan worker başlamaz; önce bir migration kirayı uzatmalıdır.
 
@@ -84,7 +84,7 @@ Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır;
 
 - **Tüketici başına aynı anda tek iş, bütün tenant'lar için.** İşler geliş sırasıyla alınır: çok olay yayınlayan bir tenant ötekileri bekletir. Bir iş kuyruğu durduramaz, ama **bir tenant çok sayıda gerçek olay yayınlayabilir**; tenant'lar arası adalet ve sınır ayrı bir görevdir. Yeniden bakılacağı an: ilk gerçek tüketicinin ortalama işi 1 saniyeyi aşınca, `queue_backlog` uyarısı birkaç dakika sürünce ya da ikinci gerçek tenant toplu iş çalıştırmaya başlayınca. O zamana kadar ikinci bir worker süreci güvenle eklenebilir.
 - **Süreç başına 10 veritabanı bağlantısı.** Çalışan her tüketici birini tutar. Bir süreçte 8'den çok tüketici olmadan önce havuz büyütülmeli veya tüketiciler süreçlere bölünmelidir; yoksa işler bağlantı bekler ve `database-unavailable` ile denemelerini tüketir.
-- **Yığılma uyarısı 100 işte** (`warningQueueSize`, `src/worker/library.ts`): bir kuyrukta 100'den çok iş beklerse dakikada bir `queue-warning` (`queue_backlog`, kuyruk adı, sayı) yazılır; `dead_letter` da sayılır. Tek tek çalışan bir tüketici saniyede onlarca iş bitirir: 100 iş birkaç saniyelik gecikmedir ve tüketicinin yetişemediğini ya da hiç olmadığını gösterir. Kütüphanenin varsayılanı olan 10.000, az olaylı bir kuyrukta günler sonra uyarırdı.
+- **Yığılma uyarısı 100 işte** (`warningQueueSize`, `src/worker/library.ts`): bir kuyrukta 100'den çok iş beklerse dakikada bir `queue-warning` (`code: queue_backlog`, `queue`, `count`) yazılır; `dead_letter` da sayılır. Tek tek çalışan bir tüketici saniyede onlarca iş bitirir: 100 iş birkaç saniyelik gecikmedir ve tüketicinin yetişemediğini ya da hiç olmadığını gösterir. Kütüphanenin varsayılanı olan 10.000, az olaylı bir kuyrukta günler sonra uyarırdı.
 
 - **16 KiB sınırı yalnız `app_runtime`'ı bağlar.** `app_queue` ve `app_owner` (migration, elle bakım) daha uzun iş yazabilir. Kütüphane işi okurken hata alırsa onu ayıklamaz, hep aynı işe döner: metin olarak yaklaşık 1 GB'ı aşan bir iş kuyruğu durdurur, 512 MB'ı aşan worker sürecini düşürür. Belirtisi, art arda `queue-error` satırları (`54000`) veya `ERR_STRING_TOO_LONG` ile kapanan süreçtir; çözüm o satırı silmektir. Elle yalnız `data`'sı değişmemiş işler taşınmalıdır.
 

@@ -9,6 +9,16 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint . --max-warnings 0",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:db": "vitest run --config vitest.db.config.ts"
+  },
+  "dependencies": {
+    "@aibos/contracts": "workspace:*",
+    "@aibos/db": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@aibos/config": "workspace:*",
+    "kysely": "0.29.10"
   }
 }

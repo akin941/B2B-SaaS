@@ -74,6 +74,17 @@ export interface ReplacementPolicy {
   code?: readonly PinnedCode[];
 }
 
+/** One trigger as it was reviewed. Both strings are printed by the violation. */
+export interface PinnedTrigger {
+  /**
+   * Of `pg_get_triggerdef` with `search_path = pg_catalog, pg_temp`: the table, the name, the
+   * events, their timing and level, any condition, and the function.
+   */
+  definition: string;
+  /** Of `pg_get_functiondef` of its function, which covers its body, settings and rights. */
+  sha256: string;
+}
+
 /**
  * Everything each application role may effectively do with the object: `SELECT`, `INSERT`,
  * `UPDATE`, `DELETE` (a column grant as `SELECT(id,name)`), `USAGE`, `CREATE` or `EXECUTE`.
@@ -106,6 +117,11 @@ export interface AllowlistEntry {
    * of `pg_get_functiondef` with `search_path = pg_catalog, pg_temp`. The violation prints it.
    */
   sha256?: string;
+  /**
+   * Required with `table-trigger`: the trigger as it was reviewed, enabled for ordinary sessions.
+   * A name alone would let anything run under it.
+   */
+  trigger?: PinnedTrigger;
   /**
    * With `tenant-column` in `exempts`, for a table that is still a tenant's but says so in another
    * column: the tenant root, where it is `id`. It must be a `uuid` and the whole primary key, and a
@@ -505,6 +521,76 @@ const PROCESSED_EVENT: AllowlistEntry = {
   privileges: { app_runtime: ['SELECT', 'INSERT'], app_auth: [], app_queue: [] },
 };
 
+/** The function of the append-only triggers (packages/audit/migrations). */
+const REFUSE_AUDIT_CHANGE = '1d75295cdcf1994873ffead975cd8d8ca70d497840e2eb7ff09562a648ad2484';
+
+/** The two triggers that make an audit table append-only, for every role. */
+const appendOnly = (table: string): AllowlistEntry[] =>
+  [
+    [`${table}_append_only`, 'BEFORE DELETE OR UPDATE', 'ROW'],
+    [`${table}_no_truncate`, 'BEFORE TRUNCATE', 'STATEMENT'],
+  ].map(([name = '', events = '', level = '']) => ({
+    object: `app.${table}.${name}`,
+    exempts: ['table-trigger'],
+    reason: 'Append-only: it raises on every change or removal of an audit record',
+    trigger: {
+      definition:
+        `CREATE TRIGGER ${name} ${events} ON app.${table} FOR EACH ${level} ` +
+        'EXECUTE FUNCTION app.refuse_audit_change()',
+      sha256: REFUSE_AUDIT_CHANGE,
+    },
+  }));
+
+const AUDIT: readonly AllowlistEntry[] = [
+  {
+    object: 'app.audit_event',
+    exempts: ['policy-exact'],
+    reason:
+      'The tenant policy and no other. app_runtime adds events and reads them; it changes and ' +
+      'removes none, and says neither when one happened nor who acted. app_auth has nothing here',
+    replacement: [tenantPolicy('tenant_id')],
+    privileges: {
+      app_runtime: [
+        'SELECT',
+        'INSERT(tenant_id,id,actor_type,on_behalf_of,action_key,action_version,' +
+          'resource_type,resource_id,outcome,reason,field_changes,content_refs,request_id,' +
+          'idempotency_key)',
+      ],
+      app_auth: [],
+      app_queue: [],
+    },
+  },
+  {
+    object: 'app.platform_audit_event',
+    exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
+    reason:
+      'Global: events that belong to no tenant. app_auth adds them and reads none; app_runtime ' +
+      'has nothing here',
+    replacement: [
+      {
+        name: 'append',
+        roles: ['app_auth'],
+        command: 'INSERT',
+        permissive: true,
+        using: null,
+        check: 'true',
+      },
+    ],
+    privileges: {
+      app_runtime: [],
+      app_auth: ['INSERT(id,event_key,user_id,outcome,reason_code,request_id,client_ip_prefix)'],
+      app_queue: [],
+    },
+  },
+  {
+    object: 'app.platform_audit_event.platform_audit_event_pkey',
+    exempts: ['tenant-unique'],
+    reason: 'Global table: the key of an event, which app_auth cannot read back',
+  },
+  ...appendOnly('audit_event'),
+  ...appendOnly('platform_audit_event'),
+];
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
@@ -514,6 +600,7 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   QUEUE_CLOCK,
   ORG_NODE,
   PROCESSED_EVENT,
+  ...AUDIT,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),
   ...journalTable('kysely_migration'),

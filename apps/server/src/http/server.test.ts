@@ -12,7 +12,7 @@ import { defineRoute, type RouteDefinition } from '@aibos/registry';
 import { connect } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import type { LogEntry } from './log.ts';
+import type { LogEntry } from '../logging.ts';
 import {
   buildServer,
   handlerTimeoutMs,
@@ -47,6 +47,8 @@ const db = {} as Db;
 /** Ports that let everything through; a test changes the one it is about. */
 function ports(change: Partial<Record<keyof ServerPorts, unknown>> = {}) {
   const logs: LogEntry[] = [];
+  /** The one line of every answered request, apart from what else was written. */
+  const requests: LogEntry[] = [];
   const all = {
     sessions: { resolve: () => Promise.resolve(session) },
     tenants: {
@@ -57,14 +59,14 @@ function ports(change: Partial<Record<keyof ServerPorts, unknown>> = {}) {
       authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
     },
     db,
-    log: (entry: LogEntry) => logs.push(entry),
+    log: (entry: LogEntry) => (entry.event === 'request' ? requests : logs).push(entry),
     ...change,
   } as ServerPorts;
   // A test that changes the policy changes its answer; it still serves every route.
   if (change.policy) {
     Object.assign(all, { policy: { assertServes: () => undefined, ...change.policy } });
   }
-  return { all, logs };
+  return { all, logs, requests };
 }
 
 /** One route of each kind, and a count of the handlers that ran. */
@@ -113,9 +115,9 @@ const tenantRequest = { method: 'POST', url: '/api/v1/tenant/a1', payload: { nam
 
 function server(change: Parameters<typeof ports>[0] = {}, config: Partial<HttpConfig> = {}) {
   const { routes, calls } = sample();
-  const { all, logs } = ports(change);
+  const { all, logs, requests } = ports(change);
   const app = buildServer({ routes, ports: all, config: { ...CONFIG, ...config } });
-  return { app, calls, logs };
+  return { app, calls, logs, requests };
 }
 
 /** A route that answers with whatever `handler` does, open to all. */
@@ -660,7 +662,10 @@ describe('what leaves the server', () => {
     expect(Object.keys(error).sort()).toEqual(['code', 'requestId']);
     expect(reply.body).not.toContain('canary');
     expect(logs).toEqual([
-      expect.objectContaining({ event: 'request-failed', requestId: error.requestId }),
+      expect.objectContaining({
+        ...{ event: 'request-failed', requestId: error.requestId },
+        route: 'sample.open',
+      }),
     ]);
     expect(JSON.stringify(logs)).not.toContain('canary');
   });
@@ -1050,21 +1055,27 @@ describe('on a socket', () => {
     ['headers', 'GET /api/v1/session HTTP/1.1\r\nHost: x\r\n'],
     ['a body', `${head(100)}{`],
   ])('gives up on %s that do not end', async (_, text) => {
-    const { app, calls } = server({}, { headersTimeoutMs: 200, requestTimeoutMs: 300 });
+    const { app, calls, requests } = server({}, { headersTimeoutMs: 200, requestTimeoutMs: 300 });
     const answer = await raw(await listening(app), text);
     expect(answer).toMatch(/^HTTP\/1\.1 408 /);
     const body = ErrorBody.parse(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n') + 4)));
     expect(body.error.code).toBe('VALIDATION_FAILED');
     expect(calls).toEqual([]);
+    expect(requests).toContainEqual(
+      expect.objectContaining({ status: 408, requestId: body.error.requestId }),
+    );
   });
 
   it.each<[string, string, number]>([
     ['what is no HTTP', 'canary /api/v1/secret\r\n\r\n', 400],
     ['headers too large', `GET /api/v1/canary HTTP/1.1\r\nX: ${'a'.repeat(40_000)}\r\n\r\n`, 431],
   ])('answers %s with no version, path or text of the request', async (_, text, status) => {
-    const answer = await raw(await listening(server().app), text);
+    const { app, requests } = server();
+    const answer = await raw(await listening(app), text);
     expect(answer).toMatch(new RegExp(`^HTTP/1\\.1 ${String(status)} `));
     expect(answer).not.toMatch(/canary|fastify|node|api\/v1|\d+\.\d+\.\d+|server:/i);
+    expect(requests).toMatchObject([{ event: 'request', level: 'warn', status }]);
+    expect(JSON.stringify(requests)).not.toMatch(/canary|api\/v1|aaaa/);
   });
 
   it.each(['localhost', 'ip6-localhost', ''])('does not listen on the name %j', async (host) => {
@@ -1172,5 +1183,23 @@ describe('on a socket', () => {
     expect(shutdownLimitMs(config)).toBe(
       200 + config.portTimeoutMs + handlerTimeoutMs(config) + 5_000,
     );
+  });
+});
+
+describe('the line of a request', () => {
+  it.each<[string, string, number, string | undefined]>([
+    ['a route', '/api/v1/session', 200, 'sample.session'],
+    ['an unknown path', '/nothing?q=canary', 404, undefined],
+    ['a path that the framework cannot read', '/api/v1/tenant/%zz', 400, undefined],
+  ])('is written once for %s, without its path', async (_, url, status, route) => {
+    const { app, requests } = server();
+    const reply = await app.inject({ url });
+    expect(reply.statusCode).toBe(status);
+    await vi.waitFor(() => {
+      expect(requests).toMatchObject([{ event: 'request', method: 'GET', status, route }]);
+    });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(requests).toHaveLength(1);
+    expect(JSON.stringify(requests)).not.toMatch(/canary|nothing|%zz/);
   });
 });

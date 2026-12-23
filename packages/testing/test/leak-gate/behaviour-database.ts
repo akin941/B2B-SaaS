@@ -65,7 +65,10 @@ export const transactions =
   async (setting, work) => {
     const value = client.escapeLiteral(setting ?? '');
     // No application role can call set_config; the utility statement is open to every connection.
-    const context = `SET ${sessionLevel ? 'SESSION' : 'LOCAL'} ${name} = ${value}`;
+    const set = `SET ${sessionLevel ? 'SESSION' : 'LOCAL'}`;
+    // The opener never names a tenant without an actor, and a column may default to it.
+    const actor = name === 'app.tenant_id' ? `; ${set} app.actor_id = 'system:leak-gate'` : '';
+    const context = `${set} ${name} = ${value}${actor}`;
     // In one message, because the suite runs thousands of these.
     await client.query(setting === null ? 'BEGIN' : `BEGIN; ${context}`);
     try {

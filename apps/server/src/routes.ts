@@ -5,7 +5,7 @@
 import type { PermissionKey } from '@aibos/authz';
 import type { RouteDefinition } from '@aibos/registry';
 import { healthRoutes } from './http/health.ts';
-import type { Log } from './http/log.ts';
+import type { Log } from './logging.ts';
 
 /** What the routes of the packages need. */
 export interface RouteDependencies {

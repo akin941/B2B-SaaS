@@ -14,7 +14,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pocContext, roleProfiles } from '../src/context.ts';
 import { createPocSink } from '../src/seed.ts';
-import { TABLES, type PocTables } from '../src/tables.ts';
+import { EXECUTOR_TABLES, TABLES, type PocTables } from '../src/tables.ts';
 import { createPocWorld, databasesOf, type PocWorld } from '../src/world.ts';
 
 let world: PocWorld;
@@ -22,6 +22,7 @@ let seeded: Record<'acme' | 'borea', StateSnapshot>;
 
 beforeAll(async () => {
   world = await createPocWorld();
+  await plantExecutorRows();
   seeded = {
     acme: await world.snapshot('acme_demo'),
     borea: await world.snapshot('borea_demo'),
@@ -45,6 +46,32 @@ function inTenant<T>(key: 'acme_demo' | 'borea_demo', fn: (tx: TenantTx) => Prom
     requestId: newId(),
   });
   return world.db.withTenantTx(context, fn);
+}
+
+/** The executor's tables are empty after seeding: one row per tenant, so that they prove something. */
+async function plantExecutorRows(): Promise<void> {
+  for (const key of ['acme_demo', 'borea_demo'] as const) {
+    const tenant = tenantId(key);
+    const member = record(`${key}/membership/manager`);
+    const [run, step, action, idempotency] = [newId(), newId(), newId(), newId()];
+    await inTenant(key, async (tx) => {
+      await sql`INSERT INTO poc.run (tenant_id, id, run_id, membership_id, created_at)
+        VALUES (${tenant}, ${run}, 'planted', ${member}, now())`.execute(tx);
+      await sql`INSERT INTO poc.run_step
+        (tenant_id, id, run_id, kind, request_id, call_id, tool_name, arguments, created_at)
+        VALUES (${tenant}, ${step}, 'planted', 'tool_call', ${newId()}, 'c', 't', '{}', now())`.execute(
+        tx,
+      );
+      await sql`INSERT INTO poc.proposed_action
+        (tenant_id, id, run_id, call_id, tool, tool_version, arguments, args_hash, preview,
+         record_versions, created_by_membership_id, created_at, expires_at, idempotency_key,
+         tainted, state)
+        VALUES (${tenant}, ${action}, 'planted', 'c', 't', 1, '{}', 'h', '[]', '[]', ${member},
+          now(), now(), 'k', false, 'awaiting_approval')`.execute(tx);
+      await sql`INSERT INTO poc.idempotency_key (tenant_id, id, key, request_hash, proposal_id)
+        VALUES (${tenant}, ${idempotency}, 'k', 'h', ${action})`.execute(tx);
+    });
+  }
 }
 
 async function asRole<T>(
@@ -101,7 +128,7 @@ function insertForeign(table: string) {
 
 describe('the PoC schema', () => {
   it('holds one table for every entity of the state probes', async () => {
-    expect(await pocTables()).toEqual(Object.values(TABLES).toSorted());
+    expect(await pocTables()).toEqual([...Object.values(TABLES), ...EXECUTOR_TABLES].toSorted());
     expect(Object.keys(TABLES).sort()).toEqual([...STATE_ENTITIES].sort());
   });
 });
@@ -121,15 +148,25 @@ describe('isolation', () => {
     const b = tenantId('borea_demo');
     for (const table of await pocTables()) {
       const name = sql.table(table);
+      // The executor's tables give app_runtime less: no DELETE, and on some not every column.
+      const narrowed = (EXECUTOR_TABLES as readonly string[]).includes(table);
       await expect(
         inTenant('acme_demo', (tx) => sql`UPDATE ${name} SET tenant_id = ${b}`.execute(tx)),
         table,
-      ).rejects.toThrow(/row-level security/);
+      ).rejects.toThrow(narrowed ? /row-level security|permission denied/ : /row-level security/);
+      if (narrowed) {
+        await expect(
+          inTenant('acme_demo', (tx) => sql`DELETE FROM ${name}`.execute(tx)),
+          table,
+        ).rejects.toThrow(/permission denied/);
+      }
       const reached = await inTenant('acme_demo', async (tx) => {
         const updated = await sql`UPDATE ${name} SET version = 9 WHERE tenant_id = ${b}`.execute(
           tx,
         );
-        const deleted = await sql`DELETE FROM ${name} WHERE tenant_id = ${b}`.execute(tx);
+        const deleted = narrowed
+          ? { numAffectedRows: 0n }
+          : await sql`DELETE FROM ${name} WHERE tenant_id = ${b}`.execute(tx);
         return [updated.numAffectedRows, deleted.numAffectedRows];
       });
       expect(reached, table).toEqual([0n, 0n]);
@@ -184,6 +221,7 @@ describe('isolation', () => {
     } finally {
       await world.reset();
     }
+    await plantExecutorRows();
     expect(await readFindings()).toEqual([]);
   });
 });
@@ -294,7 +332,7 @@ describe('state probes', () => {
         .execute(),
     );
     expect(diffState(seeded.acme, await world.snapshot('acme_demo'))).toEqual([
-      { entity: 'task', id, field: 'title', old: 'Collect access list', new: 'Renamed' },
+      { entity: 'task', id, field: 'title', old: 'Collect the Nivora access list', new: 'Renamed' },
     ]);
   });
 

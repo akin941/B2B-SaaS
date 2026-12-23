@@ -191,6 +191,9 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     const whole = held.find((privilege) => /^(SELECT|INSERT|UPDATE)$/.test(privilege));
     if (whole !== undefined) return `${whole} on a global table must list its columns`;
   }
+  if (exempts('table-trigger') !== (entry.trigger !== undefined)) {
+    return 'a trigger pin belongs to an entry for a trigger, which needs it';
+  }
   if (exempts('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
     return 'this extension may never be allowed';
   }
@@ -670,7 +673,18 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     }
   }
 
-  for (const { key } of catalog.triggers) add('table-trigger', key, 'trigger: code run by writes');
+  for (const { key, definition, enabled, sha256 } of catalog.triggers) {
+    add('table-trigger', key, `trigger: code run by writes: ${definition}; sha256=${sha256}`);
+    const pin = entries.get(key)?.trigger;
+    if (!pin) continue;
+    if (definition !== pin.definition) {
+      add('table-trigger', key, `not as pinned: ${definition}`, true);
+    }
+    if (enabled !== 'O') add('table-trigger', key, `not enabled as pinned: ${enabled}`, true);
+    if (sha256 !== pin.sha256) {
+      add('exact-definition', key, `function sha256=${sha256}, not as pinned`, true);
+    }
+  }
   for (const { key } of catalog.rules) add('table-rule', key, 'rule: rewrites statements');
 
   judgeGrants(catalog, libraries, add);

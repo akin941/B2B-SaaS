@@ -10,7 +10,11 @@ import type { Consumer } from '../consumer.ts';
 import { LIBRARY } from './library.ts';
 import { processJob, type Outcome } from './process.ts';
 
-/** Ids, names and reason codes; never a payload, a message of an error or anything it quotes. */
+/**
+ * Ids, names and reason codes; never a payload, a message of an error or anything it quotes. The
+ * fields are those of the server's log (apps/server/src/logging.ts), which drops every other one:
+ * `queue` is the consumer's name too, `count` how many attempts were made or how many jobs wait.
+ */
 export type LogEntry = Readonly<Record<string, unknown>> & { readonly event: string };
 
 export interface WorkerPorts {
@@ -77,9 +81,9 @@ async function reportUnattended(
   log: WorkerPorts['log'],
 ): Promise<void> {
   const attended = new Set(consumers.map(({ name }) => name));
-  for (const { event: type, name } of await boss.getSubscriptions(undefined, { limit: 10_000 })) {
+  for (const { name } of await boss.getSubscriptions(undefined, { limit: 10_000 })) {
     if (attended.has(name)) continue;
-    log({ event: 'queue-without-consumer', queue: queueName(name), type: queueName(type) });
+    log({ event: 'queue-without-consumer', queue: queueName(name) });
   }
 }
 
@@ -138,8 +142,8 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
   boss.on('warning', (warning) => {
     const { type, name, queuedCount } = warning.data as Record<string, unknown>;
     const backlog = Number.isInteger(queuedCount)
-      ? { type: 'queue_backlog', queue: queueName(name), waiting: queuedCount }
-      : { type: word(type) };
+      ? { code: 'queue_backlog', queue: queueName(name), count: queuedCount }
+      : { code: word(type) };
     log({ event: 'queue-warning', ...backlog });
   });
 
@@ -147,9 +151,9 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
   const settle = (consumer: Consumer, job: JobWithMetadata, outcome: Outcome): JobResult => {
     const { id, retryCount, retryLimit } = job;
     const entry = {
-      consumer: consumer.name,
+      queue: consumer.name,
       jobId: id,
-      attempt: retryCount + 1,
+      count: retryCount + 1,
       ...idsOf(job.data),
     };
     switch (outcome.kind) {

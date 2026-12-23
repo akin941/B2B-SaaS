@@ -57,6 +57,10 @@ describe('classify-critical', () => {
     ['packages/testing/test/leak-gate/gate.db.test.ts', 'packages/testing/test/leak-gate/**'],
     ['packages/testing/vitest.leak.config.ts', 'packages/testing/vitest.leak.config.ts'],
     ['apps/server/src/index.ts', 'apps/server/**'],
+    // The log redaction and the audit.
+    ['apps/server/src/logging.ts', 'apps/server/src/logging.ts'],
+    ['packages/audit/src/record.ts', 'packages/audit/**'],
+    ['packages/audit/migrations/20261224100000_audit_event.sql', '**/migrations/**'],
     // The guard, the composition root and the route contract.
     ['apps/server/src/http/guard.ts', 'apps/server/**'],
     ['apps/server/src/main.ts', 'apps/server/**'],

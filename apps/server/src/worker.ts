@@ -4,7 +4,7 @@ import { createDb, createQueueDatabase } from '@aibos/db/bootstrap';
 import type { Consumer } from '@aibos/events';
 import { startWorker } from '@aibos/events/worker';
 import { WorkerEnv } from './config.ts';
-import { errorFields, safely, stderrLog } from './http/log.ts';
+import { errorFields, safely, stderrLog } from './logging.ts';
 
 /** What acts on events. The task that adds a consumer adds the migration for its queue as well. */
 const CONSUMERS: readonly Consumer[] = [];

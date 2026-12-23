@@ -120,7 +120,7 @@ Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir 
 
 ### Bağlam veritabanında nasıl kurulur
 
-`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `app.actor_id`'yi okuyan tek policy iş kuyruğununkidir: bir iş yalnız transaction'ın kendi aktörü adına eklenebilir. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Açan deyim, veritabanının kurduğunu söylediği tenant'ı, aktörü ve `search_path`'i de döndürür; istenenle aynı değilse `fn` hiç çağrılmaz, bağlantı kapatılır ve `DbCheckError` (`opener`) döner. Kanıt: `test/opener.db.test.ts`, `test/start-up.db.test.ts`.
+`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `app.actor_id`'yi kimin okuduğu aşağıdadır. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Açan deyim, veritabanının kurduğunu söylediği tenant'ı, aktörü ve `search_path`'i de döndürür; istenenle aynı değilse `fn` hiç çağrılmaz, bağlantı kapatılır ve `DbCheckError` (`opener`) döner. Kanıt: `test/opener.db.test.ts`, `test/start-up.db.test.ts`.
 
 Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir utility deyimidir ve her bağlantıda çalışır; `tx` onu göndermez, ham bağlantı da dışa verilmez. Giriş öncesi rolün kendi ayrı açıcısı vardır; bu fonksiyon değişmez.
 
@@ -173,7 +173,7 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` ve `pgboss` tabloların
 |---|---|
 | `rls-disabled` | row-level security kapalı |
 | `rls-not-forced` | açık ama `FORCE` yok |
-| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (iş kuyruğununkiler aynı dosyada, `reachOf`; `PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (iş kuyruğununkiler aynı dosyada, `reachOf`; `PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için: `app_user` üzerinde `look_up` ve `sign_up`, `platform_audit_event` üzerinde `append`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 
@@ -188,6 +188,21 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` ve `pgboss` tabloların
 Sürücünün ortam değişkenleri (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD`, `PGAPPNAME` …) etkisizdir; geçersiz kılınamayan `PGOPTIONS`, `PGREPLICATION` ve `PGBINARY` tanımlıysa `createDb` başlamaz. **TLS henüz yapılandırılmaz:** kararı ilk deployment görevi verir; o zamana kadar sürücü `PGSSLMODE` değişkenini izler.
 
 Hata iletileri host, bağlantı metni ve sır içermez.
+
+## `app.actor_id`
+
+Transaction'ın aktörü: insanda **membership id**, ajanda service identity id, kendi işimizde `system:<ad>` (`actorId`, `src/gate/context.ts`). Veritabanında iki yer ona dayanır; biçimi değişirse ikisi de aynı migration'da değişir:
+
+- **Denetim kaydı:** `app.audit_event.actor_id` sütununun varsayılanıdır; `app_runtime` bu sütuna yazamaz ([audit](../audit/README.md)).
+- **İş kuyruğu:** `publish_own` policy'si bir işi yalnız zarfındaki aktör buysa kabul eder ([events](../events/README.md)).
+
+## `isOpenedWith(tx, ctx)`
+
+Açık bir tenant transaction'ının **bu context nesnesiyle** açılıp açılmadığını söyler (`$extendTables` ile yapılan tanıtıcılar dahil); kopyada, başka bir context'te ve kapanmış transaction'da `false`. Audit, aktörü bununla transaction'a bağlar.
+
+## Audit migration'ları yalnız ileridir
+
+`20261224100000_audit_event.sql` ve `..100100_platform_audit_event.sql` uygulandıktan sonra eski migration seti reddedilir ve `append` policy'sini tanımayan eski bir `createAuthDb` süreci rol denetiminde kalır (açılışta ve en geç `recheckIntervalMs` sonra). Önce eski süreçler durur, sonra migration, sonra yeni sürüm; sorun yeni bir migration ile ileri onarılır ([audit README](../audit/README.md)).
 
 ## Sınırlar
 

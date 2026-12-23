@@ -10,7 +10,7 @@ import {
   type AllowlistItem,
 } from '../../../packages/testing/src/leak-gate/allowlist.ts';
 import { auditCatalog } from '../../../packages/testing/src/leak-gate/catalog.ts';
-import { TABLES } from '../src/tables.ts';
+import { EXECUTOR_TABLES, TABLES } from '../src/tables.ts';
 import { POC_MIGRATIONS } from '../src/world.ts';
 
 /** The one thing the product list does not know: the schema itself. No table is exempted. */
@@ -20,13 +20,41 @@ const POC_SCHEMA: AllowlistItem = {
   reason: 'Throwaway schema of the proof of concept; its tables follow the tenant table contract',
   privileges: { app_runtime: ['USAGE'], app_auth: [], app_queue: [] },
 };
-const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
+/**
+ * The two guards of the executor's tables: privileges cannot say "not back" or "not once done".
+ * Each is pinned, as every trigger entry is: a change of a guard changes its hash here.
+ */
+const POC_TRIGGERS: AllowlistItem[] = [
+  ['run', 'keep_taint', '42fe097f92f6fcd3773af80723611c467f3312656435f31703c1485a7dbc716a'],
+  [
+    'run_step',
+    'keep_finished_step',
+    '81f60e62ec5f6e688747c50783083582587bcd5db3a55ea1033c51875cd4298e',
+  ],
+].map(([table = '', name = '', sha256 = '']) => ({
+  object: `poc.${table}.${name}`,
+  exempts: ['table-trigger'],
+  reason: 'Refuses an update of its own row; reads and writes nothing else',
+  trigger: {
+    definition:
+      `CREATE TRIGGER ${name} BEFORE UPDATE ON poc.${table} ` +
+      `FOR EACH ROW EXECUTE FUNCTION poc.${name}()`,
+    sha256,
+  },
+}));
+const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA, ...POC_TRIGGERS];
 
 /** An entry of the product's list for a table that is not there would be a stale one. */
-const PRODUCT_MIGRATIONS = ['platform', 'organization', 'identity', 'events'].map((name) =>
+const PRODUCT_MIGRATIONS = ['platform', 'audit', 'organization', 'identity', 'events'].map((name) =>
   resolve(repositoryRoot, `packages/${name}/migrations`),
 );
-const PRODUCT_TABLES = ['app.membership', 'app.org_node', 'app.processed_event', 'app.tenant'];
+const PRODUCT_TABLES = [
+  'app.audit_event',
+  'app.membership',
+  'app.org_node',
+  'app.processed_event',
+  'app.tenant',
+];
 
 type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 
@@ -56,7 +84,7 @@ afterAll(async () => {
   await scratch.drop();
 });
 
-const tables = Object.values(TABLES);
+const tables = [...Object.values(TABLES), ...EXECUTOR_TABLES];
 const audit = (allowlist: readonly AllowlistItem[] = POC_ALLOWLIST) =>
   auditCatalog(owner, allowlist, {
     roleClients,
@@ -85,7 +113,7 @@ describe('catalog audit of the PoC schema', () => {
   });
 
   it('is red without the entry for the schema', async () => {
-    const { violations } = await audit(ALLOWLIST);
+    const { violations } = await audit([...ALLOWLIST, ...POC_TRIGGERS]);
     expect(violations).toMatchObject([{ rule: 'unknown-schema', object: 'poc' }]);
   });
 

@@ -4,7 +4,8 @@
  * order. What `buildServer` returns cannot add a hook, an error handler or a route: what a route
  * needs, it gets through the route contract.
  */
-import { AppError, newId, RequestId } from '@aibos/contracts';
+import { recordDenied } from '@aibos/audit';
+import { AppError, newId, RequestId, type TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import { POOL_WAIT_MS } from '@aibos/db/bootstrap';
 import {
@@ -21,9 +22,9 @@ import Fastify, {
 } from 'fastify';
 import { isIP, type AddressInfo, type Socket } from 'node:net';
 import { failureOf, sendFailure, type Failure } from './errors.ts';
-import { authorize, type Grant, type GuardPorts } from './guard.ts';
+import { authorize, Denial, type Grant, type GuardPorts } from './guard.ts';
 import { isDeeperThan, unstorableText } from './json.ts';
-import { errorFields, safely, stderrLog, type Log } from './log.ts';
+import { errorFields, safely, stderrLog, type Log } from '../logging.ts';
 
 export interface ServerPorts extends GuardPorts {
   /** Given to the handlers of tenant routes. */
@@ -112,6 +113,19 @@ async function within<T>(ms: number, work: () => T | Promise<T>): Promise<T> {
   }
 }
 
+/** Waits for `work`, which must not reject, for `ms` at most. */
+async function atMost(ms: number, work: Promise<void>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const enough = new Promise<void>((done) => {
+    timer = setTimeout(done, ms);
+  });
+  try {
+    await Promise.race([work, enough]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Paths of the schema, never a value or a name that the client made up. */
 async function parsedInput(route: RouteDefinition, request: FastifyRequest): Promise<RouteInput> {
   const given: Record<InputLocation, unknown> = {
@@ -190,18 +204,22 @@ function assertRoutes(routes: readonly RouteDefinition[], policy: ServerPorts['p
   }
 }
 
-/** Node's answer to what it cannot read: no version, no path, nothing of the request. */
-function clientError(error: NodeJS.ErrnoException, socket: Socket): void {
+/**
+ * Node's answer to what it cannot read: no version, no path, nothing of the request. Says what it
+ * answered, or nothing where there was nobody to answer.
+ */
+function clientError(
+  error: NodeJS.ErrnoException,
+  socket: Socket,
+): { status: number; requestId?: string } | undefined {
   if (error.code === 'ECONNRESET' || !socket.writable) {
     socket.destroy();
-    return;
+    return undefined;
   }
+  const requestId = newId();
   const [status, body] =
     error.code === 'ERR_HTTP_REQUEST_TIMEOUT'
-      ? [
-          '408 Request Timeout',
-          JSON.stringify({ error: { code: 'VALIDATION_FAILED', requestId: newId() } }),
-        ]
+      ? ['408 Request Timeout', JSON.stringify({ error: { code: 'VALIDATION_FAILED', requestId } })]
       : error.code === 'HPE_HEADER_OVERFLOW'
         ? [
             '431 Request Header Fields Too Large',
@@ -214,6 +232,8 @@ function clientError(error: NodeJS.ErrnoException, socket: Socket): void {
       `Content-Type: application/json\r\nConnection: close\r\n\r\n${body}`,
   );
   socket.destroy(error);
+  const code = Number(status.slice(0, 3));
+  return { status: code, ...(code === 408 && { requestId }) };
 }
 
 export function buildServer(options: {
@@ -230,6 +250,47 @@ export function buildServer(options: {
 
   /** Requests whose handler was called: of those, nobody knows that nothing was done. */
   const invoked = new WeakSet<FastifyRequest>();
+
+  /** What the line of a request says beside its method and result. */
+  const seen = new WeakMap<FastifyRequest, { route: string; ctx?: TenantContext }>();
+
+  const logRequest = (request: FastifyRequest, reply: FastifyReply): void => {
+    const { route, ctx } = seen.get(request) ?? {};
+    const { actor } = ctx ?? {};
+    const status = reply.statusCode;
+    log({
+      event: 'request',
+      level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      requestId: request.id,
+      route,
+      method: request.method,
+      status,
+      durationMs: Math.round(reply.elapsedTime),
+      tenantId: ctx?.tenantId,
+      actorType: actor?.type,
+      actorId:
+        actor?.type === 'human'
+          ? actor.userId
+          : actor?.type === 'agent'
+            ? actor.serviceIdentityId
+            : actor?.name,
+    });
+  };
+
+  /**
+   * Writes the denial before it is answered, for what is left of the ports' time at most: a denial
+   * that cannot be written in time, or at all, is answered as it would be.
+   */
+  const recordDenial = (denial: Denial, route: string, left: number): Promise<void> => {
+    const { ctx, permission } = denial;
+    const entry = { actionKey: route, actionVersion: 1, resourceType: 'route', reason: permission };
+    const written = recordDenied(ports.db, ctx, entry, (error) => {
+      const { requestId, tenantId } = ctx;
+      const event = { event: 'audit-failed', level: 'error', route, requestId, tenantId };
+      log({ ...event, ...errorFields(error) });
+    });
+    return atMost(left, written);
+  };
 
   /** The answer to a failure. Nothing here may reach Fastify's own, which sends the message. */
   const respond = (
@@ -284,20 +345,32 @@ export function buildServer(options: {
       ),
     },
     trustProxy: config.trustedProxies.length > 0 ? [...config.trustedProxies] : false,
+    // No hook of a request runs for these, so their line is written here.
     frameworkErrors: (error, request, reply) => {
       void respond(request, reply, error);
+      logRequest(request, reply);
     },
-    clientErrorHandler: clientError,
+    clientErrorHandler: (error, socket) => {
+      const answered = clientError(error, socket);
+      // There is no request: no route, and an id only where the answer carries one.
+      if (answered) log({ event: 'request', level: 'warn', ...answered, ...errorFields(error) });
+    },
   });
 
+  // The route id, as the line of the request says it.
   app.setErrorHandler((error, request, reply) =>
-    respond(request, reply, error, request.routeOptions.url),
+    respond(request, reply, error, seen.get(request)?.route),
   );
   app.setNotFoundHandler((request, reply) => sendFailure(reply, request.id, { code: 'NOT_FOUND' }));
   // A handler for unknown paths under a prefix would be a route that declares nothing.
   app.setNotFoundHandler = () => {
     throw new Error('The not-found handler is fixed: declare routes with defineRoute');
   };
+
+  app.addHook('onResponse', (request, reply, done) => {
+    logRequest(request, reply);
+    done();
+  });
 
   // A method that no route can declare is as unknown as a path.
   app.addHook('onRequest', (request, _, done) => {
@@ -354,9 +427,19 @@ export function buildServer(options: {
           requestId: RequestId.parse(request.id),
           headers: Object.freeze({ ...request.headers }),
         };
-        const grant = await within(config.portTimeoutMs, () =>
-          authorize(route, caller, ports, log),
-        );
+        seen.set(request, { route: route.id });
+        const asked = performance.now();
+        let grant: Grant;
+        try {
+          grant = await within(config.portTimeoutMs, () => authorize(route, caller, ports, log));
+        } catch (error) {
+          if (error instanceof Denial) {
+            seen.set(request, { route: route.id, ctx: error.ctx });
+            await recordDenial(error, route.id, config.portTimeoutMs - (performance.now() - asked));
+          }
+          throw error;
+        }
+        if (grant.kind === 'tenant') seen.set(request, { route: route.id, ctx: grant.ctx });
         granted.set(request, grant);
       },
       handler: async (request, reply) => {

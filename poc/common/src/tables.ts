@@ -28,6 +28,14 @@ export const TABLES = {
   review: 'poc.review',
 } as const satisfies Record<StateEntity, `poc.${string}`>;
 
+/** What the tool executor keeps (tools/). Not part of the business state a snapshot holds. */
+export const EXECUTOR_TABLES = [
+  'poc.run',
+  'poc.run_step',
+  'poc.proposed_action',
+  'poc.idempotency_key',
+] as const;
+
 export const ENTITY_ORDER: readonly StateEntity[] = STATE_ENTITIES;
 
 export const TECHNICAL_COLUMNS: readonly string[] = ['version', 'created_at', 'updated_at'];

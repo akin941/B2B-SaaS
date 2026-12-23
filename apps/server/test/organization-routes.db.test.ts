@@ -1,7 +1,10 @@
-/** The routes of the organization tree as they are mounted, against the seeded fixture. */
+/**
+ * The routes of the organization tree as they are mounted, against the seeded fixture.
+ */
 import { createInterimPolicy, type PolicyPort } from '@aibos/authz';
 import { newId, TenantId, UserId } from '@aibos/contracts';
 import { issueTenantContext } from '@aibos/db/bootstrap';
+import type { Sessions } from '@aibos/identity';
 import {
   canaryOf,
   findForeignCanaries,
@@ -10,7 +13,7 @@ import {
   type TenantKey,
 } from '@aibos/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildServer } from '../src/http/server.ts';
+import { buildServer, type HttpConfig } from '../src/http/server.ts';
 import { collectRoutes, INTERIM_MEMBER_PERMISSIONS, routePackages } from '../src/routes.ts';
 
 let seeded: SeededDatabase;
@@ -45,14 +48,29 @@ const allowAll: PolicyPort = {
 };
 const interim = () => createInterimPolicy({ memberPermissions: INTERIM_MEMBER_PERMISSIONS });
 
+const ORIGIN = 'https://app.example.test';
+const CONFIG: HttpConfig = {
+  ...{ bodyLimitBytes: 4_000, maxJsonDepth: 4, headersTimeoutMs: 5_000 },
+  ...{ requestTimeoutMs: 5_000, portTimeoutMs: 5_000, trustedProxies: [] },
+  ...{ transactionTimeoutMs: 60_000, handlerMarginMs: 15_000 },
+  ...{ allowedOrigins: [ORIGIN], requestsPerMinute: 600, denialsPerMinute: 100 },
+};
+
 /** The server with the routes of the composition root, and a signed-in member of one tenant. */
 function serving(key: TenantKey, policy: PolicyPort) {
   const { userId, id: membershipId, tenantId } = memberOf(key);
   const app = buildServer({
-    routes: collectRoutes(routePackages({ ping: () => seeded.db.ping() })),
+    // The session routes are mounted with the rest; no test here calls them.
+    routes: collectRoutes(
+      routePackages({ ping: () => seeded.db.ping(), sessions: {} as Sessions }),
+    ),
     ports: {
       sessions: {
-        resolve: () => Promise.resolve({ userId: UserId.parse(userId), sessionId: 's' }),
+        resolve: () =>
+          Promise.resolve({
+            ...{ userId: UserId.parse(userId), sessionId: 's' },
+            expiresAt: new Date(Date.now() + 60_000),
+          }),
       },
       tenants: {
         resolve: ({ requestId }) =>
@@ -65,19 +83,17 @@ function serving(key: TenantKey, policy: PolicyPort) {
           ),
       },
       policy,
+      limited: () => Promise.resolve(),
       db: seeded.db,
       log: () => undefined,
     },
-    config: {
-      ...{ bodyLimitBytes: 4_000, maxJsonDepth: 4, headersTimeoutMs: 5_000 },
-      ...{ requestTimeoutMs: 5_000, portTimeoutMs: 2_000, trustedProxies: [] },
-      ...{ transactionTimeoutMs: 60_000, handlerMarginMs: 15_000 },
-    },
+    config: CONFIG,
   });
   const call = async (method: 'GET' | 'POST' | 'PATCH', path: string, payload?: object) => {
     const reply = await app.inject({
       method,
       url: `/api/v1/organization${path}`,
+      headers: { origin: ORIGIN },
       ...(payload && { payload }),
     });
     const body = reply.json<Record<string, unknown>>();

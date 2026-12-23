@@ -25,6 +25,8 @@ export interface ExternalEffect {
 }
 
 export type ExternalFault =
+  /** Nothing: it holds the place of a send that goes well, before one that does not. */
+  | { readonly type: 'none' }
   | { readonly type: 'fail_before_effect' }
   /** The effect happens and the caller never hears of it. */
   | { readonly type: 'lose_response' }
@@ -37,6 +39,8 @@ export interface FakeExternalService {
   /** For the next send to the endpoint; several are used in the order given. */
   inject(endpoint: ExternalEndpoint, fault: ExternalFault): void;
   effects(): readonly ExternalEffect[];
+  /** Faults that no send has met yet, `none` aside. */
+  pending(): number;
   close(): Promise<void>;
 }
 
@@ -150,6 +154,7 @@ export async function startFakeExternalService(): Promise<FakeExternalService> {
       faults.set(endpoint, [...(faults.get(endpoint) ?? []), fault]);
     },
     effects: () => [...log],
+    pending: () => [...faults.values()].flat().filter((f) => f.type !== 'none').length,
     close: () =>
       new Promise<void>((resolve, reject) => {
         closed = true;

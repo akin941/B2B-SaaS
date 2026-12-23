@@ -123,6 +123,7 @@ export async function openCopy(template: ScratchDb) {
     const roleClients = {
       app_runtime: await connect('app_runtime'),
       app_auth: await connect('app_auth'),
+      app_queue: await connect('app_queue'),
     };
     const audit = (minTenantTables = 0) =>
       auditCatalog(owner, ALLOWLIST, { roleClients, minTenantTables });
@@ -197,10 +198,10 @@ export async function openCopy(template: ScratchDb) {
       });
     /** With `db` and `authDb`, valid tenants and people go through them. */
     const shared = async (only?: string, db?: Db, authDb?: AuthDb): Promise<SharedOptions> => {
-      const { tenantTables: tables, globalTables: globals } = await audit();
+      const { tenantTables: tables, globalTables: globals, personTables: persons } = await audit();
       const runtimeAs = db ? throughWithTenantTx(db) : asRuntime.runAs;
       return {
-        ...{ tables, globals },
+        ...{ tables, globals, persons },
         hands: { as: asRuntime.runAs, auth },
         runtime: { ...asRuntime, runAs: runtimeAs },
         person: { ...asPerson, runAs: authDb ? throughWithUserTx(authDb) : asPerson.runAs },

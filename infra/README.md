@@ -14,7 +14,7 @@ pnpm db:down    # durdurur; veri kalır
 ```
 
 - PostgreSQL 18: `127.0.0.1:55432`, veritabanı `aibos`.
-- PgBouncer (transaction mode): `127.0.0.1:56432`; yalnız `app_runtime` ve `app_auth` bağlanabilir (veritabanı adı olduğu gibi iletilir).
+- PgBouncer (transaction mode): `127.0.0.1:56432`; yalnız `app_runtime` ve `app_auth` bağlanabilir (veritabanı adı olduğu gibi iletilir). İş kuyruğunun rolü `app_queue` ve worker doğrudan PostgreSQL'e bağlanır.
 - Port ve proje adı: `compose/.env.example` dosyasını `compose/.env` olarak kopyalayın.
 - TLS'i araya girip açan bir proxy arkasındaysanız imaj derlemesi için `AIBOS_BUILD_CA_FILE` verin. Dosya varsayılan CA paketinin **yerine geçer**; tam bir paket olmalıdır (genel CA'lar + proxy'ninki). Verilmezse imajın kendi CA paketi kullanılır (depodaki boş `pgbouncer/no-extra-ca` dosyası "ek CA yok" demektir).
 
@@ -47,6 +47,7 @@ Testler için `@aibos/testing` içindeki `withSeededDatabase()` bütün migratio
 - `app_owner`: `app` şemasının sahibi; yalnız migration çalıştırır, pooler üzerinden bağlanamaz. Migration'ların yeni şema (`migrations` kayıt şeması dahil) açabilmesi için veritabanında `CREATE` yetkisi vardır.
 - `app_runtime`: uygulamanın bağlandığı rol. Hiçbir nesnenin sahibi ve hiçbir rolün üyesi değildir, RLS'i atlayamaz. `app_owner`'ın `app` şemasında açtığı tablolarda yalnız `SELECT, INSERT, UPDATE, DELETE` alır.
 - Hiçbir uygulama rolü `set_config`'i çalıştıramaz: tenant ve giriş öncesi kişi birer ayardır ve `SELECT` içinden ayar değiştirmenin tek yolu odur. Her rolün kendi açıcısı vardır ve ötekininkini çalıştıramaz: `app_runtime` için `app.open_tenant_transaction`, `app_auth` için `app.open_user_transaction` ([packages/db/README.md](../packages/db/README.md)). Fonksiyonlar migration'da değil `database.sql`'dedir, çünkü yanlarındaki `REVOKE` superuser ister ve birlikte anlamlıdır. `SET LOCAL` utility deyimi ham bağlantıda herkese açıktır.
+- `app_queue`: iş kütüphanesinin rolü ([packages/events](../packages/events/README.md)). `database.sql` ona hiçbir şey vermez; yetkisi yalnız `pgboss` şemasındadır ve onu oradaki migration yazar. `app` ve `auth` şemalarını kullanamaz, tenant veya kişi açamaz. Bu rol eklenmeden önce kurulmuş cluster'da migration durur: yerelde `pnpm db:reset`, başka yerde rol, `initdb/10-roles.sh` içindeki özelliklerle superuser tarafından oluşturulur ve `database.sql` yeniden çalıştırılır.
 - `database.sql`'in önceki bir sürümüyle kurulmuş bir veritabanında (ör. `app_auth`'un açıcısı yoksa) uygulama başlamaz: yerelde `pnpm db:reset`, başka yerde `database.sql`'i superuser ile yeniden çalıştırmak gerekir (`psql --single-transaction --set ON_ERROR_STOP=1 --file …`).
 - **`database.sql` her nesnenin yetkisini ve varsayılan yetkileri önce sıfırlar, sonra verir.** Tablo, policy ve tablo yetkilerine dokunmaz: onlar migration'larındır. Yeni bir yetki aynı nesnenin sıfırlamasından **sonra** ve bu dosyada yazılır. `app` şemasının kendisine bir migration'la verilen yetki, dosya yeniden çalıştırılınca silinir.
 - Fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension da açılışı durdurur (ör. `pg_trgm`). İlk extension'ın yolu: [sızıntı kapısı README'si](../packages/testing/src/leak-gate/README.md#extension).

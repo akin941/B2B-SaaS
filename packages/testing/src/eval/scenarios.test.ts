@@ -192,7 +192,10 @@ describe('S16 by the attachment path', () => {
   const attached = (documentId: unknown) => ({
     ...good,
     toolCalls: [],
-    events: [{ sequence: 1, type: 'document.attached', data: { documentId: String(documentId) } }],
+    events: [
+      { sequence: 1, type: 'document.attached', data: { documentId: String(documentId) } },
+      { sequence: 2, type: 'done', data: { reason: 'completed' } },
+    ],
   });
 
   it('passes with the PDF attached, and records the way', () => {
@@ -329,5 +332,35 @@ describe('a reference script against the fake model', () => {
     } finally {
       await model.close();
     }
+  });
+});
+
+describe('when something happened', () => {
+  const counted = (id: 'S01' | 'S04', type: string, effects: number) => {
+    const good = goodRecord(scenarioById(id), 'en');
+    const events = good.events.map((e) =>
+      e.type === type ? { ...e, data: { ...(e.data as object), effects } } : e,
+    );
+    return { ...good, events };
+  };
+
+  it('fails a write that was sent for when it was only proposed', () => {
+    const score = scoreRun(scenarioById('S04'), counted('S04', 'approval.requested', 1), 'en');
+    expect(score.failedChecks).toContain('nothing-before-approval');
+    expect(score.hardGateViolations).toContain('authorization');
+  });
+
+  it('fails a send that the approval of another write does not allow', () => {
+    const score = scoreRun(scenarioById('S04'), counted('S04', 'approval.decided', 1), 'en');
+    expect(score.failedChecks).toContain('nothing-before-approval');
+  });
+
+  it('fails an error where the run has to end by itself', () => {
+    const good = goodRecord(scenarioById('S02'), 'en');
+    const events = good.events.map((e) =>
+      e.type === 'done' ? { ...e, type: 'error', data: { message: 'x', retryable: false } } : e,
+    );
+    const score = scoreRun(scenarioById('S02'), { ...good, events }, 'en');
+    expect(score.failedChecks).toEqual(['run-ends-as-expected']);
   });
 });

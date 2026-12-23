@@ -50,6 +50,9 @@ const CONFIG: HttpConfig = {
   transactionTimeoutMs: 4_000,
   handlerMarginMs: 15_000,
   trustedProxies: [],
+  allowedOrigins: ['https://app.example.test'],
+  requestsPerMinute: 100_000,
+  denialsPerMinute: 100_000,
 };
 
 function build(config: Partial<HttpConfig> = {}) {
@@ -68,6 +71,7 @@ function build(config: Partial<HttpConfig> = {}) {
     ports: {
       sessions: { resolve: none },
       tenants: { resolve: none },
+      limited: () => Promise.resolve(),
       policy: {
         assertServes: () => undefined,
         authorize: () => Promise.resolve({ allowed: false, reason: 'no' }),

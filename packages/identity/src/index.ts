@@ -21,9 +21,13 @@ export {
   type User,
   type UserStatus,
 } from './users.ts';
-export type {
-  ResolvedSession,
-  SessionRequest,
-  SessionResolver,
-  TenantContextResolver,
+export { clientKey, Counter } from './rate-limit.ts';
+export {
+  createSessionResolver,
+  createTenantContextResolver,
+  type ResolvedSession,
+  type SessionRequest,
+  type SessionResolver,
+  type TenantContextResolver,
 } from './session.ts';
+export { createSessions, type Caller, type Sessions, type SessionView } from './sessions.ts';

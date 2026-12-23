@@ -1,5 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": [
+    "**/*.ts",
+    "**/*.tsx",
+    "../../packages/identity/src/better-auth/library-bun.d.ts",
+    "../../packages/identity/src/better-auth/library-globals.d.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

@@ -58,7 +58,10 @@ export const ApiEnv = z.object({
   DB_USER: z.string().min(1),
   DB_PASSWORD: secret(),
   DB_TRANSACTION_TIMEOUT_MS: integer(1_000, 600_000).default(60_000),
-  /** Required and checked before anything uses it: A1-04b opens the auth port with it. */
+  /** The pre-login role: another account and secret than the ones above. */
+  DB_AUTH_USER: z.string().min(1).default('app_auth'),
+  DB_AUTH_PASSWORD: secret(),
+  /** `AUTH_ORIGIN` is also the one origin whose pages may change anything. */
   ...AuthEnv,
   // An address, not a name: a name can stand for several.
   HTTP_HOST: z
@@ -76,6 +79,22 @@ export const ApiEnv = z.object({
   /** What a handler gets beyond the transaction limit: more than the gate waits for a connection. */
   HTTP_HANDLER_MARGIN_MS: integer(POOL_WAIT_MS + 1, 120_000).default(15_000),
   HTTP_TRUSTED_PROXIES: networks,
+  /** Of one session. A busy person makes some 200: a screen every few seconds, up to ten each. */
+  HTTP_SESSION_REQUESTS_PER_MINUTE: integer(10, 100_000).default(600),
+  /** Of one session: the screens hide what is not allowed, so there are hardly any. */
+  HTTP_SESSION_DENIALS_PER_MINUTE: integer(1, 10_000).default(30),
+});
+
+/** Its own schema: the worker serves nobody, so it knows no address, origin or signing secret. */
+export const WorkerEnv = z.object({
+  /** Straight to PostgreSQL, not to a pooler. */
+  ...database,
+  DB_USER: z.string().min(1),
+  DB_PASSWORD: secret(),
+  DB_TRANSACTION_TIMEOUT_MS: integer(1_000, 600_000).default(60_000),
+  /** The job library has a role of its own, which reaches the queue and nothing else. */
+  DB_QUEUE_USER: z.string().min(1).default('app_queue'),
+  DB_QUEUE_PASSWORD: secret(),
 });
 
 export const MigrateEnv = z.object({

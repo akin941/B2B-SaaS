@@ -16,6 +16,8 @@ Değiştirilemez iz. İki tablo, ikisi de append-only:
 - Sınırlar: her değer en çok 500 karakter (elle kurulan `fieldChanges` dahil), en çok 100 alan değişikliği, 100 referans, ikisi birlikte 64 KiB; aşılırsa `AuditEntryError` (`too-large`), kesme yoktur.
 - `client_ip_prefix` yalnız ağdır (IPv4 /24, IPv6 /48; IPv4-mapped ve 6to4 adreslerde içindeki IPv4'ün /24'ü); tam adres sütuna sığmaz (check). Bilinmeyen e-postayla başarısız girişte adres hiçbir biçimde saklanmaz.
 
+- **Platform olayları kapalı bir listedir** (`PLATFORM_EVENTS`, `REASON_CODES`): `auth.sign_in`, `auth.sign_out`, `auth.session_revoked`, `auth.active_tenant_changed`, `auth.requests_limited`, `user.created`, `user.credential_given`, `user.disabled`, `user.enabled`, `tenant.provisioned`. Giriş olaylarının sırası ve yazılamayınca ne olduğu: [`packages/identity`](../identity/README.md#audit-olayları-sıra-ve-yazılamazsa-ne-olur).
+
 ## Append-only neyi durdurur, neyi durdurmaz
 
 `app_runtime` ve `app_auth`'un `UPDATE`, `DELETE`, `TRUNCATE` yetkisi yoktur. Arkasında her rol için trigger durur (`app.refuse_audit_change`): satıra ulaşan `UPDATE`/`DELETE` ve her `TRUNCATE` hata verir. `FORCE` RLS altında `app_owner` hiçbir satıra ulaşamaz (0 satır değişir).

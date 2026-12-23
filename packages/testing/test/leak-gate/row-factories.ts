@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   registerAppendOnlyFactory,
   registerGlobalFactory,
+  registerPersonFactory,
   registerPreLoginFactory,
   registerRowFactory,
   type Hands,
@@ -102,6 +103,18 @@ registerRowFactory('app.org_node', {
       },
       // Not the status: the suite would archive the nodes that other rows are under.
       change: { column: 'version', value: 2 },
+    };
+  },
+});
+
+registerRowFactory('app.processed_event', {
+  // Append-only: a row taken back would let its event have an effect again.
+  denied: ['UPDATE', 'DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: { consumer: 'sample.consumer', event_id: randomUUID() },
+      change: { column: 'processed_at', value: '2026-01-02T03:04:05.000Z' },
     };
   },
 });
@@ -211,4 +224,24 @@ registerPreLoginFactory('app.membership', {
 registerPreLoginFactory('app.tenant', {
   key: 'id',
   rows: async (hands, people) => (await members(hands, people)).tenants,
+});
+
+registerPersonFactory('app.active_tenant', {
+  key: 'session_ref',
+  change: { column: 'selected_at', value: '2026-01-01T00:00:00Z' },
+  row: async (hands, id) => {
+    const tenant = randomUUID();
+    await hands.auth.query(
+      'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
+      [id, `${id}@example.test`, 'Someone'],
+    );
+    const membership = await join(hands, tenant, id);
+    return [
+      {
+        ...{ session_ref: randomUUID(), tenant_id: tenant, membership_id: membership },
+        expires_at: '2100-01-01T00:00:00Z',
+      },
+      tenant,
+    ];
+  },
 });

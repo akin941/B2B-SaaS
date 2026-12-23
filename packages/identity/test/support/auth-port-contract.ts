@@ -144,15 +144,53 @@ export function describeAuthPort(name: string, open: () => Promise<AuthPortHarne
     it('signs one session out at once', async () => {
       const { email, password } = await person();
       const [one, other] = [await signedIn(email, password), await signedIn(email, password)];
-      const { clearCookies } = await harness.accounts.auth.signOut(one.cookie);
+      const { clearCookies, ended } = await harness.accounts.auth.signOut(one.cookie);
+      expect(ended).toBe(true);
       expect(clearCookies.length).toBeGreaterThan(0);
       for (const cookie of clearCookies) expect(cookie).toMatch(/^[^=]+=;.*Max-Age=0/i);
       expect(await verify(one.cookie)).toBeNull();
       expect(await verify(other.cookie)).toEqual(other.session);
-      // Again, or without a session: the same answer.
+      // Again, or without a session: the same cookies to clear, and nothing that ended.
       for (const cookie of [one.cookie, undefined, 'a=b']) {
-        expect(await harness.accounts.auth.signOut(cookie)).toEqual({ clearCookies });
+        expect(await harness.accounts.auth.signOut(cookie)).toEqual({ clearCookies, ended: false });
       }
+    });
+
+    it('says of one of several sign-outs at once that it ended the session', async () => {
+      const { email, password } = await person();
+      const { cookie } = await signedIn(email, password);
+      const all = await Promise.all(
+        Array.from({ length: 5 }, () => harness.accounts.auth.signOut(cookie)),
+      );
+      expect(all.filter(({ ended }) => ended)).toHaveLength(1);
+    });
+
+    it('takes a sign-in back that nobody will get the cookie of', async () => {
+      const { email, password } = await person();
+      const [kept, dropped] = [await signedIn(email, password), await signedIn(email, password)];
+      await dropped.takeBack();
+      await dropped.takeBack();
+      expect(await verify(dropped.cookie)).toBeNull();
+      expect(await verify(kept.cookie)).toEqual(kept.session);
+    });
+
+    it('keeps ten sessions of a person, and ends the oldest for a new one', async () => {
+      const { email, password } = await person();
+      const other = await person();
+      const bystander = await signedIn(other.email, other.password);
+      const all: Awaited<ReturnType<typeof signedIn>>[] = [];
+      for (let i = 0; i < 12; i++) all.push(await signedIn(email, password));
+      expect(all.slice(0, 10).flatMap(({ endedSessions }) => endedSessions)).toEqual([]);
+      // Which ones, by name, so that what is kept beside a session can go with it.
+      expect(all.slice(10).map(({ endedSessions }) => endedSessions)).toEqual(
+        all.slice(0, 2).map(({ session }) => [session.sessionRef]),
+      );
+      const living = await Promise.all(all.map(({ cookie }) => verify(cookie)));
+      expect(living.map((session) => session !== null)).toEqual([
+        ...[false, false],
+        ...Array<boolean>(10).fill(true),
+      ]);
+      expect(await verify(bystander.cookie)).toEqual(bystander.session);
     });
 
     it('revokes all sessions of one person at once', async () => {

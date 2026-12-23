@@ -7,6 +7,7 @@
 import { assertRuntimeRole, RuntimeRoleError } from '@aibos/db/bootstrap';
 import {
   EXEMPTIBLE_RULES,
+  personCondition,
   type AllowlistEntry,
   type AllowlistItem,
   type LibrarySchemaEntry,
@@ -45,6 +46,14 @@ export interface GlobalTableRef {
   schema: string;
   name: string;
   privileges: RolePrivileges;
+}
+
+/** A table that belongs to a person (`person` of its allowlist entry). */
+export interface PersonTableRef {
+  schema: string;
+  name: string;
+  /** Says whose the row is. */
+  personColumn: string;
 }
 
 export interface Violation {
@@ -190,6 +199,23 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     // Granted on the whole table it would cover every column that is added later.
     const whole = held.find((privilege) => /^(SELECT|INSERT|UPDATE)$/.test(privilege));
     if (whole !== undefined) return `${whole} on a global table must list its columns`;
+  }
+  if (entry.person !== undefined) {
+    if (exempts('tenant-column')) return "a person's table has a tenant_id: one without is global";
+    if (!entry.replacement?.every(({ roles }) => roles.join() === 'app_auth')) {
+      return "a person's table needs the exact policies, for app_auth alone";
+    }
+    const { person } = entry;
+    const conditions = entry.replacement.flatMap(({ using, check }) =>
+      [using, check].filter((text) => text !== null),
+    );
+    // Any other column would be tried by the behaviour gate, and protect nothing.
+    if (!conditions.every((text) => text === personCondition(person))) {
+      return "the policies of a person's table compare its person column, and nothing else";
+    }
+    for (const role of ['app_runtime', 'app_queue'] as const) {
+      if (entry.privileges?.[role].length !== 0) return `${role} has nothing on a person's table`;
+    }
   }
   if (exempts('table-trigger') !== (entry.trigger !== undefined)) {
     return 'a trigger pin belongs to an entry for a trigger, which needs it';
@@ -353,7 +379,7 @@ function judgeRoles(catalog: Catalog, add: Add): void {
     else add('role-membership', member, `member of ${role}`, true);
   }
   for (const { role, why } of catalog.unknownRoles) {
-    add('unknown-role', role, `a role outside the three with ${why.join(', ')}`, true);
+    add('unknown-role', role, `a role outside the four with ${why.join(', ')}`, true);
   }
 }
 
@@ -379,8 +405,21 @@ function judgeGrants(catalog: Catalog, libraries: Allowlisted['libraries'], add:
   const auth = new Map<string, string[]>();
   for (const { object, schema, role, privilege } of catalog.held) {
     // CREATE is a runtime-grants finding; a library entry lists the rest itself.
-    if (role !== 'app_auth' || privilege === 'CREATE') continue;
+    if (role === 'app_runtime' || privilege === 'CREATE') continue;
     if (object === BUILT_IN_SCHEMA) continue;
+    if (role === 'app_queue') {
+      // It runs a library over the jobs of all tenants: outside of that library's schema there is
+      // nothing for it, and no entry can say otherwise. Functions have a rule of their own.
+      if (!libraries.has(schema)) {
+        add(
+          'runtime-grants',
+          object,
+          `app_queue has ${privilege} outside a library's schema`,
+          true,
+        );
+      }
+      continue;
+    }
     if (libraries.has(schema) && privilege !== 'EXECUTE') continue;
     auth.set(object, [...(auth.get(object) ?? []), privilege]);
   }
@@ -484,7 +523,10 @@ function judgeTable(
   if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
   if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
 
-  const { isolation } = entry ?? {};
+  const { isolation, person } = entry ?? {};
+  if (person !== undefined && !relation.uuidColumns.includes(person)) {
+    add('tenant-column', key, `the person column ${person} is no uuid that is NOT NULL`, true);
+  }
   const primary = catalog.indexes.find((i) => i.relation === key && i.primary);
   if (isolation !== undefined && primary?.columns.join() !== `${isolation} uuid`) {
     const detail = `the primary key is not the isolation column ${isolation} alone, as uuid`;
@@ -516,6 +558,7 @@ interface Judged {
   findings: Finding[];
   tenantTables: TableRef[];
   globalTables: GlobalTableRef[];
+  personTables: PersonTableRef[];
 }
 
 /** Every rule over the catalog. */
@@ -546,6 +589,7 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
 
   const tenantTables: TableRef[] = [];
   const globalTables: GlobalTableRef[] = [];
+  const personTables: PersonTableRef[] = [];
   /** The tenant tables again, as the catalog spells them. */
   const ofTenants = new Set<string>();
   for (const relation of catalog.relations) {
@@ -570,7 +614,11 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     const tenantColumn = exempt('tenant-column', key) ? entry?.isolation : 'tenant_id';
     if (tenantColumn !== undefined) {
       ofTenants.add(key);
-      tenantTables.push({ schema, name, tenantColumn, auth: entry?.privileges?.app_auth ?? [] });
+      if (entry?.person !== undefined) {
+        personTables.push({ schema, name, personColumn: entry.person });
+      } else {
+        tenantTables.push({ schema, name, tenantColumn, auth: entry?.privileges?.app_auth ?? [] });
+      }
     } else if (entry?.privileges) {
       globalTables.push({ schema, name, privileges: entry.privileges });
     }
@@ -717,14 +765,19 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     for (const { name } of found) add(rule, name, detail);
   }
 
-  return { findings, tenantTables, globalTables };
+  return { findings, tenantTables, globalTables, personTables };
 }
 
 export async function auditCatalog(
   client: CatalogClient,
   allowlist: readonly AllowlistItem[],
   { roleClients, minTenantTables }: AuditOptions,
-): Promise<{ tenantTables: TableRef[]; globalTables: GlobalTableRef[]; violations: Violation[] }> {
+): Promise<{
+  tenantTables: TableRef[];
+  globalTables: GlobalTableRef[];
+  personTables: PersonTableRef[];
+  violations: Violation[];
+}> {
   const { database, catalog } = await snapshot(client);
 
   const allowlisted = read(allowlist);
@@ -775,6 +828,6 @@ export async function auditCatalog(
     .sort((a, b) =>
       `${a.rule} ${a.object} ${a.detail}`.localeCompare(`${b.rule} ${b.object} ${b.detail}`),
     );
-  const { tenantTables, globalTables } = judged;
-  return { tenantTables, globalTables, violations };
+  const { tenantTables, globalTables, personTables } = judged;
+  return { tenantTables, globalTables, personTables, violations };
 }

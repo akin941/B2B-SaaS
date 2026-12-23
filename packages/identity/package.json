@@ -14,6 +14,7 @@
     "test:db": "vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "@aibos/audit": "workspace:*",
     "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
@@ -22,7 +23,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@aibos/audit": "workspace:*",
     "@aibos/platform": "workspace:*",
     "@aibos/testing": "workspace:*"
   }

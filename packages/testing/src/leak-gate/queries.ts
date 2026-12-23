@@ -6,7 +6,7 @@ export interface CatalogClient {
 }
 
 /** The roles the application connects as. Every grant rule covers all of them. */
-export const APPLICATION_ROLES = ['app_runtime', 'app_auth'] as const;
+export const APPLICATION_ROLES = ['app_runtime', 'app_auth', 'app_queue'] as const;
 export type ApplicationRole = (typeof APPLICATION_ROLES)[number];
 
 export const OWNER = 'app_owner';
@@ -53,6 +53,8 @@ export interface Relation {
   invoker: boolean;
   tenantType: string | null;
   tenantNotNull: boolean;
+  /** The columns that are `uuid` and, for every row, `NOT NULL`. */
+  uuidColumns: string[];
   /** The default (or generation) expression of `tenant_id`, and whether it runs application code. */
   tenantDefault: string | null;
   tenantDefaultCode: boolean;
@@ -193,6 +195,12 @@ const QUERIES = {
              -- A NOT VALID constraint leaves the old NULLs where they are.
              SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n'
                AND k.conkey = ARRAY[a.attnum] AND NOT k.convalidated), false) AS "tenantNotNull",
+           ARRAY(SELECT u.attname::text FROM pg_attribute u
+                 WHERE u.attrelid = c.oid AND u.attnum > 0 AND NOT u.attisdropped
+                   AND u.atttypid = 'uuid'::regtype AND u.attnotnull AND NOT EXISTS (
+                     SELECT FROM pg_constraint k WHERE k.conrelid = c.oid AND k.contype = 'n'
+                       AND k.conkey = ARRAY[u.attnum] AND NOT k.convalidated)
+                 ORDER BY 1) AS "uuidColumns",
            pg_get_expr(d.adbin, d.adrelid) AS "tenantDefault",
            -- NULLIF prints without its operator. What PostgreSQL ships is not recorded here.
            EXISTS (SELECT FROM pg_depend e WHERE e.classid = 'pg_attrdef'::regclass

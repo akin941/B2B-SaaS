@@ -7,6 +7,7 @@ Tenant verisine giden tek yol `db.withTenantTx(ctx, fn)`'dir; tenant seçilmeden
 | `@aibos/db` | `Db` ve `TenantTx` tipleri, hata sınıfları | modüller ve veritabanına bağımlı olabilen her paket |
 | `@aibos/db/bootstrap` | `createDb`, `issueTenantContext`, `assertRuntimeRole` ve hataları | `apps/server`, `identity`, `platform`, `events`, `testing`, testler |
 | aynı giriş | `createAuthDb`, `AuthDb`, `AuthTx` | `apps/server`, `identity`, `testing`, testler (ESLint zorlar) |
+| aynı giriş | `createQueueDatabase` | yalnız `apps/server` ve testler (ESLint zorlar); `packages/events` yalnız tipini kullanır |
 | `@aibos/db/migrate` | migration koşucusu | `apps/server`, `testing`, `db:check` |
 | `@aibos/db/test-support` | geçici veritabanları | testler |
 
@@ -119,7 +120,7 @@ Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir 
 
 ### Bağlam veritabanında nasıl kurulur
 
-`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` (yalnız bilgi) değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Açan deyim, veritabanının kurduğunu söylediği tenant'ı, aktörü ve `search_path`'i de döndürür; istenenle aynı değilse `fn` hiç çağrılmaz, bağlantı kapatılır ve `DbCheckError` (`opener`) döner. Kanıt: `test/opener.db.test.ts`, `test/start-up.db.test.ts`.
+`BEGIN` ile aynı iletide `SET LOCAL search_path = pg_catalog, app, pg_temp` ve iki süre sınırı, ardından `SELECT app.open_tenant_transaction(tenant, actor)`: `app.tenant_id` ve `app.actor_id` değerlerini transaction kapsamında kurar ve aynı transaction'da **ikinci çağrıyı reddeder**. `app.actor_id`'yi kimin okuduğu aşağıdadır. `SECURITY DEFINER`'dır, çünkü `app_runtime` `set_config`'i çalıştıramaz (`infra/compose/initdb/per-database/database.sql`). Bu yüzden metin olarak verilen bir sorguyu çalıştıran hiçbir yerleşik fonksiyon tenant'ı veya `search_path`'i değiştiremez; koruma bir isim listesine dayanmaz. Açan deyim, veritabanının kurduğunu söylediği tenant'ı, aktörü ve `search_path`'i de döndürür; istenenle aynı değilse `fn` hiç çağrılmaz, bağlantı kapatılır ve `DbCheckError` (`opener`) döner. Kanıt: `test/opener.db.test.ts`, `test/start-up.db.test.ts`.
 
 Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir utility deyimidir ve her bağlantıda çalışır; `tx` onu göndermez, ham bağlantı da dışa verilmez. Giriş öncesi rolün kendi ayrı açıcısı vardır; bu fonksiyon değişmez.
 
@@ -173,23 +174,34 @@ Biçim: aynı dosyada, ifadenin **okuduğu veya yazdığı her tabloda** (foreig
 
 ### Tablo sapması
 
-Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları reddeder:
+Rol denetimi, rolün **herhangi bir** yetkisi olan `app` ve `pgboss` tablolarında şunları reddeder:
 
 | Özellik | Anlamı |
 |---|---|
 | `rls-disabled` | row-level security kapalı |
 | `rls-not-forced` | açık ama `FORCE` yok |
-| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için: `app_user` üzerinde `look_up` ve `sign_up`, `platform_audit_event` üzerinde `append`) |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (iş kuyruğununkiler aynı dosyada, `reachOf`; `PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için: `app_user` üzerinde `look_up` ve `sign_up`, `platform_audit_event` üzerinde `append`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 
 **Şema `auth`** (parola özetleri ve oturumlar): tenant havuzunun rolü bu şemada veya içindeki tablo, view ya da sequence'larda herhangi bir yetki taşıyorsa (`PUBLIC` üzerinden de) açılış `auth-schema-privilege` ile reddedilir. Şemanın hiç olmaması sorun değildir. `app_auth`'un oradaki yetkileri ve tabloların RLS'i açılışta denetlenmez; bunlar sızıntı kapısınındır.
+
+**Şema `pgboss`** (bütün tenant'ların işleri, [packages/events](../events/README.md)): üç rolün her biri için tablo başına izin verilen yetkiler `src/role-assert.ts` içinde yazılıdır; sütun sütun; fazlası (`PUBLIC` üzerinden de) açılışı `queue-privilege` ile durdurur. RLS denetimi (`rls-disabled`, `rls-not-forced`, `open-policy`) bu tabloları da kapsar; işi tenant'ına ve kuyruğuna bağlayan iki policy yoksa veya yalnızca `true` ise açılış `missing-policy` ile reddedilir. `app_runtime` yalnız iş ekler ve abonelikleri okur, `app_auth` şemaya giremez (`pgboss-schema-privilege`). Policy'lerin tam metnini sızıntı kapısı sabitler.
+
+**`createQueueDatabase`:** iş kütüphanesinin `app_queue` ile açılan kendi havuzu (varsayılan 4 bağlantı, doğrudan PostgreSQL). Aynı rol denetiminden geçer: her yeni bağlantıda ve dakikada bir. Rol `app` ve `auth` şemalarında hiçbir yetki taşıyamaz (`app-schema-privilege`, `auth-schema-privilege`) ve yalnız `pgboss.job_now()` çalıştırabilir. Kütüphanenin SQL metnini olduğu gibi çalıştırır; tenant kapısındaki "yalnız Kysely" kuralı **değişmez** ve handler'lar bu havuzu almaz.
 
 **Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 
 Sürücünün ortam değişkenleri (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD`, `PGAPPNAME` …) etkisizdir; geçersiz kılınamayan `PGOPTIONS`, `PGREPLICATION` ve `PGBINARY` tanımlıysa `createDb` başlamaz. **TLS henüz yapılandırılmaz:** kararı ilk deployment görevi verir; o zamana kadar sürücü `PGSSLMODE` değişkenini izler.
 
 Hata iletileri host, bağlantı metni ve sır içermez.
+
+## `app.actor_id`
+
+Transaction'ın aktörü: insanda **membership id**, ajanda service identity id, kendi işimizde `system:<ad>` (`actorId`, `src/gate/context.ts`). Veritabanında iki yer ona dayanır; biçimi değişirse ikisi de aynı migration'da değişir:
+
+- **Denetim kaydı:** `app.audit_event.actor_id` sütununun varsayılanıdır; `app_runtime` bu sütuna yazamaz ([audit](../audit/README.md)).
+- **İş kuyruğu:** `publish_own` policy'si bir işi yalnız zarfındaki aktör buysa kabul eder ([events](../events/README.md)).
 
 ## `isOpenedWith(tx, ctx)`
 

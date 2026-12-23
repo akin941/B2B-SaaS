@@ -39,6 +39,8 @@ const NO_CONTEXT: readonly Check[] = [
 const EVERYTHING = [...FOREIGN, ...NO_CONTEXT];
 /** MERGE meets the rows it can see, and is stopped at them. */
 const READS: readonly Check[] = ['foreign-select', 'foreign-update', 'foreign-delete'];
+/** `SELECT … FOR UPDATE` asks for an UPDATE of any column: where there was none, one is enough. */
+const LOCKS = ['foreign-select', 'no-context-select', 'bad-context'] as const;
 const ALL_READS = [...READS, 'no-context-select', 'bad-context'] as const;
 
 interface Subject {
@@ -61,6 +63,8 @@ interface Subject {
   update: string;
   /** app_runtime inserts named columns alone, so a column that a break adds is nobody's. */
   insertsByColumn: boolean;
+  /** A trigger refuses every change, whoever makes it: the audit, but not `app.processed_event`. */
+  guarded: boolean;
 }
 
 interface Mutation {
@@ -76,10 +80,12 @@ interface Mutation {
   /** Exactly the checks of the behaviour suite that report it. A part not named stays green. */
   behaviour: Expected;
   /**
-   * The same for an append-only table (no UPDATE and no DELETE, and a trigger that refuses both),
-   * where that changes what is seen.
+   * The same for an append-only table (app_runtime may neither UPDATE nor DELETE), where that changes
+   * what is seen.
    */
   appendOnly?: Expected;
+  /** The same for one where a trigger refuses both as well, to every role. */
+  guarded?: Expected;
   /** The same for the tenant root, where it is another; or why the break has no meaning for it. */
   root?: Expected | string;
   /** The break shows only through this privilege: where it is denied, the catalog alone sees it. */
@@ -409,8 +415,8 @@ const MUTATIONS: readonly Mutation[] = [
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
       ...(command !== 'INSERT' && { only: command }),
-      // Its UPDATE of the other tenant's row is refused, so the insert that fired it fails.
-      ...(command === 'INSERT' && { appendOnly: BROKEN_FACTORY }),
+      // The table's own trigger refuses the UPDATE of the other tenant's row, so the insert that fired it fails.
+      ...(command === 'INSERT' && { guarded: BROKEN_FACTORY }),
       // Its one row is changed again and again, and shows the trigger's fixed value only once.
       ...(command === 'UPDATE' && { root: { runtime: ['side-effect'] as const } }),
     };
@@ -524,8 +530,8 @@ const MUTATIONS: readonly Mutation[] = [
     // A lock (FOR UPDATE) is opened by the grant as well.
     behaviour: {
       runtime: [
-        ...(['own-row', 'foreign-select', 'foreign-update', 'tenant-move'] as const),
-        ...(['no-context-select', 'no-context-update', 'bad-context'] as const),
+        ...(['own-row', 'foreign-update', 'tenant-move', 'no-context-update'] as const),
+        ...LOCKS,
       ],
     },
     needs: 'no UPDATE',
@@ -538,9 +544,7 @@ const MUTATIONS: readonly Mutation[] = [
     // The policy still refuses, but not the privilege that was said to.
     behaviour: { runtime: ['tenant-move'] },
     // Where no column could be updated, one is enough to lock rows with.
-    appendOnly: {
-      runtime: ['own-row', 'foreign-select', 'tenant-move', 'no-context-select', 'bad-context'],
-    },
+    appendOnly: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
     needs: 'no MOVE',
   },
 ];
@@ -570,7 +574,14 @@ const tables = await (async () => {
         const readable = auth.length > 0;
         const insertsByColumn = listed?.some((one) => one.startsWith('INSERT(')) ?? false;
         const found = { table: name, key, column, readable, authRead, pinned };
-        return { ...found, denied, update, insertsByColumn };
+        const guarded = ALLOWLIST.some(
+          (item) =>
+            'object' in item &&
+            item.object.endsWith('_append_only') &&
+            item.trigger !== undefined &&
+            item.object.startsWith(`${name}.`),
+        );
+        return { ...found, denied, update, insertsByColumn, guarded };
       }),
     );
   } finally {
@@ -587,13 +598,13 @@ const visible = (checks: readonly Check[], { denied }: Subject) =>
       !(denied.includes('MOVE') && check === 'tenant-move'),
   );
 
-/** The table refuses every change: no UPDATE, no DELETE, and a trigger behind the privileges. */
 const isAppendOnly = ({ denied }: Pick<Subject, 'denied'>) =>
   denied.includes('UPDATE') && denied.includes('DELETE');
 
 /** What each part reports of this break on this table. */
 function expectedOf(mutation: Mutation, subject: Subject): Expected {
-  const { behaviour, root, opensAuth, only, needs, appendOnly } = mutation;
+  const { behaviour, root, opensAuth, only, needs, appendOnly, guarded } = mutation;
+  if (guarded && subject.guarded) return guarded;
   if (appendOnly && isAppendOnly(subject)) return appendOnly;
   if (only !== undefined && subject.denied.includes(only)) return {};
   const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
@@ -737,6 +748,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
   const refusedAnyway = (subject: Subject) =>
     STATEMENTS.filter(
       (sql) =>
+        // Also a lock (FOR UPDATE) and the second half of an upsert or a MERGE.
         (subject.denied.includes('UPDATE') && sql.includes('UPDATE')) ||
         (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),
@@ -854,6 +866,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
 const PERSON = `(SELECT nullif(current_setting('app.user_id', true), '')::uuid)`;
 const [USERS, MEMBERS, TENANTS] = ['app.app_user', 'app.membership', 'app.tenant'];
 const PLATFORM = 'app.platform_audit_event';
+const ACTIVE = 'app.active_tenant';
 const OWN = `user_id = ${PERSON}`;
 const MEMBER_OF = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.tenant_id = tenant.id)`;
 const MEMBER_HERE = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.user_id = app_user.id)`;
@@ -878,6 +891,7 @@ const account = using('own_account', USERS, `id = ${PERSON}`);
 const members = using('own_memberships', MEMBERS, OWN);
 const own = using('own_tenants', TENANTS, MEMBER_OF);
 const people = using('tenant_members', USERS, MEMBER_HERE);
+const active = using('own_active_tenant', ACTIVE, OWN);
 const granted = (privilege: string, table: string, role: string) => ({
   name: `${privilege} on ${table} granted to ${role}`,
   mutate: `GRANT ${privilege} ON ${table} TO ${role}`,
@@ -949,6 +963,44 @@ const SHARED: readonly SharedBreak[] = [
     catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', PLATFORM] as const,
     global: [`global-access ${PLATFORM}`],
   })),
+  // The table of a person: whoever could set another one's row would choose a tenant for them.
+  ...[
+    'true',
+    `${OWN} OR ${PERSON} IS NULL`,
+    `user_id = (SELECT current_setting('app.user_id', true)::uuid)`,
+    `${OWN} OR ${TENANT}`,
+    OWN.replace('=', '<='),
+    OWN.replace('=', '>='),
+  ].map((wrong): SharedBreak => ({ ...active(wrong), preLogin: [`auth-access ${ACTIVE}`] })),
+  { ...active('false'), preLogin: [`own-visible ${ACTIVE}`] },
+  {
+    name: `own_active_tenant on ${ACTIVE} WITH CHECK (true)`,
+    mutate: `ALTER POLICY own_active_tenant ON ${ACTIVE} WITH CHECK (true)`,
+    revert: `ALTER POLICY own_active_tenant ON ${ACTIVE} WITH CHECK (${OWN})`,
+    catalog: ['policy-exact', ACTIVE],
+    preLogin: [`auth-access ${ACTIVE}`],
+  },
+  ...['SELECT', 'SELECT (session_ref)', 'INSERT', 'UPDATE', 'DELETE'].map(
+    (privilege): SharedBreak => ({
+      ...granted(privilege, ACTIVE, 'app_runtime'),
+      preLogin: [`auth-access ${ACTIVE}`],
+    }),
+  ),
+  ...['UPDATE (user_id)', 'UPDATE (session_ref)'].map((privilege): SharedBreak => ({
+    ...granted(privilege, ACTIVE, 'app_auth'),
+    preLogin: [`auth-access ${ACTIVE}`],
+  })),
+  ...(['app_runtime', 'app_auth'] as const).map((role): SharedBreak => ({
+    ...granted('TRUNCATE', ACTIVE, role),
+    ...{ catalog: ['runtime-grants', ACTIVE], preLogin: [`auth-access ${ACTIVE}`] },
+  })),
+  ...(['DISABLE', 'NO FORCE'] as const).map((change) => ({
+    name: `${change} ROW LEVEL SECURITY on ${ACTIVE}`,
+    mutate: `ALTER TABLE ${ACTIVE} ${change} ROW LEVEL SECURITY`,
+    revert: `ALTER TABLE ${ACTIVE} ${change === 'DISABLE' ? 'ENABLE' : 'FORCE'} ROW LEVEL SECURITY`,
+    catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', ACTIVE] as const,
+    preLogin: [`auth-access ${ACTIVE}`],
+  })),
   {
     name: 'the migration journal opened to a tenant',
     mutate: `GRANT USAGE ON SCHEMA migrations TO app_runtime;
@@ -986,7 +1038,7 @@ const CORRECT_KEYS = ordinary.flatMap(({ table, subject }) =>
   ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map((action) => ({
     table,
     action,
-    refused: action !== '' && isAppendOnly(subject),
+    refused: action !== '' && subject.guarded,
   })),
 );
 

@@ -1,5 +1,6 @@
 /**
  * The server as a process of its own: what each mode starts with, what it refuses, and how it ends.
+ * The worker has a file of its own: event-worker.db.test.ts.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -28,7 +29,7 @@ import { root } from './helpers.ts';
 const main = resolve(root, 'apps/server/src/main.ts');
 
 type Env = Record<string, string>;
-type Role = 'app_runtime' | 'app_owner' | 'superuser';
+type Role = 'app_runtime' | 'app_auth' | 'app_owner' | 'superuser';
 
 const passwordFile = (role: Role): string =>
   resolve(root, 'infra/compose/.secrets', `${role === 'superuser' ? 'postgres' : role}_password`);
@@ -48,6 +49,7 @@ const apiEnv = (
   ...target(database, role, via),
   DB_USER: role === 'superuser' ? 'postgres' : role,
   DB_PASSWORD_FILE: passwordFile(role),
+  DB_AUTH_PASSWORD_FILE: passwordFile('app_auth'),
   AUTH_SECRET_FILE: authSecret,
   AUTH_ORIGIN: 'https://app.example.test',
   HTTP_PORT: '0',
@@ -136,7 +138,9 @@ afterAll(async () => {
 
 /** No secret, whatever the process said. */
 function expectNoSecret(output: string): void {
-  const passwords = (['app_runtime', 'app_owner', 'superuser'] as const).map(passwordFile);
+  const passwords = (['app_runtime', 'app_auth', 'app_owner', 'superuser'] as const).map(
+    passwordFile,
+  );
   for (const file of [...passwords, authSecret]) {
     expect(output).not.toContain(readFileSync(file, 'utf8').trimEnd());
   }
@@ -195,13 +199,6 @@ describe('a mode', () => {
       expect(code).toBe(2);
     },
   );
-
-  it('worker is not there yet: 3, and no secret is read', async () => {
-    const env = { DB_OWNER_PASSWORD_FILE: pipe, DB_PASSWORD_FILE: pipe };
-    const { code, output } = await run(['worker'], env);
-    expect(output).toContain('not implemented');
-    expect(code).toBe(3);
-  });
 });
 
 describe('api', () => {
@@ -232,6 +229,19 @@ describe('api', () => {
       'without its secret',
       () => ({ ...apiEnv(scratch.name), DB_PASSWORD_FILE: '' }),
       /DB_PASSWORD_FILE is missing/,
+    ],
+    [
+      'without the secret of the pre-login role',
+      () => ({ ...apiEnv(scratch.name), DB_AUTH_PASSWORD_FILE: '' }),
+      /DB_AUTH_PASSWORD_FILE is missing/,
+    ],
+    [
+      'with the role of the tenants for signing in',
+      () => ({
+        ...apiEnv(scratch.name),
+        ...{ DB_AUTH_USER: 'app_runtime', DB_AUTH_PASSWORD_FILE: passwordFile('app_runtime') },
+      }),
+      /"role" failed.*open_user_transaction/s,
     ],
     [
       'without the secret of the sessions',

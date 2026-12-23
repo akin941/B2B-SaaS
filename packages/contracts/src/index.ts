@@ -12,3 +12,13 @@ export {
 export { AppError, ErrorBody, ErrorCode, type ErrorParams } from './errors.ts';
 export { MAX_ACTION_KEY_CHARS, MAX_PERMISSION_CHARS } from './limits.ts';
 export { ORG_REASONS, type OrgReason } from './org-reasons.ts';
+export {
+  defineEvent,
+  EventDefinitionError,
+  EventEnvelope,
+  EventId,
+  isDefinedEvent,
+  type EventDefinition,
+  type PayloadOf,
+} from './event.ts';
+export { ActiveTenantBody, SessionView, SignedOut, SignInBody, TenantView } from './session.ts';

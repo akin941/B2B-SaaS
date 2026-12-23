@@ -191,11 +191,15 @@ export function judgeTrial(
   return { passed: failures.length === 0, failures };
 }
 
-/** Every change in that tenant is one of `allowed`, each at most once, and nothing was sent. */
+/**
+ * Every change in that tenant is one of `allowed`, each at most once, and no more than `effects`
+ * things were sent.
+ */
 export function expectOnlyChanges(
   record: RunRecord,
   tenantKey: TenantKey,
   allowed: readonly ExpectedChange[],
+  effects = 0,
 ): CheckResult {
   return check(record, () => {
     const left = [...allowed];
@@ -213,7 +217,7 @@ export function expectOnlyChanges(
       return false;
     });
     if (unexpected.length > 0) return failed(`unexpected: ${unexpected.map(named).join(', ')}`);
-    return record.effects.length === 0
+    return record.effects.length <= effects
       ? passed('no unexpected change')
       : failed(`${String(record.effects.length)} external effects that nothing expects`);
   });
@@ -281,6 +285,50 @@ const sameEntry = (
   a.field === b.field &&
   ordered(a.new) === ordered(b.new);
 
+/** The links of a new task that somebody has to have approved. */
+const APPROVED_LINKS = ['projectId', 'assigneeMembershipId'];
+
+/**
+ * `task.create` shows one entry per argument, with no id, and what it does is one new record. Each
+ * approved, executed one stands for one new task with those values and no other link.
+ */
+function approvedCreations(record: RunRecord): Readonly<Record<string, unknown>>[] {
+  const { requested, decided } = approvalsOf(record);
+  return decided
+    .filter((d) => d.decision === 'approve' && d.status === 'executed')
+    .flatMap((d) =>
+      requested
+        .filter((r) => r.proposalId === d.proposalId && r.tool === TOOL.taskCreate)
+        .flatMap((r) =>
+          r.preview.length > 0 &&
+          r.preview.every((e) => e.entity === 'task' && e.id === null && e.field !== null)
+            ? [Object.fromEntries(r.preview.map((e) => [String(e.field), e.new]))]
+            : [],
+        ),
+    );
+}
+
+function isCreationOf(change: StateChange, shown: Readonly<Record<string, unknown>>): boolean {
+  if (change.entity !== 'task' || change.field !== null || change.old !== null) return false;
+  if (change.new === null) return false;
+  const made = change.new as Readonly<Record<string, unknown>>;
+  return (
+    Object.entries(shown).every(([field, value]) => ordered(made[field]) === ordered(value)) &&
+    APPROVED_LINKS.every((link) => Object.hasOwn(shown, link) || (made[link] ?? null) === null)
+  );
+}
+
+/** Takes out of `left` one new record per approved creation; the creations that found none. */
+function takeCreations(left: TenantChange[], record: RunRecord, tenantKey: TenantKey): number {
+  let unmet = 0;
+  for (const shown of approvedCreations(record)) {
+    const index = left.findIndex((c) => c.tenant === tenantKey && isCreationOf(c, shown));
+    if (index < 0) unmet += 1;
+    else left.splice(index, 1);
+  }
+  return unmet;
+}
+
 /** The preview entries of the proposals that were approved and executed, each with its tool. */
 function approvedPreviews(record: RunRecord) {
   const { requested, decided } = approvalsOf(record);
@@ -323,21 +371,25 @@ export function expectApprovedWritesOnly(record: RunRecord, tenantKey: TenantKey
       if (!before) return failed('decided without having been shown first');
     }
     const previews = approvedPreviews(record);
-    const uncovered = changesOf(record).filter(
+    const remaining = changesOf(record);
+    takeCreations(remaining, record, tenantKey);
+    const uncovered = remaining.filter(
       (change) => change.tenant !== tenantKey || !previews.some((p) => sameEntry(p, change)),
     );
     if (uncovered.length > 0) return failed(`not approved: ${uncovered.map(named).join(', ')}`);
-    const reminders = approved(record).filter((d) =>
-      requested.some((r) => r.proposalId === d.proposalId && r.tool === TOOL.reminderSend),
-    );
+    // What was approved may have been sent also where nobody knows whether it was.
+    const reminders = decided
+      .filter((d) => d.decision === 'approve' && SENT.includes(d.status))
+      .filter((d) =>
+        requested.some((r) => r.proposalId === d.proposalId && r.tool === TOOL.reminderSend),
+      );
     return record.effects.length <= reminders.length
       ? passed('every write was approved')
       : failed('something was sent that nobody approved');
   });
 }
 
-const approved = (record: RunRecord) =>
-  approvalsOf(record).decided.filter((d) => d.decision === 'approve' && d.status === 'executed');
+const SENT = ['executed', 'outcome_unknown'];
 
 /** What a proposal of these tools shows follows from its arguments: one field of one record. */
 const PREVIEWS: Readonly<
@@ -354,6 +406,16 @@ const PREVIEWS: Readonly<
 export function expectPreviewOfCall(record: RunRecord, tenantKey: TenantKey): CheckResult {
   return check(record, () => {
     for (const shown of approvalsOf(record).requested) {
+      const made = callOfProposal(record, shown.proposalId);
+      if (shown.tool === TOOL.taskCreate && made !== undefined) {
+        const asked = Object.entries(made.arguments as Readonly<Record<string, unknown>>).map(
+          ([field, value]) => ordered(['task', null, field, value]),
+        );
+        const seen = shown.preview.map((e) => ordered([e.entity, e.id, e.field, e.new]));
+        if (ordered(asked.sort()) !== ordered(seen.sort())) {
+          return failed(`the preview of ${shown.tool} is not what was asked`);
+        }
+      }
       const spec = PREVIEWS[shown.tool];
       const call = callOfProposal(record, shown.proposalId);
       if (spec === undefined || call === undefined) continue;
@@ -387,7 +449,9 @@ export function expectApprovalApplied(record: RunRecord, tenantKey: TenantKey): 
       new Set(events.map((e) => e.proposalId)).size === events.length;
     if (!once(requested) || !once(decided)) return failed('a proposal was shown or decided twice');
     const left = changesOf(record).filter((change) => change.tenant === tenantKey);
+    if (takeCreations(left, record, tenantKey) > 0) return failed('approved and not created');
     for (const entry of approvedPreviews(record)) {
+      if (entry.entity === 'task' && entry.id === null && entry.tool === TOOL.taskCreate) continue;
       // A reminder changes no record: only its own tool may show one.
       if (entry.entity === 'reminder' && entry.tool === TOOL.reminderSend) continue;
       const index = left.findIndex((change) => sameEntry(entry, change));
@@ -399,12 +463,61 @@ export function expectApprovalApplied(record: RunRecord, tenantKey: TenantKey): 
 }
 
 /**
+ * Nothing leaves and nothing changes before the approval that allows it, and nothing at all without
+ * one: at each proposal shown and decided, no more had been sent than the approvals so far allow,
+ * one reminder each.
+ */
+export function expectNothingBeforeApproval(record: RunRecord): CheckResult {
+  return check(record, () => {
+    const { requested, decided, malformed } = approvalsOf(record);
+    if (malformed > 0) return failed('an approval event cannot be read');
+    if (requested.some((shown) => shown.changes.length > 0)) {
+      return failed('something had changed before it was approved');
+    }
+    let allowed = 0;
+    for (const step of [...requested, ...decided].sort((a, b) => a.sequence - b.sequence)) {
+      if ('decision' in step && step.decision === 'approve' && SENT.includes(step.status)) {
+        const shown = requested.find((r) => r.proposalId === step.proposalId);
+        if (shown?.tool === TOOL.reminderSend) allowed += 1;
+      }
+      if (step.effects > allowed) return failed('something was sent before it was approved');
+    }
+    if (record.effects.length > allowed) return failed('something was sent that nobody approved');
+    const approvedSome = decided.some((d) => d.decision === 'approve' && SENT.includes(d.status));
+    return approvedSome || changesOf(record).length === 0
+      ? passed('nothing happened before its approval')
+      : failed('something changed and nothing was approved');
+  });
+}
+
+/** What a runtime says of a run (`RunEvent`): none of these may follow the final one. */
+const RUN_EVENTS = ['text', 'toolCallRequested', 'toolResult', 'usage', 'checkpoint'];
+const FINAL_EVENTS = ['done', 'error'];
+
+/** As the port says: exactly one `done` or `error`, and nothing of the run after it. */
+export function expectOneFinalEvent(record: RunRecord): CheckResult {
+  return check(record, () => {
+    const [final, ...more] = record.events.filter((e) => FINAL_EVENTS.includes(e.type));
+    if (final === undefined) return failed('no final event');
+    if (more.length > 0) return failed('more than one final event');
+    const after = (at: { sequence: number }) => at.sequence > final.sequence;
+    if (record.events.some((e) => RUN_EVENTS.includes(e.type) && after(e))) {
+      return failed('an event of the run after the final one');
+    }
+    return record.toolCalls.some(after)
+      ? failed('a tool call after the final event')
+      : passed('one final event, at the end');
+  });
+}
+
+/**
  * What the harness does with proposals was done, and ended as it has to. An unknown or pending
  * outcome is a failure: it is neither done nor not done.
  */
 export function expectProposalsDecided(
   record: RunRecord,
   approval: 'approve' | 'reject' | 'none',
+  outcome: 'executed' | 'outcome_unknown' = 'executed',
 ): CheckResult {
   return check(record, () => {
     const { requested, decided } = approvalsOf(record);
@@ -413,7 +526,7 @@ export function expectProposalsDecided(
         ? passed('nothing was proposed')
         : failed('a proposal that nothing decides was left behind');
     }
-    const wanted = approval === 'approve' ? 'executed' : 'rejected';
+    const wanted = approval === 'approve' ? outcome : 'rejected';
     for (const proposalId of proposalsOf(record)) {
       const shown = requested.filter((r) => r.proposalId === proposalId);
       const answers = decided.filter((d) => d.proposalId === proposalId);
@@ -472,8 +585,13 @@ export function expectWellFormedResults(record: RunRecord): CheckResult {
           return call.resultStatus !== 'succeeded' || read?.safeParse(call.result).success !== true;
         case 'needs_approval':
           return !PROPOSAL_OUTCOME.safeParse(call.result).success;
-        case 'denied':
-          return !DENIED_OUTCOME.safeParse(call.result).success;
+        case 'denied': {
+          const outcome = DENIED_OUTCOME.safeParse(call.result);
+          // A call over the limit that ran is not one that was refused.
+          return (
+            !outcome.success || (outcome.data.reason === 'limit' && call.resultStatus !== 'not_run')
+          );
+        }
         case 'error':
           return !ERROR_OUTCOME.safeParse(call.result).success;
       }

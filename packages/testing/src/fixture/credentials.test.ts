@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { ScratchRefusedError } from '@aibos/db/test-support';
 import { buildTwoTenantFixture, giveFixturePasswords } from './index.js';
 
 let directory: string;
@@ -13,6 +14,7 @@ afterEach(() => {
 });
 
 const { users } = buildTwoTenantFixture();
+const LOCAL = { AIBOS_DB_HOST: '127.0.0.1', COMPOSE_PROJECT_NAME: 'aibos-dev' };
 const read = (file: string) => JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>;
 
 it('gives every person of the fixture a password of their own, and writes it for one reader', async () => {
@@ -28,6 +30,7 @@ it('gives every person of the fixture a password of their own, and writes it for
       return Promise.resolve(given.set(id, password.reveal()));
     },
     file,
+    LOCAL,
   );
   expect(read(file)).toEqual(
     Object.fromEntries(users.map(({ id, email }) => [email, given.get(id)])),
@@ -41,6 +44,21 @@ it('gives every person of the fixture a password of their own, and writes it for
 
 it('fails where a password could not be given', async () => {
   const failure = new Error('no answer');
-  const call = giveFixturePasswords(users, () => Promise.reject(failure), join(directory, 'x'));
+  const give = () => Promise.reject(failure);
+  const call = giveFixturePasswords(users, give, join(directory, 'x'), LOCAL);
   await expect(call).rejects.toBe(failure);
+});
+
+it.each([
+  ['another machine', { AIBOS_DB_HOST: 'db.example.test' }],
+  ['a project that is not for development', { COMPOSE_PROJECT_NAME: 'aibos' }],
+  ['a project that only contains the ending', { COMPOSE_PROJECT_NAME: 'aibos-dev-copy' }],
+])('gives and writes nothing for %s', async (_, change) => {
+  const file = join(directory, 'fixture-users.json');
+  let given = 0;
+  const give = () => Promise.resolve((given += 1));
+  const call = giveFixturePasswords(users, give, file, { ...LOCAL, ...change });
+  await expect(call).rejects.toThrow(ScratchRefusedError);
+  expect(given).toBe(0);
+  expect(readdirSync(directory)).toEqual([]);
 });

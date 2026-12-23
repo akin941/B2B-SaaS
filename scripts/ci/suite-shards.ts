@@ -6,12 +6,15 @@
  * the commands `test:db` chains. A split names what its heavy shards take; the last shard takes
  * everything else, so a new test file or package is in a shard without anyone listing it.
  * Before anything runs, the shards together must be exactly the unsharded set, each once, none
- * empty, and Vitest must collect exactly the files of a self-test shard.
+ * empty, and Vitest must collect exactly the files of a self-test shard. A self-test shard also
+ * refuses a ci.yml whose `ci-selftest` job is not the one of gate-contract.ts: the shards that
+ * remain are red when one is dropped.
  * Exit: the exit code of the tests; 2 when the shards cannot be trusted.
  */
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { selftestJobProblems } from './gate-contract.ts';
 import { splitProblems, vitestFiles } from './shards.ts';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -89,6 +92,11 @@ function main(): void {
   const known = suite as Suite;
   if (!shardNames(known).includes(name) || more.length > 0) {
     throw new Error(`usage: suite-shards.ts ${suite} <${shardNames(known).join('|')}>`);
+  }
+  if (known === 'selftest') {
+    const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+    const differs = selftestJobProblems(workflow, shardNames(known));
+    if (differs.length > 0) throw new Error(differs.join('\n  '));
   }
   const { script } = SPLITS[known];
   const all = unsharded(known);

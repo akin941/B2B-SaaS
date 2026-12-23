@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { REQUIRED_JOBS, selftestJobProblems } from '../gate-contract.ts';
 import { LEAK_SHARDS } from '../leak-shards.ts';
 import { shardNames } from '../suite-shards.ts';
 import { root } from './helpers.ts';
@@ -301,8 +302,13 @@ const SELECTION_SCRIPTS = [
 function readerProblems(sources: Files): string[] {
   return Object.entries(sources)
     .filter(([file]) => !SELECTION_SCRIPTS.includes(file.replace('scripts/ci/', '')))
-    .filter(([, text]) =>
-      /select-targets|selection\.json|selection-record\.(ts|json)|--selection\b/.test(text),
+    .filter(([file, text]) =>
+      /select-targets|selection\.json|selection-record\.(ts|json)|--selection\b/.test(
+        // The list of the jobs `gate` needs names every job, this one too: that line alone.
+        file === 'scripts/ci/gate-contract.ts'
+          ? text.replace(/^ {2}'select-targets',$/m, '')
+          : text,
+      ),
     )
     .map(([file]) => `${file}: reads the selection`);
 }
@@ -565,6 +571,11 @@ function problems(files: Files): string[] {
   }
 
   found.push(...databaseProblems(files));
+  // What the aggregator holds by itself, kept in step with ci.yml here.
+  if (!isDeepStrictEqual([...needs].sort(), [...REQUIRED_JOBS].sort())) {
+    found.push('gate.needs: not the list of the aggregator');
+  }
+  found.push(...selftestJobProblems(files[CI] ?? '', shardNames('selftest')));
   if (!isDeepStrictEqual(ci.jobs['ci-selftest'], SELFTEST_JOB)) {
     found.push('ci-selftest: shard job shape');
   }
@@ -1072,6 +1083,20 @@ describe('workflow structure', () => {
       '  stability:\n    name: stability\n',
       '  stability:\n    name: stability\n    strategy:\n      matrix:\n        DB_SHARD: [x]\n',
       'nightly.yml: a stray shard variable',
+    ],
+    [
+      'a needed job the aggregator does not list',
+      CI,
+      /( {2}gate:\n[\s\S]*?)select-targets\]/,
+      'select-targets, extra]',
+      'gate.needs: not the list of the aggregator',
+    ],
+    [
+      'a self-test step the aggregator does not expect',
+      CI,
+      'selftest "$SELFTEST_SHARD"',
+      'selftest "$SELFTEST_SHARD" || true',
+      'ci.yml: the ci-selftest job differs',
     ],
     ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
     [

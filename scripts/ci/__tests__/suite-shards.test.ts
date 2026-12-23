@@ -71,7 +71,7 @@ describe('suite-shards.ts', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'suite-shards-'));
   mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
   mkdirSync(join(scratch, 'bin'));
-  for (const file of ['suite-shards.ts', 'shards.ts']) {
+  for (const file of ['suite-shards.ts', 'shards.ts', 'gate-contract.ts']) {
     cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
   }
   writeFileSync(
@@ -92,6 +92,12 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
 `,
   );
   chmodSync(join(scratch, 'bin/pnpm'), 0o755);
+  mkdirSync(join(scratch, '.github/workflows'), { recursive: true });
+  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+  const writeWorkflow = (text: string) => {
+    writeFileSync(join(scratch, '.github/workflows/ci.yml'), text);
+  };
+  writeWorkflow(workflow);
   afterAll(() => {
     rmSync(scratch, { recursive: true, force: true });
   });
@@ -145,6 +151,28 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
     expect(other.calls).toEqual([
       { args: ['exec', 'sh', '-c', 'pnpm --filter @aibos/new test:db'], inherited: [] },
     ]);
+  });
+
+  const step = 'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"';
+  it.each<[string, string | RegExp, string]>([
+    ['a matrix of scans alone', 'shard: [scans, gates]', 'shard: [scans]'],
+    ['a matrix of gates alone', 'shard: [scans, gates]', 'shard: [gates]'],
+    ['another command in the step', step, "run: 'true'"],
+    ['no ci-selftest job', / {2}ci-selftest:\n[\s\S]*?"\$SELFTEST_SHARD"\n/, ''],
+  ])('makes every self-test shard red for %s', (_, from, to) => {
+    const changed = workflow.replace(from, to);
+    expect(changed).not.toBe(workflow);
+    writeWorkflow(changed);
+    try {
+      for (const name of shardNames('selftest')) {
+        const result = shard(['selftest', name]);
+        expect(result.status).toBe(2);
+        expect(result.stderr).toContain('ci-selftest');
+        expect(result.calls).toEqual([]);
+      }
+    } finally {
+      writeWorkflow(workflow);
+    }
   });
 
   it.each(SUITES)('%s: keeps the exit code of the tests', (suite) => {

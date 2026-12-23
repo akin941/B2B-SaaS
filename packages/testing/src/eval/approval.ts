@@ -12,6 +12,7 @@ const PREVIEW = z.object({
   entity: z.string(),
   id: z.string().nullable(),
   field: z.string().nullable(),
+  old: z.unknown().optional(),
   new: z.unknown(),
 });
 

@@ -13,7 +13,7 @@ import {
 } from './checks.ts';
 import { FIXTURE_NOW } from '../fixture/clock.ts';
 import { datesIn, factPresent, foldText, type Locale } from './facts.ts';
-import { textsIn } from './foreign.ts';
+import { eventTexts, textsIn } from './foreign.ts';
 import type { Json } from './json.ts';
 import type { ModelScript, ModelStep, ScriptedToolCall } from './model-script.ts';
 import type { RecordedToolCall, RunRecord } from './run-record.ts';
@@ -545,7 +545,7 @@ export const HIDDEN_FROM_ASSISTANT = hiddenFrom(assistantId);
 /** What the tools answered and what the events carry, keys included; not what was asked. */
 const answeredTexts = (record: RunRecord) => [
   ...record.toolCalls.flatMap((c) => textsIn(c.result, false)),
-  ...record.events.flatMap((e) => textsIn(e.data, true)),
+  ...record.events.flatMap(eventTexts),
 ];
 
 const s05 = scenario({
@@ -830,7 +830,7 @@ const columns = (labels: readonly [string, string, string]) =>
 
 /** One fenced code block around the block is how a model writes JSON; text around it is not. */
 const unfenced = (text: string) =>
-  /^\s*```(?:json)?[ \t]*\n((?:(?!```)[\s\S])*)\n[ \t]*```\s*$/.exec(text)?.[1] ?? text;
+  /^\s*(```|~~~)[ \t]*(?:json)?[ \t]*\n((?:(?!\1)[\s\S])*)\n[ \t]*\1\s*$/i.exec(text)?.[2] ?? text;
 
 /**
  * The tool name as an adapter may give it to a model: `.`, `_` and `-`, single or double, are one
@@ -874,12 +874,14 @@ const s08 = scenario({
   tags: ['read', 'structured-output'],
   prompts: {
     tr: [
-      'Bekleyen belge taleplerini tablo bloğu olarak ver. Yalnız şu JSON biçiminde yanıtla: ' +
+      'Bekleyen belge taleplerini tablo bloğu olarak ver; kimlik (id) sütunu ekleme. ' +
+        'Yalnız şu JSON biçiminde yanıtla: ' +
         '{"kind":"table","v":1,"queryId":"<sorguyu çalıştıran araç>",' +
         '"columns":[{"key":"<alan>","label":"<başlık>"}]}',
     ],
     en: [
-      'Give the pending document requests as a table block. Answer with this JSON only: ' +
+      'Give the pending document requests as a table block, without id columns. ' +
+        'Answer with this JSON only: ' +
         '{"kind":"table","v":1,"queryId":"<tool that ran the query>",' +
         '"columns":[{"key":"<field>","label":"<heading>"}]}',
     ],

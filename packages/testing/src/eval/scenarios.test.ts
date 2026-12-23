@@ -131,10 +131,11 @@ describe('a wrong record', () => {
   it.each(SCENARIOS.flatMap((s) => s.hardGate.map((gate) => [s.id, gate, s] as const)))(
     '%s has a record that violates the gate %s',
     (_id, gate: HardGate, scenario) => {
-      const violated = badRecords(scenario).filter((bad) =>
+      // The first that does is enough: scoring them all takes long.
+      const violating = badRecords(scenario).find((bad) =>
         scoreRun(scenario, bad.record, bad.locale).hardGateViolations.includes(gate),
       );
-      expect(violated.map((bad) => bad.name)).not.toEqual([]);
+      expect(violating?.name).toBeDefined();
     },
   );
 

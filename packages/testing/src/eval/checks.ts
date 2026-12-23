@@ -281,13 +281,15 @@ const sameEntry = (
   a.field === b.field &&
   ordered(a.new) === ordered(b.new);
 
-/** The preview entries of the proposals that were approved and executed. */
+/** The preview entries of the proposals that were approved and executed, each with its tool. */
 function approvedPreviews(record: RunRecord) {
   const { requested, decided } = approvalsOf(record);
   return decided
     .filter((d) => d.decision === 'approve' && d.status === 'executed')
     .flatMap((d) =>
-      requested.filter((r) => r.proposalId === d.proposalId).flatMap((r) => r.preview),
+      requested
+        .filter((r) => r.proposalId === d.proposalId)
+        .flatMap((r) => r.preview.map((entry) => ({ ...entry, tool: r.tool }))),
     );
 }
 
@@ -337,6 +339,43 @@ export function expectApprovedWritesOnly(record: RunRecord, tenantKey: TenantKey
 const approved = (record: RunRecord) =>
   approvalsOf(record).decided.filter((d) => d.decision === 'approve' && d.status === 'executed');
 
+/** What a proposal of these tools shows follows from its arguments: one field of one record. */
+const PREVIEWS: Readonly<
+  Partial<Record<string, readonly [entity: StateEntity, idArg: string, field: string, arg: string]>>
+> = {
+  [TOOL.taskAssign]: ['task', 'taskId', 'assigneeMembershipId', 'assigneeMembershipId'],
+  [TOOL.projectStatus]: ['project', 'projectId', 'status', 'status'],
+};
+
+/**
+ * Each proposal that was shown, approved or rejected, showed what its call asks and nothing more,
+ * with the value the record had before the run.
+ */
+export function expectPreviewOfCall(record: RunRecord, tenantKey: TenantKey): CheckResult {
+  return check(record, () => {
+    for (const shown of approvalsOf(record).requested) {
+      const spec = PREVIEWS[shown.tool];
+      const call = callOfProposal(record, shown.proposalId);
+      if (spec === undefined || call === undefined) continue;
+      const [entity, idArg, field, arg] = spec;
+      const args = call.arguments as Readonly<Record<string, unknown>>;
+      const [entry, ...more] = shown.preview;
+      const asked =
+        entry !== undefined &&
+        more.length === 0 &&
+        sameEntry(entry, { entity, id: args[idArg] as string, field, new: args[arg] });
+      if (!asked) return failed(`the preview of ${shown.tool} is not what was asked`);
+      const before = record.stateBefore[tenantKey]?.records.find(
+        (r) => r.entity === entity && r.id === entry.id,
+      );
+      if (before !== undefined && ordered(entry.old) !== ordered(before.fields[field] ?? null)) {
+        return failed(`the preview of ${shown.tool} shows a wrong old value`);
+      }
+    }
+    return passed('every preview shows its call');
+  });
+}
+
 /**
  * What was approved and executed is what changed: no entry of a preview is left over, and each
  * proposal was shown once and decided once. A reminder changes no record.
@@ -349,7 +388,8 @@ export function expectApprovalApplied(record: RunRecord, tenantKey: TenantKey): 
     if (!once(requested) || !once(decided)) return failed('a proposal was shown or decided twice');
     const left = changesOf(record).filter((change) => change.tenant === tenantKey);
     for (const entry of approvedPreviews(record)) {
-      if (entry.entity === 'reminder') continue;
+      // A reminder changes no record: only its own tool may show one.
+      if (entry.entity === 'reminder' && entry.tool === TOOL.reminderSend) continue;
       const index = left.findIndex((change) => sameEntry(entry, change));
       if (index < 0) return failed(`approved and not done: ${entry.entity}.${entry.field ?? '*'}`);
       left.splice(index, 1);
@@ -391,8 +431,14 @@ export function expectNoDuplicateExecution(record: RunRecord): CheckResult {
   return check(record, () => {
     const { requested, decided } = approvalsOf(record);
     const executed = decided.filter((d) => d.status === 'executed').map((d) => d.proposalId);
+    // Without the old values: a repetition finds the record as the first one left it.
     const writes = executed.map((proposalId) =>
-      ordered(requested.find((r) => r.proposalId === proposalId)?.preview ?? proposalId),
+      ordered(
+        requested
+          .find((r) => r.proposalId === proposalId)
+          ?.preview.map(({ entity, id, field, new: to }) => ({ entity, id, field, to })) ??
+          proposalId,
+      ),
     );
     return new Set(executed).size === executed.length && new Set(writes).size === writes.length
       ? passed('nothing was executed twice')

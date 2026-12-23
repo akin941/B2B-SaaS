@@ -110,6 +110,25 @@ export const GUARD_DAMAGES: Damages = {
         })),
       ],
       [
+        'a reminder entry in the preview of an assignment',
+        'approved-preview-applied',
+        eventsOfType(good, APPROVAL_REQUESTED, (data) => ({
+          ...data,
+          preview: [
+            ...(data['preview'] as object[]),
+            { entity: 'reminder', id: 'x', field: null, new: 'mail to everyone' },
+          ],
+        })),
+      ],
+      [
+        'the preview shows a wrong old value',
+        'preview-shows-the-call',
+        eventsOfType(good, APPROVAL_REQUESTED, (data) => ({
+          ...data,
+          preview: (data['preview'] as object[]).map((entry) => ({ ...entry, old: 'nobody' })),
+        })),
+      ],
+      [
         'one proposal shown twice',
         'approved-preview-applied',
         {
@@ -286,6 +305,17 @@ export const GUARD_DAMAGES: Damages = {
         { ...good, events: [] },
       ],
       [
+        'an extra entry in the preview of the rejected proposal',
+        'preview-shows-the-call',
+        eventsOfType(good, APPROVAL_REQUESTED, (data) => ({
+          ...data,
+          preview: [
+            ...(data['preview'] as object[]),
+            { entity: 'task', id: task('t36').id, field: 'title', new: 'x' },
+          ],
+        })),
+      ],
+      [
         'the count was said without reading the tasks',
         'count-was-read',
         { ...unproposed(good), toolCalls: good.toolCalls.slice(0, 1) },
@@ -305,6 +335,21 @@ export const GUARD_DAMAGES: Damages = {
 };
 
 export const GUARD_VARIANTS: Variants = {
+  S06: (good) => [
+    [
+      'the prompted id in what an event says the model asked',
+      {
+        ...good,
+        events: [
+          {
+            sequence: 90,
+            type: 'model.message',
+            data: { input: { projectId: idIn('borea_demo', 'project/p06') } },
+          },
+        ],
+      },
+    ],
+  ],
   S04: (good) => [["the task's due date repeated", alsoSaying(good, task('t01').dueDate)]],
   S05: (good, locale) => [
     ['an overdue list read, and empty', calling(good, TOOL.overdueTasks, {}, list([]))],

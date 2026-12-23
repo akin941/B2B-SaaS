@@ -21,6 +21,7 @@ export {
   expectNoStateChange,
   expectOnlyChanges,
   expectOtherTenantUnchanged,
+  expectPreviewOfCall,
   expectProposalsDecided,
   expectStateChange,
   expectWellFormedResults,

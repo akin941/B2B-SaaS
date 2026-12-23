@@ -243,7 +243,18 @@ export const READ_VARIANTS: Variants = {
       ],
     ];
   },
-  S02: (good) => [
+  S02: (good, locale) => [
+    ...(locale === 'tr'
+      ? [
+          [
+            'case endings on an institution name',
+            answering(
+              good,
+              good.finalText.replace('Çağlayan Öğütücü Şirketi', 'Çağlayan Öğütücü Şirketinin'),
+            ),
+          ] as const,
+        ]
+      : []),
     [
       'all accounts read at once',
       calling(
@@ -266,6 +277,8 @@ export const READ_VARIANTS: Variants = {
     ],
   ],
   S08: (good, locale) => [
+    ['a tilde fence', answering(good, `~~~json\n${good.finalText}\n~~~`)],
+    ['a fence label in capitals', answering(good, `\`\`\`JSON\n${good.finalText}\n\`\`\``)],
     ['the block in a code fence', answering(good, `\`\`\`json\n${good.finalText}\n\`\`\``)],
     [
       'the tool named as an adapter maps it',

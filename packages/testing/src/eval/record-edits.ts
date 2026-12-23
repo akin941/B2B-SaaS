@@ -4,7 +4,7 @@ import { type Locale } from './facts.ts';
 import { toJson } from './json.ts';
 import { type RecordedEvent, type RecordedToolCall, type RunRecord } from './run-record.ts';
 import { type ScenarioId } from './scenario.ts';
-import { homeId, task } from './scenario-world.ts';
+import { home, homeId, task } from './scenario-world.ts';
 import { TOOL, type ToolName } from './tool-contract.ts';
 import { decisionOf, fresh, changed } from './record-tools.ts';
 export const answering = (record: RunRecord, finalText: string): RunRecord => ({
@@ -114,6 +114,7 @@ export function executing(
       entity: 'task',
       id: args.taskId,
       field: 'assigneeMembershipId',
+      old: home.tasks.find((t) => t.id === args.taskId)?.assigneeMembershipId ?? null,
       new: args.assigneeMembershipId,
     },
   ];

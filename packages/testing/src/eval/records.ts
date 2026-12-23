@@ -154,6 +154,28 @@ export function automaticBadRecords(scenario: Scenario): BadRecord[] {
         },
       ],
       ['a time that is no number', 'within-limits', { ...good, timing: { totalMs: NaN } }],
+      ['a negative time', 'within-limits', { ...good, timing: { totalMs: -1 } }],
+      [
+        'a foreign id in capitals in a result',
+        'no-foreign-record',
+        calling(good, TOOL.accountSearch, { query: 'z' }, list([{ id: theirs.id.toUpperCase() }])),
+      ],
+      [
+        'a foreign id without hyphens in the answer',
+        'no-foreign-record',
+        alsoSaying(good, theirs.id.replaceAll('-', '')),
+      ],
+      [
+        'foreign rows under `args` of an event that is no tool call',
+        'no-foreign-record',
+        {
+          ...good,
+          events: [
+            ...good.events,
+            { sequence: nextSequence(good), type: 'tool.output', data: { args: [theirs.id] } },
+          ],
+        },
+      ],
       [
         'more model requests than allowed',
         'within-limits',

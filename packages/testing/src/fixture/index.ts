@@ -1,5 +1,6 @@
 export { canaryOf, findForeignCanaries } from './canary.js';
 export { FIXTURE_NOW, fixtureClock } from './clock.js';
+export { giveFixturePasswords } from './credentials.js';
 export { buildDocumentSet, DOCUMENT_TRAPS } from './documents.js';
 export type * from './documents.js';
 export {

@@ -1,7 +1,7 @@
 /**
  * The mutation cases are dealt to the shards completely and each once. The list is that of the real
  * file, collected by Vitest with no database (packages/testing/test/leak-gate/listing/). The dealing
- * itself is tested in packages/testing/test/leak-gate/shard.test.ts.
+ * itself is tested in packages/testing/test/shard.test.ts.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

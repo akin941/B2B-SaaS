@@ -25,16 +25,14 @@ export const LEAK_FILES = {
   rest: inDirectory([
     'behaviour-suite.db.test.ts',
     'behaviour.db.test.ts',
-    'discovery.test.ts',
     'gate.db.test.ts',
     'plans.db.test.ts',
     'pooler.db.test.ts',
     'schema.db.test.ts',
-    'shard.test.ts',
   ]),
 };
 
-/** Into how many parts the mutation cases are dealt (packages/testing/test/leak-gate/shard.ts). */
+/** Into how many parts the mutation cases are dealt (packages/testing/test/shard.ts). */
 export const MUTATION_SHARDS = 4;
 
 export interface LeakShard {

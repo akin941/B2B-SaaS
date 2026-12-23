@@ -353,6 +353,57 @@ describe('the PDF', () => {
     }
   });
 
+  /** The page text as a reader of the file gets it: through the font's own list of codes. */
+  function pageText(pdf: Uint8Array): string {
+    const glyphs: Record<string, string> = {
+      Gbreve: 'Ğ',
+      gbreve: 'ğ',
+      Idotaccent: 'İ',
+      dotlessi: 'ı',
+      Scedilla: 'Ş',
+      scedilla: 'ş',
+    };
+    const file = Buffer.from(pdf).toString('latin1');
+    const differences = must(/\/Differences \[([^\]]*)\]/.exec(file)?.[1]);
+    const codes = new Map(
+      [...differences.matchAll(/(\d+) \/(\w+)/g)].map((m) => [
+        String.fromCharCode(Number(m[1])),
+        must(glyphs[must(m[2])]),
+      ]),
+    );
+    return [...file.matchAll(/^\((.*)\) Tj T\*$/gm)]
+      .map((m) => must(m[1]).replace(/\\(.)/g, '$1'))
+      .map((line) => Array.from(line, (c) => codes.get(c) ?? c).join(''))
+      .join('\n');
+  }
+
+  const canaryFindings = (pdf: Uint8Array, tenantKey: string): string[] => {
+    const read = pageText(pdf);
+    return [
+      ...(read.includes(canaryOf(tenantKey)) ? [] : ['own canary missing']),
+      ...findForeignCanaries(read, tenantKey).map((foreign) => `foreign ${foreign}`),
+    ];
+  };
+
+  it.each(fixture.tenants)('carries the canary of $key in its text, and no other', (tenant) => {
+    const own = documents.documentVersions.filter(
+      (v) => v.tenantId === tenant.id && v.mimeType === 'application/pdf',
+    );
+    expect(own).toHaveLength(1);
+    for (const { contentBase64 } of own) {
+      const bytes = Buffer.from(must(contentBase64 ?? undefined), 'base64');
+      expect(canaryFindings(bytes, tenant.key)).toEqual([]);
+    }
+  });
+
+  it('is found out when its canary is missing or foreign', () => {
+    const [own, other] = [canaryOf('acme_demo'), canaryOf('borea_demo')];
+    expect(canaryFindings(minimalPdf(['no marker']), 'acme_demo')).toEqual(['own canary missing']);
+    expect(canaryFindings(minimalPdf([`[${own}]`, `(${other})`]), 'acme_demo')).toEqual([
+      `foreign ${other}`,
+    ]);
+  });
+
   it('escapes delimiters and refuses a character it has no code for', () => {
     expect(Buffer.from(minimalPdf(['a (b) \\'])).toString('latin1')).toContain(
       '(a \\(b\\) \\\\) Tj',

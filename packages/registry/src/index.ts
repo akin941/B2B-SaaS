@@ -2,11 +2,13 @@
 export {
   defineRoute,
   isRouteDefinition,
+  type CookieRecorder,
   type HandlerArgs,
   type InputLocation,
   type NotRecordIdRef,
   type ResourceIdRef,
   type RouteAccess,
+  type RouteCookie,
   type RouteDefinition,
   type RouteHandler,
   type RouteInput,

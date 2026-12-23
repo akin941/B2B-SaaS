@@ -43,12 +43,41 @@ interface CommonArgs<I> {
   readonly requestId: RequestId;
 }
 
-export type HandlerArgs<A extends RouteAccess, I = RouteInput> = CommonArgs<I> &
+/** The cookies a route may handle: only the one of the session. */
+export type RouteCookie = 'session';
+
+/**
+ * Notes `Set-Cookie` values as the authentication port made them. The server sends them with a
+ * response that passed its schema, and with no other answer.
+ */
+export interface CookieRecorder {
+  /** For a session that begins. */
+  set(values: readonly string[]): void;
+  /** For one that ended. */
+  clear(values: readonly string[]): void;
+}
+
+type Cookies = readonly RouteCookie[] | undefined;
+type Names = readonly string[] | undefined;
+
+/** What a handler gets beside its input: what its route has declared, and nothing it has not. */
+export type HandlerArgs<
+  A extends RouteAccess,
+  I = RouteInput,
+  C extends Cookies = undefined,
+  H extends Names = undefined,
+  N extends boolean = false,
+> = CommonArgs<I> &
   (A extends { readonly kind: 'tenant' }
     ? { readonly ctx: TenantContext; readonly db: Db }
     : A extends { readonly kind: 'session' }
       ? { readonly session: ResolvedSession }
-      : unknown);
+      : unknown) &
+  (C extends readonly RouteCookie[] ? { readonly cookies: CookieRecorder } : unknown) &
+  (H extends readonly string[]
+    ? { readonly headers: Readonly<Partial<Record<H[number], string>>> }
+    : unknown) &
+  (N extends true ? { readonly clientAddress: string } : unknown);
 
 /** A handler as the server calls it; `defineRoute` is where its types are checked. */
 export type RouteHandler = (args: CommonArgs<RouteInput>) => unknown;
@@ -65,6 +94,12 @@ export interface RouteDefinition {
   readonly response: z.ZodType;
   readonly resourceIds: readonly ResourceIdRef[];
   readonly notRecordIds: readonly NotRecordIdRef[];
+  /** Empty for a route that neither sets nor clears one. */
+  readonly cookies: readonly RouteCookie[];
+  /** The request headers its handler reads, in lower case. */
+  readonly headers: readonly string[];
+  /** Whether its handler learns the address of the client. */
+  readonly clientAddress: boolean;
   readonly handler: RouteHandler;
 }
 
@@ -77,6 +112,9 @@ export interface RouteSpec<
   P extends Optional,
   Q extends Optional,
   B extends Optional,
+  C extends Cookies,
+  H extends Names,
+  N extends boolean,
 > {
   readonly id: string;
   readonly method: RouteMethod;
@@ -88,8 +126,14 @@ export interface RouteSpec<
   readonly response: R;
   readonly resourceIds?: readonly ResourceIdRef[];
   readonly notRecordIds?: readonly NotRecordIdRef[];
+  /** `['session']`: the handler sets or clears the cookie of the session. */
+  readonly cookies?: C;
+  /** Request headers the handler needs, by their names in lower case. */
+  readonly headers?: H;
+  /** The address of the client as the server resolved it, behind the proxies it trusts. */
+  readonly clientAddress?: N;
   readonly handler: (
-    args: HandlerArgs<A, RouteInput<Parsed<P>, Parsed<Q>, Parsed<B>>>,
+    args: HandlerArgs<A, RouteInput<Parsed<P>, Parsed<Q>, Parsed<B>>, C, H, N>,
   ) => z.input<R> | Promise<z.input<R>>;
 }
 
@@ -97,6 +141,7 @@ const METHODS: readonly string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const LOCATIONS = ['params', 'query', 'body'] as const;
 const KEYS = new Set([
   ...['id', 'method', 'path', 'access', 'response', 'resourceIds', 'notRecordIds', 'handler'],
+  ...['cookies', 'headers', 'clientAddress'],
   ...LOCATIONS,
 ]);
 const ID = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
@@ -107,6 +152,9 @@ const PATH = /^\/api\/v1(\/(:[A-Za-z][A-Za-z0-9_]*|[a-z0-9]+([._-][a-z0-9]+)*))+
  * database takes the tenant from the context that the server issued.
  */
 const CALLER = /^(tenant|actor|user|onbehalfof)(id|uuid|guid|identifier|ref|key)?s?$/;
+const HEADER = /^[a-z][a-z0-9-]*$/;
+/** What a client can claim about where it is: `clientAddress` is the answer to that. */
+const FORWARDING = /^(forwarded|via|x-forwarded.*|x-real-ip|.*client-ip|.*connecting-ip)$/;
 /** A reason is read by a person: a letter or a digit that shows. */
 const VISIBLE = /[\p{L}\p{N}]/u;
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
@@ -151,10 +199,14 @@ export function defineRoute<
   P extends Optional = undefined,
   Q extends Optional = undefined,
   B extends Optional = undefined,
->(spec: RouteSpec<A, R, P, Q, B>): RouteDefinition {
+  const C extends Cookies = undefined,
+  const H extends Names = undefined,
+  const N extends boolean = false,
+>(spec: RouteSpec<A, R, P, Q, B, C, H, N>): RouteDefinition {
   // Read as unknown: a caller without types must be refused here, not later.
   const given = spec as unknown as Record<string, unknown>;
   const { id, method, path, response, handler, resourceIds = [], notRecordIds = [] } = given;
+  const { cookies = [], headers = [], clientAddress = false } = given;
   const fail = (what: string): never => {
     throw new TypeError(`Route ${String(id)}: ${what}`);
   };
@@ -242,6 +294,27 @@ export function defineRoute<
     }
   }
 
+  if (!Array.isArray(cookies) || cookies.length > 1 || cookies.some((name) => name !== 'session')) {
+    fail("cookies is ['session'] or absent");
+  }
+  if (typeof clientAddress !== 'boolean') fail('clientAddress is true or absent');
+  if (!Array.isArray(headers) || new Set(headers).size !== headers.length) {
+    fail('headers is a list of different names');
+  }
+  for (const name of headers as unknown[]) {
+    if (typeof name !== 'string' || !HEADER.test(name)) {
+      return fail('a header is named in lower case');
+    }
+    if (FORWARDING.test(name)) fail(`${name}: the address comes from clientAddress`);
+    if (CALLER.test(name.replace(/^x-/, '').replaceAll('-', ''))) {
+      fail(`${name}: the tenant and the actor never come from the request`);
+    }
+    if (name === 'authorization') fail(`${name}: who is calling is not a handler's to decide`);
+    if (name === 'cookie' && (cookies as unknown[]).length === 0) {
+      fail("the cookie header is only for a route with cookies: ['session']");
+    }
+  }
+
   const route: RouteDefinition = Object.freeze({
     id: id as string,
     method: method as RouteMethod,
@@ -251,6 +324,9 @@ export function defineRoute<
     response: response as z.ZodType,
     resourceIds: Object.freeze(refs),
     notRecordIds: Object.freeze(others),
+    cookies: Object.freeze([...(cookies as RouteCookie[])]),
+    headers: Object.freeze([...(headers as string[])]),
+    clientAddress: clientAddress as boolean,
     handler: handler as RouteHandler,
   });
   defined.add(route);

@@ -71,6 +71,69 @@ describe('a route that is declared', () => {
   });
 });
 
+describe('a route that handles the session cookie', () => {
+  it('says so, and which headers and what of the client it reads', () => {
+    const route = define({ cookies: ['session'], headers: ['cookie', 'if-match'] });
+    expect([route.cookies, route.headers]).toEqual([['session'], ['cookie', 'if-match']]);
+    expect(Object.isFrozen(route.cookies) && Object.isFrozen(route.headers)).toBe(true);
+    expect(define({ clientAddress: true }).clientAddress).toBe(true);
+  });
+
+  it('is otherwise one that gets none of it', () => {
+    const { cookies, headers, clientAddress } = define({});
+    expect([cookies, headers, clientAddress]).toEqual([[], [], false]);
+  });
+
+  it('gives its handler exactly what it declared, for the compiler as well', () => {
+    defineRoute({
+      ...base(),
+      cookies: ['session'],
+      headers: ['cookie'],
+      clientAddress: true,
+      handler: ({ cookies, headers, clientAddress }) => {
+        cookies.set([]);
+        expect([headers.cookie, clientAddress]).toEqual([]);
+        // @ts-expect-error a header that was not declared
+        expect(headers.referer).toBeUndefined();
+        return {};
+      },
+    });
+    defineRoute({
+      ...base(),
+      handler: (args) => {
+        // @ts-expect-error no cookies without the word of the route
+        expect(args.cookies).toBeUndefined();
+        // @ts-expect-error no headers
+        expect(args.headers).toBeUndefined();
+        // @ts-expect-error no address
+        expect(args.clientAddress).toBeUndefined();
+        return {};
+      },
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['another cookie', { cookies: ['theme'] }, 'cookies'],
+    ['the cookie twice', { cookies: ['session', 'session'] }, 'cookies'],
+    ['cookies that are no list', { cookies: 'session' }, 'cookies'],
+    ['cookies: true', { cookies: true }, 'cookies'],
+    ['the cookie header alone', { headers: ['cookie'] }, 'only for a route with cookies'],
+    ['a header in capitals', { headers: ['If-Match'] }, 'lower case'],
+    ['every header', { headers: ['*'] }, 'lower case'],
+    ['a header twice', { headers: ['if-match', 'if-match'] }, 'different names'],
+    ['headers that are no list', { headers: 'cookie' }, 'different names'],
+    ['a forwarded address', { headers: ['x-forwarded-for'] }, 'clientAddress'],
+    ['a forwarded address, new style', { headers: ['forwarded'] }, 'clientAddress'],
+    ['the address of a proxy vendor', { headers: ['cf-connecting-ip'] }, 'clientAddress'],
+    ['a tenant', { headers: ['x-tenant-id'] }, 'never come from the request'],
+    ['a person', { headers: ['x-user'] }, 'never come from the request'],
+    ['a token of its own', { headers: ['authorization'] }, 'who is calling'],
+    ['an address that is "yes"', { clientAddress: 'yes' }, 'clientAddress'],
+  ])('refuses %s', (_, change, message) => {
+    expect(() => define(change)).toThrow(message);
+  });
+});
+
 describe('defineRoute refuses', () => {
   it.each<[string, unknown]>([
     ['no access block', undefined],

@@ -53,6 +53,23 @@ export const SEED_REMEDY =
   'Seeding is all-or-reset, not resumable: run `pnpm db:reset`, then `pnpm db:up`, ' +
   '`pnpm db:migrate` and `pnpm db:seed`.';
 
+/** The keys that say a tenant or a person of the fixture is there already. */
+const IDENTITY_CONSTRAINTS: readonly string[] = [
+  'tenant_pkey',
+  'tenant_slug_key',
+  'app_user_pkey',
+  'app_user_email_key',
+];
+
+/** A write of the seeding failed: the database may be partly seeded. */
+export class SeedFailedError extends Error {
+  override readonly name = 'SeedFailedError';
+}
+
+/** Of a database that lacks a migration: an unknown table, column or schema. */
+export const isNotMigrated = (error: unknown): boolean =>
+  ['42P01', '42703', '3F000'].includes(String((error as { code?: unknown }).code));
+
 /** The database is seeded, partly seeded or in use. */
 export class SeedRefusedError extends Error {
   override readonly name = 'SeedRefusedError';
@@ -189,11 +206,21 @@ export function createDbSink({ db, authDb }: { db: Db; authDb: AuthDb }): Fixtur
         // Persons alone belong to no tenant, and `seedFixture` passes null for them.
         await writers[entity](tenantId ?? '', rows);
       } catch (error) {
-        if ((error as { code?: unknown }).code !== '23505') throw error;
-        throw new SeedRefusedError(
-          `Already seeded: a ${entity} of the fixture is there already. ${SEED_REMEDY}`,
-          { cause: error },
-        );
+        const { code, constraint, message } = error as {
+          code?: string;
+          constraint?: string;
+          message?: string;
+        };
+        if (code === '23505' && IDENTITY_CONSTRAINTS.includes(constraint ?? '')) {
+          throw new SeedRefusedError(
+            `Already seeded: a ${entity} of the fixture is there already. ${SEED_REMEDY}`,
+            { cause: error },
+          );
+        }
+        if (isNotMigrated(error)) throw error;
+        // The driver's message of a broken constraint can go on to quote values: its name will do.
+        const why = constraint ? `it breaks the constraint ${constraint}` : (message ?? 'unknown');
+        throw new SeedFailedError(`Seeding a ${entity} failed: ${why}`, { cause: error });
       }
     },
   };

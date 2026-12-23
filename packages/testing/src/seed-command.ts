@@ -1,12 +1,17 @@
 /** What `pnpm db:seed` does (seed-cli.ts). */
 import { assertScratchAllowed, ScratchRefusedError } from '@aibos/db/test-support';
 import { openGates } from './database/gates.ts';
-import { SEED_REMEDY, SeedRefusedError } from './fixture/db-sink.ts';
+import {
+  isNotMigrated,
+  SEED_REMEDY,
+  SeedFailedError,
+  SeedRefusedError,
+} from './fixture/db-sink.ts';
 import { seedDatabase } from './fixture/seed-database.ts';
 
 /**
- * Seeds the Compose database with the two fixture tenants and prints their slugs and the fixture's
- * (synthetic) addresses. Refuses, before it reads a secret or connects, unless the host is loopback
+ * Seeds the Compose database with the two fixture tenants and, when done, prints their slugs and the
+ * fixture's (synthetic) addresses and nothing else. Refuses, before it reads a secret or connects, unless the host is loopback
  * and the Compose project ends in `-dev` or `-ci`; and refuses a database that holds any person or a
  * fixture tenant. Gap: a database that holds only tenants without persons, under other ids and
  * slugs, is not detected; acceptable for a command that runs against such a database alone.
@@ -30,14 +35,19 @@ export async function runSeed(
   const gates = await openGates(database, 'pooler', env);
   try {
     const { tenants, users } = await seedDatabase(gates).catch((error: unknown) => {
-      // A refusal says the remedy itself.
-      if (error instanceof SeedRefusedError) throw error;
-      const why = error instanceof Error ? error.message : 'unknown error';
-      throw new Error(`${why}. ${SEED_REMEDY}`, { cause: error });
+      if (isNotMigrated(error)) {
+        throw new Error('The database is not migrated: run `pnpm db:migrate` first.', {
+          cause: error,
+        });
+      }
+      // Only a failed write can have left something behind. A refusal says the remedy itself.
+      if (error instanceof SeedFailedError) {
+        throw new Error(`${error.message}. ${SEED_REMEDY}`, { cause: error });
+      }
+      throw error;
     });
     for (const { slug } of tenants) print(`db:seed: tenant ${slug}`);
     for (const { email } of users) print(`db:seed: user ${email}`);
-    print(`db:seed: done. ${SEED_REMEDY}`);
   } finally {
     await gates.close();
   }

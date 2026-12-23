@@ -16,6 +16,7 @@ export const TEMPLATE_VARIABLE = 'AIBOS_SEEDED_TEMPLATE';
 /** Migrated as the owner, seeded through the two gates. Nothing stays connected to it. */
 export async function createSeededTemplate(): Promise<ScratchDb> {
   const scratch = await createScratchDatabase({
+    asTemplate: true,
     migrationRoots: await findMigrationRoots(repositoryRoot),
   });
   try {
@@ -56,8 +57,11 @@ export async function withSeededDatabase(): Promise<SeededDatabase> {
       databaseName: scratch.name,
       fixture: buildTwoTenantFixture(),
       close: async () => {
-        await gates.close();
-        await scratch.drop();
+        try {
+          await gates.close();
+        } finally {
+          await scratch.drop();
+        }
       },
     };
   } finally {

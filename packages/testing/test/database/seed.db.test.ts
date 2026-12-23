@@ -8,8 +8,8 @@ import {
   type ScratchDb,
 } from '@aibos/db/test-support';
 import { issueTenantContext } from '@aibos/db/bootstrap';
-import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql, type RawBuilder } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openGates, type Gates } from '../../src/database/gates.ts';
 import { TEMPLATE_VARIABLE, withSeededDatabase } from '../../src/database/seeded.ts';
 import { createDbSink, SeedRefusedError } from '../../src/fixture/db-sink.ts';
@@ -81,11 +81,11 @@ describe('pnpm db:seed', () => {
   it('seeds, prints slugs and addresses alone, and refuses a second run', async () => {
     await withEmpty(async ({ seed, total }) => {
       const lines = await seed();
-      expect(lines.slice(0, -1)).toEqual([
+      // And no word about a reset: after success it would read as an instruction to wipe.
+      expect(lines).toEqual([
         ...fixture.tenants.map(({ slug }) => `db:seed: tenant ${slug}`),
         ...fixture.users.map(({ email }) => `db:seed: user ${email}`),
       ]);
-      expect(lines.at(-1)).toMatch(REMEDY);
       expect(await total()).toEqual(SEEDED);
       expect((await refusal(seed())).message).toContain('holds a person');
       expect(await total()).toEqual(SEEDED);
@@ -158,6 +158,47 @@ describe('pnpm db:seed', () => {
   });
 });
 
+describe('a failure that is not "already seeded"', () => {
+  async function failure(work: Promise<unknown>): Promise<Error> {
+    const error = await work.then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(SeedRefusedError);
+    return error as Error;
+  }
+
+  // Nothing was written, so there is nothing to reset.
+  it('names pnpm db:migrate for a database that is not migrated', async () => {
+    const scratch = await createScratchDatabase();
+    try {
+      const error = await failure(runSeed(localEnv(), () => undefined, scratch.name));
+      expect(error.message).toContain('pnpm db:migrate');
+      expect(error.message).not.toContain('db:reset');
+    } finally {
+      await scratch.drop();
+    }
+  });
+
+  it('names the constraint that was broken, and no value', async () => {
+    await withEmpty(async ({ gates }) => {
+      const sink = createDbSink(gates);
+      const [tenant] = fixture.tenants;
+      if (!tenant) throw new Error('no tenant');
+      await sink.insert('tenant', tenant.id, [tenant]);
+      const [root] = fixture.orgNodes;
+      if (!root) throw new Error('no node');
+      // Two roots of one name: a mistake in the rows, not a database that is seeded already.
+      const twins = [root, { ...root, id: newId() }];
+      const error = await failure(sink.insert('orgNode', tenant.id, twins));
+      expect(error.message).toContain('org_node_sibling_name_key');
+      expect(error.message).not.toContain(root.name);
+      expect(error.message).not.toContain(tenant.id);
+    });
+  });
+});
+
 describe('the database sink', () => {
   it.each([
     ['role', 'A2-02'],
@@ -210,8 +251,76 @@ describe('withSeededDatabase', () => {
     };
   });
 
+  // Counts would not tell a home node from another node of the same tenant.
+  it('has every node where the fixture puts it, and every member at home there', async () => {
+    const seeded = await withSeededDatabase();
+    try {
+      for (const { id } of seeded.fixture.tenants) {
+        const context = issueTenantContext(seeded.db, {
+          tenantId: TenantId.parse(id),
+          actor: { type: 'system', name: 'test' },
+          requestId: newId(),
+        });
+        const read = async <Row>(query: RawBuilder<Row>) =>
+          (await seeded.db.withTenantTx(context, (tx) => query.execute(tx))).rows;
+        const homes = await read(
+          sql<object>`SELECT id, home_node_id FROM app.membership ORDER BY id`,
+        );
+        const nodes = await read(
+          sql<object>`SELECT id, parent_id, type, name FROM app.org_node ORDER BY id`,
+        );
+        const byId = (x: { id: string }, y: { id: string }) => (x.id < y.id ? -1 : 1);
+        const own = <T extends { tenantId: string }>(rows: readonly T[]) =>
+          rows.filter((row) => row.tenantId === id);
+        expect(homes).toEqual(
+          own(fixture.memberships)
+            .map((m) => ({ id: m.id, home_node_id: m.homeNodeId }))
+            .sort(byId),
+        );
+        expect(nodes).toEqual(
+          own(fixture.orgNodes)
+            .map((n) => ({ id: n.id, parent_id: n.parentId, type: n.type, name: n.name }))
+            .sort(byId),
+        );
+      }
+    } finally {
+      await seeded.close();
+    }
+  });
+
+  // SM7: the database goes with the handle, also where a gate fails to close.
+  const exists = async (name: string) => {
+    const probe = await createScratchDatabase();
+    const superuser = await probe.connect('superuser');
+    try {
+      const { rows } = await superuser.query('SELECT FROM pg_database WHERE datname = $1', [name]);
+      return rows.length === 1;
+    } finally {
+      await superuser.end();
+      await probe.drop();
+    }
+  };
+
+  it('drops its database on close()', async () => {
+    const seeded = await withSeededDatabase();
+    expect(await exists(seeded.databaseName)).toBe(true);
+    await seeded.close();
+    expect(await exists(seeded.databaseName)).toBe(false);
+  });
+
+  it('drops its database even when a gate fails to close', async () => {
+    const seeded = await withSeededDatabase();
+    // The handle of a gate is frozen: its class is what can be spied on.
+    const gate = Object.getPrototypeOf(seeded.db) as typeof seeded.db;
+    const broken = vi.spyOn(gate, 'close').mockRejectedValueOnce(new Error('injected'));
+    await expect(seeded.close()).rejects.toThrow('injected');
+    broken.mockRestore();
+    await seeded.db.close();
+    expect(await exists(seeded.databaseName)).toBe(false);
+  });
+
   it('copies the template of the run and holds what the fixture says, per tenant', async () => {
-    expect(process.env[TEMPLATE_VARIABLE]).toMatch(/^scratch_/);
+    expect(process.env[TEMPLATE_VARIABLE]).toMatch(/^scratch_template_\d{10}_/);
     expect(await counts()).toEqual(expected);
   });
 

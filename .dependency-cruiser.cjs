@@ -182,6 +182,12 @@ module.exports = {
       packages('contracts'),
     ),
     rule(
+      'ai-ports-no-library',
+      'ai-ports is types of our own: it imports contracts and nothing else, no npm package.',
+      { path: '^packages/ai-ports/' },
+      { pathNot: ['^packages/(ai-ports|contracts)/', '^@aibos/contracts($|/)'] },
+    ),
+    rule(
       'unlisted-package',
       'A new package must get a boundary rule before it may use workspace code.',
       {

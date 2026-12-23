@@ -151,6 +151,19 @@ const violations: Violation[] = [
   ),
   ...direction('contracts -> db', 'contracts-is-leaf', 'packages/contracts', 'packages/db'),
   ...direction('ai-ports -> db', 'ai-ports-allowed-deps', 'packages/ai-ports', 'packages/db'),
+  // yaml resolves from the root of the workspace, zod does not: declared or not, both are refused.
+  ...['yaml', 'zod', '@anthropic-ai/sdk', 'node:fs'].map((library): Violation => ({
+    title: `ai-ports -> ${library}`,
+    rule: 'ai-ports-no-library',
+    files: { 'packages/ai-ports/src/violation.ts': imports(library) },
+  })),
+  {
+    title: 'type-only import of a library in ai-ports',
+    rule: 'ai-ports-no-library',
+    files: {
+      'packages/ai-ports/src/violation.ts': "import type {} from 'yaml';\nexport {};\n",
+    },
+  },
   ...direction(
     'unlisted package -> db',
     'unlisted-package',
@@ -664,6 +677,7 @@ const allowed: [from: string, to: string][] = [
   ['modules/crm', 'packages/registry'],
   ['modules/crm', 'packages/audit'],
   ['packages/ai-core', 'packages/ai-ports'],
+  ['packages/ai-ports', 'packages/contracts'],
   ['packages/model-gateway', 'packages/config'],
   ['packages/runtime-fixture', 'packages/ai-ports'],
   ['packages/identity', 'packages/db'],

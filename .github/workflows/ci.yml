@@ -1,16 +1,16 @@
 # The PR gate. Check names are a contract with branch protection: `gate` (next and main) and
-# `promotion-guard` (main). See docs/process/CI_GATES.md.
+# `promotion-guard` (main). Pull requests only: a push to a task branch runs branch-push.yml, a
+# push to next or main runs post-merge.yml. See docs/process/CI_GATES.md.
 name: ci
 
 on:
   pull_request:
     branches: [next, main]
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: ['**']
 
-# A push run is never cancelled and never replaced in the queue: it may be the only run that sees a
-# commit. Only superseded pull request runs are cancelled.
+# Superseded pull request runs are cancelled. The push branches of this block, of the name of
+# `gate` and of DB_CHECK_BASE are unreachable without a push trigger; they keep one that is added
+# again from cancelling a run or publishing `gate`.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -69,17 +69,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The self-tests run the gates on this repository, which refuse a shallow clone.
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # The packages' tests; the root self-tests are ci-selftest's.
       - id: tests
-        run: bash scripts/ci/gate.sh test
+        run: bash scripts/ci/gate.sh test-packages
 
+  # The root self-tests, one job per shard of scripts/ci/suite-shards.ts.
   ci-selftest:
     name: ci-selftest
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [scans, gates]
+    env:
+      SELFTEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +94,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm run test:root
+      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"
 
   secret-scan:
     name: secret-scan
@@ -147,8 +154,14 @@ jobs:
     name: db-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One job per shard of scripts/ci/suite-shards.ts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [db-package, other-suites]
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

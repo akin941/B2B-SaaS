@@ -12,11 +12,13 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
+    "@aibos/ai-ports": "workspace:*",
     "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
     "@aibos/testing": "workspace:*",
-    "kysely": "0.29.10"
+    "kysely": "0.29.10",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/pg": "8.23.1",

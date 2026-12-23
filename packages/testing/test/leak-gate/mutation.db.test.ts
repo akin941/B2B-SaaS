@@ -19,7 +19,7 @@ import {
 import { runGlobalBehaviour, runPreLoginBehaviour } from '../../src/leak-gate/shared.ts';
 import { rowFactories, type RowFactories, type WritePrivilege } from '../../src/leak-gate/rows.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
-import { sharded } from './shard.ts';
+import { sharded } from '../shard.ts';
 
 /** With `tenant_id` for the column that says whose the row is: `of` puts in that of the table. */
 const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;

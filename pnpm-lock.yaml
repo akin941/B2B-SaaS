@@ -437,6 +437,9 @@ importers:
 
   poc/common:
     dependencies:
+      '@aibos/ai-ports':
+        specifier: workspace:*
+        version: link:../../packages/ai-ports
       '@aibos/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -452,6 +455,9 @@ importers:
       kysely:
         specifier: 0.29.10
         version: 0.29.10
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@types/pg':
         specifier: 8.23.1

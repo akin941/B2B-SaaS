@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { REQUIRED_JOBS, selftestJobProblems } from '../gate-contract.ts';
 import { LEAK_SHARDS } from '../leak-shards.ts';
+import { shardNames } from '../suite-shards.ts';
 import { root } from './helpers.ts';
 
 interface Step {
@@ -41,6 +43,7 @@ const CI = '.github/workflows/ci.yml';
 const SETUP = '.github/actions/setup/action.yml';
 const POST_MERGE = '.github/workflows/post-merge.yml';
 const NIGHTLY = '.github/workflows/nightly.yml';
+const BRANCH_PUSH = '.github/workflows/branch-push.yml';
 const GUARD_CONDITION = "github.event_name == 'pull_request' && github.base_ref == 'main'";
 const GUARD_ENV = {
   BASE_SHA: 'github.event.pull_request.base.sha',
@@ -67,8 +70,8 @@ const COMMANDS: Record<string, string> = {
   typecheck: 'bash scripts/ci/gate.sh typecheck',
   lint: 'bash scripts/ci/gate.sh lint format',
   boundaries: 'bash scripts/ci/gate.sh boundaries',
-  test: 'bash scripts/ci/gate.sh test',
-  'ci-selftest': 'pnpm run test:root',
+  test: 'bash scripts/ci/gate.sh test-packages',
+  'ci-selftest': 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
   'test-tamper': 'bash scripts/ci/gate.sh test-tamper',
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
@@ -156,7 +159,11 @@ const DATABASE_BASES: Record<string, string> = {
 function databaseJob(id: DatabaseJob, base: string): unknown {
   const env = { COMPOSE_PROJECT_NAME: 'aibos-ci' };
   const own = {
-    'db-tests': { 'timeout-minutes': 20, env },
+    'db-tests': {
+      'timeout-minutes': 20,
+      strategy: { 'fail-fast': false, matrix: { shard: shardNames('db-tests') } },
+      env: { ...env, DB_SHARD: '${{ matrix.shard }}' },
+    },
     'db-leak': {
       'timeout-minutes': 25,
       // A shard removed here would leave its files unrun with every job green.
@@ -182,11 +189,113 @@ function databaseJob(id: DatabaseJob, base: string): unknown {
 
 function databaseProblems(files: Files): string[] {
   return Object.entries(DATABASE_BASES).flatMap(([file, base]) => {
-    const doc = parse(files[file] ?? '') as Workflow;
+    const doc = parse(files[file] ?? '') as Workflow | null;
     return DATABASE_JOBS.filter(
-      (id) => !isDeepStrictEqual(doc.jobs[id], databaseJob(id, base)),
+      (id) => !isDeepStrictEqual(doc?.jobs[id], databaseJob(id, base)),
     ).map((id) => `${file} ${id}: database job shape`);
   });
+}
+
+const CHECKOUT_HISTORY = {
+  uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+  with: { 'fetch-depth': 0, 'persist-credentials': false },
+};
+
+/** A job of a push run that reads a range of commits, exactly, like the database jobs. */
+const rangeJob = (name: string, command: string, more: Step[] = [], env?: object): unknown => ({
+  name,
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 15,
+  ...(env === undefined ? {} : { env }),
+  steps: [
+    CHECKOUT_HISTORY,
+    { uses: './.github/actions/setup' },
+    { run: `bash scripts/ci/gate.sh ${command}` },
+    ...more,
+  ],
+});
+/** What the scan and the tamper check need to read what a push replaced. */
+const PUSHED = { BEFORE_SHA: '${{ github.event.before }}' };
+const SBOM_UPLOAD = {
+  uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+  with: { name: 'sbom', path: 'dist/sbom/ai-business-os.cdx.json', 'if-no-files-found': 'error' },
+};
+const RANGE_JOBS: [file: string, id: string, shape: unknown][] = [
+  [BRANCH_PUSH, 'secret-scan', rangeJob('secret-scan (branch push)', 'secret-scan', [], PUSHED)],
+  [POST_MERGE, 'secret-scan', rangeJob('secret-scan', 'secret-scan', [], PUSHED)],
+  [POST_MERGE, 'supply-chain', rangeJob('supply-chain', 'dependency-policy sbom', [SBOM_UPLOAD])],
+  [POST_MERGE, 'test-tamper', rangeJob('test-tamper', 'test-tamper', [], PUSHED)],
+];
+
+function rangeProblems(files: Files): string[] {
+  return RANGE_JOBS.filter(([file, id, shape]) => {
+    const job = (parse(files[file] ?? '') as Workflow | null)?.jobs[id];
+    return !isDeepStrictEqual(job, shape);
+  }).map(([file, id]) => `${file} ${id}: range job shape`);
+}
+
+/** The checks a command stands for; an unknown command stands for itself. */
+function checksOf(run: string): string[] {
+  const gate = /^bash scripts\/ci\/gate\.sh ([a-z -]+)$/.exec(run)?.[1];
+  if (gate !== undefined) return gate.split(' ');
+  const database = /^bash scripts\/ci\/db-integration\.sh (db-[a-z]+)$/.exec(run)?.[1];
+  if (database !== undefined) return [database];
+  // test-distribution.test.ts shows that run-tests runs the files of both.
+  if (run === 'node scripts/ci/run-tests.ts --out dist/test-reports') {
+    return ['test-packages', 'selftest'];
+  }
+  if (run === 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"') return ['selftest'];
+  return [run];
+}
+
+/** The checks of the steps that run whatever happened before. */
+const checksOfJobs = (jobs: (Job | undefined)[]): string[] =>
+  jobs.flatMap((job) =>
+    job?.if === undefined
+      ? (job?.steps ?? []).flatMap((step) =>
+          step.run === undefined || step.if !== undefined ? [] : checksOf(step.run),
+        )
+      : [],
+  );
+
+/** A push to next or main runs no ci.yml: what `gate` checks has to run in post-merge.yml. */
+function afterMergeProblems(files: Files): string[] {
+  const ci = (parse(files[CI] ?? '') as Workflow).jobs;
+  const merged = (parse(files[POST_MERGE] ?? '') as Workflow | null)?.jobs ?? {};
+  const after = checksOfJobs(Object.values(merged));
+  const needed = [ci['gate']?.needs ?? []].flat().filter((id) => id !== SHADOW);
+  return checksOfJobs(needed.map((id) => ci[id]))
+    .filter((check) => !after.includes(check))
+    .map((check) => `${POST_MERGE}: nothing runs "${check}" after a merge`);
+}
+
+/** The job of the root self-tests, exactly, like the database jobs. */
+const SELFTEST_JOB = {
+  name: 'ci-selftest',
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 15,
+  strategy: { 'fail-fast': false, matrix: { shard: shardNames('selftest') } },
+  env: { SELFTEST_SHARD: '${{ matrix.shard }}' },
+  steps: [
+    {
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      with: { 'fetch-depth': 0, 'persist-credentials': false },
+    },
+    { uses: './.github/actions/setup' },
+    { run: 'node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"' },
+  ],
+};
+
+/** Which jobs take a shard from their matrix; their shapes are exact. */
+const SHARDED = ['ci-selftest', 'db-tests', 'db-leak'];
+
+/** A shard variable anywhere else would narrow a run that claims to be whole. */
+function shardVariableProblems(file: string, doc: Workflow & { runs?: unknown }): string[] {
+  // A composite action has no jobs.
+  const all = doc.runs ? {} : doc.jobs;
+  const jobs = Object.entries(all).filter(([id]) => !SHARDED.includes(id));
+  const rest = JSON.stringify({ ...doc, jobs: Object.fromEntries(jobs) });
+  return /DB_SHARD|SELFTEST_SHARD/i.test(rest) ? [`${file}: a stray shard variable`] : [];
 }
 
 /**
@@ -267,8 +376,13 @@ const SELECTION_SCRIPTS = [
 function readerProblems(sources: Files): string[] {
   return Object.entries(sources)
     .filter(([file]) => !SELECTION_SCRIPTS.includes(file.replace('scripts/ci/', '')))
-    .filter(([, text]) =>
-      /select-targets|selection\.json|selection-record\.(ts|json)|--selection\b/.test(text),
+    .filter(([file, text]) =>
+      /select-targets|selection\.json|selection-record\.(ts|json)|--selection\b/.test(
+        // The list of the jobs `gate` needs names every job, this one too: that line alone.
+        file === 'scripts/ci/gate-contract.ts'
+          ? text.replace(/^ {2}'select-targets',$/m, '')
+          : text,
+      ),
     )
     .map(([file]) => `${file}: reads the selection`);
 }
@@ -302,12 +416,22 @@ const database = (base: string): Record<DatabaseJob, Expected> => {
     history: true,
   });
   return {
-    'db-tests': job('db-tests'),
+    'db-tests': job('db-tests', { DB_SHARD: '${{ matrix.shard }}' }),
     'db-leak': job('db-leak', { DB_SHARD: '${{ matrix.shard }}' }),
     'db-check': job('db-check', { DB_CHECK_BASE: base }),
   };
 };
+const SECRET_SCAN: Expected = {
+  runs: ['bash scripts/ci/gate.sh secret-scan'],
+  env: PUSHED,
+  history: true,
+};
 const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, Expected> }> = {
+  [BRANCH_PUSH]: {
+    on: { push: { 'branches-ignore': ['next', 'main'] } },
+    group: 'branch-push-${{ github.run_id }}',
+    jobs: { 'secret-scan': SECRET_SCAN },
+  },
   [POST_MERGE]: {
     on: { push: { branches: ['next', 'main'] } },
     group: 'post-merge-${{ github.run_id }}',
@@ -323,7 +447,17 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
         history: true,
       },
       ...database('${{ github.event.before }}'),
-      'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', ...DATABASE_JOBS] },
+      'secret-scan': SECRET_SCAN,
+      'supply-chain': { runs: ['bash scripts/ci/gate.sh dependency-policy sbom'], history: true },
+      'test-tamper': {
+        runs: ['bash scripts/ci/gate.sh test-tamper'],
+        env: PUSHED,
+        history: true,
+      },
+      'job-times': {
+        runs: [JOB_TIMES],
+        needs: ['static', 'tests', ...DATABASE_JOBS, 'secret-scan', 'supply-chain', 'test-tamper'],
+      },
     },
   },
   [NIGHTLY]: {
@@ -439,6 +573,7 @@ function problems(files: Files): string[] {
     // Only leak-shards.ts sets it, from DB_SHARD: anywhere else it would narrow a whole run.
     if (/LEAK_MUTATION_SHARD/i.test(text)) found.push(`${file}: names the mutation shard variable`);
     const doc = parse(text) as Workflow & { runs?: { steps: Step[] } };
+    found.push(...shardVariableProblems(file, doc));
     found.push(...shellProblems(file, doc));
     if (doc.runs) {
       stepsOf.push([file, doc.runs.steps]);
@@ -484,11 +619,9 @@ function problems(files: Files): string[] {
       branches: ['next', 'main'],
       types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'],
     },
-    push: { branches: ['**'] },
   });
   if (triggers !== expected) found.push('triggers');
 
-  // A push run that is cancelled or replaced in the queue is a commit nobody scanned.
   if (JSON.stringify(ci.concurrency) !== JSON.stringify(CONCURRENCY)) found.push('concurrency');
 
   const needs = ci.jobs['gate']?.needs ?? [];
@@ -530,6 +663,19 @@ function problems(files: Files): string[] {
   }
 
   found.push(...databaseProblems(files));
+  // A deleted workflow breaks no rule of its own.
+  for (const file of Object.keys(TIERS)) {
+    if (files[file] === undefined) found.push(`${file}: missing`);
+  }
+  found.push(...rangeProblems(files), ...afterMergeProblems(files));
+  // What the aggregator holds by itself, kept in step with ci.yml here.
+  if (!isDeepStrictEqual([...needs].sort(), [...REQUIRED_JOBS].sort())) {
+    found.push('gate.needs: not the list of the aggregator');
+  }
+  found.push(...selftestJobProblems(files[CI] ?? '', shardNames('selftest')));
+  if (!isDeepStrictEqual(ci.jobs['ci-selftest'], SELFTEST_JOB)) {
+    found.push('ci-selftest: shard job shape');
+  }
 
   const gate = ci.jobs['gate'];
   if (gate?.if !== 'always()') found.push('gate: must run always()');
@@ -612,7 +758,9 @@ function broken(file: string, from: string | RegExp, to: string): Files {
 
 describe('workflow structure', () => {
   it('finds no problem in the real workflows', () => {
-    expect(Object.keys(real)).toEqual(expect.arrayContaining([SETUP, CI, POST_MERGE, NIGHTLY]));
+    expect(Object.keys(real)).toEqual(
+      expect.arrayContaining([SETUP, CI, BRANCH_PUSH, POST_MERGE, NIGHTLY]),
+    );
     expect(problems(real)).toEqual([]);
   });
 
@@ -634,8 +782,8 @@ describe('workflow structure', () => {
     [
       'pull_request_target',
       CI,
-      '  push:\n',
-      '  pull_request_target:\n  push:\n',
+      '  pull_request:\n',
+      '  pull_request_target:\n  pull_request:\n',
       'pull_request_target',
     ],
     [
@@ -663,7 +811,7 @@ describe('workflow structure', () => {
     [
       'event data inside run',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: echo "${{ github.event.pull_request.title }}"',
       'expression inside run',
     ],
@@ -683,7 +831,13 @@ describe('workflow structure', () => {
       '    name: lint\n    if: false\n',
       'lint: conditional',
     ],
-    ['a hollow job', CI, 'run: bash scripts/ci/gate.sh test', "run: 'true'", 'test: command'],
+    [
+      'a hollow job',
+      CI,
+      'run: bash scripts/ci/gate.sh test-packages',
+      "run: 'true'",
+      'test: command',
+    ],
     ['a push run named gate', CI, "|| 'gate (push)'", "|| 'gate'", 'gate: check name'],
     [
       'a guard name on other runs',
@@ -940,14 +1094,14 @@ describe('workflow structure', () => {
     [
       'shards that cancel each other',
       CI,
-      'fail-fast: false',
+      /( {2}db-leak:\n {4}name: [\s\S]*?)fail-fast: false/,
       'fail-fast: true',
       'ci.yml db-leak: database job shape',
     ],
     [
       'a shard that the job does not pass on',
       CI,
-      'DB_SHARD: ${{ matrix.shard }}',
+      /( {2}db-leak:\n {4}name: [\s\S]*?)DB_SHARD: \$\{\{ matrix\.shard \}\}/,
       'DB_SHARD: mutation-1',
       'ci.yml db-leak: database job shape',
     ],
@@ -957,6 +1111,91 @@ describe('workflow structure', () => {
       'run: bash scripts/ci/db-integration.sh db-leak\n',
       'run: bash scripts/ci/db-integration.sh db-leak\n        env:\n          DB_SHARD: mutation-1\n',
       'ci.yml db-leak: database job shape',
+    ],
+    [
+      'the self-tests dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)ci-selftest, /,
+      '',
+      'ci-selftest: missing from gate.needs',
+    ],
+    [
+      'a self-test shard removed',
+      CI,
+      'shard: [scans, gates]',
+      'shard: [gates]',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'a self-test shard added',
+      CI,
+      'shard: [scans, gates]',
+      'shard: [scans, gates, more]',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'self-test shards that cancel each other',
+      CI,
+      /( {2}ci-selftest:\n[\s\S]*?)fail-fast: false/,
+      'fail-fast: true',
+      'ci-selftest: shard job shape',
+    ],
+    [
+      'a self-test shard the job does not pass on',
+      CI,
+      'SELFTEST_SHARD: ${{ matrix.shard }}',
+      'SELFTEST_SHARD: gates',
+      'ci-selftest: shard job shape',
+    ],
+    ['a database shard removed', CI, 'db-package, ', '', 'ci.yml db-tests: database job shape'],
+    [
+      'a database shard removed after a merge',
+      POST_MERGE,
+      ', other-suites]',
+      ']',
+      'post-merge.yml db-tests: database job shape',
+    ],
+    [
+      'a database shard added at night',
+      NIGHTLY,
+      'other-suites]',
+      'other-suites, more]',
+      'nightly.yml db-tests: database job shape',
+    ],
+    [
+      'a shard variable for every job',
+      CI,
+      "PROMPT: '0'",
+      "PROMPT: '0'\n  DB_SHARD: db-package",
+      'ci.yml: a stray shard variable',
+    ],
+    [
+      'a shard variable on another job',
+      CI,
+      '    name: test\n',
+      '    name: test\n    env:\n      SELFTEST_SHARD: gates\n',
+      'ci.yml: a stray shard variable',
+    ],
+    [
+      'a shard variable on a later tier',
+      NIGHTLY,
+      '  stability:\n    name: stability\n',
+      '  stability:\n    name: stability\n    strategy:\n      matrix:\n        DB_SHARD: [x]\n',
+      'nightly.yml: a stray shard variable',
+    ],
+    [
+      'a needed job the aggregator does not list',
+      CI,
+      /( {2}gate:\n[\s\S]*?)select-targets\]/,
+      'select-targets, extra]',
+      'gate.needs: not the list of the aggregator',
+    ],
+    [
+      'a self-test step the aggregator does not expect',
+      CI,
+      'selftest "$SELFTEST_SHARD"',
+      'selftest "$SELFTEST_SHARD" || true',
+      'ci.yml: the ci-selftest job differs',
     ],
     ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
     [
@@ -1131,21 +1370,21 @@ describe('workflow structure', () => {
     [
       'a selection handed on through the outputs',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: node scripts/ci/select-targets.ts --ci >> "$GITHUB_OUTPUT"',
       'ci-selftest: hands the selection on',
     ],
     [
       'a selection handed on through the environment',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: cat dist/selection.json >> "$GITHUB_ENV"',
       'ci-selftest: hands the selection on',
     ],
     [
       'another job that runs the selection',
       CI,
-      'run: pnpm run test:root',
+      'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
       'run: node scripts/ci/select-targets.ts --ci',
       'ci-selftest: runs the selection',
     ],
@@ -1272,8 +1511,8 @@ describe('workflow structure', () => {
     [
       'a command fed by the selection',
       CI,
-      'run: bash scripts/ci/gate.sh test\n',
-      "run: bash scripts/ci/gate.sh test\n        env:\n          ONLY: ${{ needs['select-targets'].outputs.packages }}\n",
+      'run: bash scripts/ci/gate.sh test-packages\n',
+      "run: bash scripts/ci/gate.sh test-packages\n        env:\n          ONLY: ${{ needs['select-targets'].outputs.packages }}\n",
       'test: depends on the shadow selection',
     ],
     [
@@ -1293,8 +1532,8 @@ describe('workflow structure', () => {
     [
       'a job that downloads the selection',
       CI,
-      '      - run: pnpm run test:root\n',
-      `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      '      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n',
+      `      - uses: actions/download-artifact@${'a'.repeat(40)}\n      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n`,
       'ci.yml ci-selftest: downloads an artifact',
     ],
     [
@@ -1307,8 +1546,8 @@ describe('workflow structure', () => {
     [
       'a cache written by a pull request',
       CI,
-      '      - run: pnpm run test:root\n',
-      `      - uses: actions/cache@${'a'.repeat(40)}\n      - run: pnpm run test:root\n`,
+      '      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n',
+      `      - uses: actions/cache@${'a'.repeat(40)}\n      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"\n`,
       'writes a cache',
     ],
     [
@@ -1415,8 +1654,8 @@ describe('workflow structure', () => {
     [
       'database shards missing from the timing record',
       POST_MERGE,
-      'db-leak, db-check]',
-      'db-check]',
+      'db-leak, db-check, ',
+      'db-check, ',
       'job-times: needs',
     ],
     [
@@ -1454,8 +1693,174 @@ describe('workflow structure', () => {
       'run: echo LEAK_MUTATION_SHARD=1/4 >> "$GITHUB_ENV"',
       'post-merge.yml: names the mutation shard variable',
     ],
+    [
+      'a push trigger back on the gate',
+      CI,
+      'unlabeled]\n',
+      "unlabeled]\n  push:\n    branches: ['**']\n",
+      'triggers',
+    ],
+    [
+      'a task branch push without the secret scan',
+      BRANCH_PUSH,
+      'run: bash scripts/ci/gate.sh secret-scan',
+      "run: 'true'",
+      'branch-push.yml secret-scan: commands',
+    ],
+    [
+      'a task branch push that leaves branches out',
+      BRANCH_PUSH,
+      '[next, main]',
+      "[next, main, 'task/**']",
+      'branch-push.yml: triggers',
+    ],
+    [
+      'a shallow scan of a task branch',
+      BRANCH_PUSH,
+      /fetch-depth: 0/,
+      'fetch-depth: 1',
+      'branch-push.yml secret-scan: history',
+    ],
+    [
+      'a scan of a task branch without the previous head',
+      BRANCH_PUSH,
+      'BEFORE_SHA: ${{ github.event.before }}',
+      "BEFORE_SHA: ''",
+      'branch-push.yml secret-scan: env',
+    ],
+    [
+      'a scan of a task branch with another ref',
+      BRANCH_PUSH,
+      'fetch-depth: 0\n',
+      'fetch-depth: 0\n          ref: next\n',
+      'branch-push.yml secret-scan: range job shape',
+    ],
+    [
+      'a skippable scan of a task branch',
+      BRANCH_PUSH,
+      '  secret-scan:\n',
+      '  secret-scan:\n    if: false\n',
+      'branch-push.yml secret-scan: condition',
+    ],
+    [
+      'a task branch run named gate',
+      BRANCH_PUSH,
+      'name: secret-scan (branch push)',
+      'name: gate',
+      'branch-push.yml secret-scan: reuses a required check name',
+    ],
+    [
+      'a task branch job called gate',
+      BRANCH_PUSH,
+      '  secret-scan:\n',
+      '  gate:\n',
+      'branch-push.yml gate: reuses a required check name',
+    ],
+    [
+      'a task branch run with a computed name',
+      BRANCH_PUSH,
+      'name: secret-scan (branch push)',
+      "name: ${{ 'gate' }}",
+      'branch-push.yml secret-scan: computed name',
+    ],
+    [
+      'a task branch run in the queue of the pull request runs',
+      BRANCH_PUSH,
+      'group: branch-push-${{ github.run_id }}',
+      'group: ci-pull_request-${{ github.ref }}',
+      'branch-push.yml: concurrency',
+    ],
+    [
+      'a cancellable task branch run',
+      BRANCH_PUSH,
+      'cancel-in-progress: false',
+      'cancel-in-progress: true',
+      'branch-push.yml: concurrency',
+    ],
+    [
+      'no secret scan after a merge',
+      POST_MERGE,
+      / {2}secret-scan:\n[\s\S]*?gate\.sh secret-scan\n/,
+      '',
+      'post-merge.yml: nothing runs "secret-scan" after a merge',
+    ],
+    [
+      'no dependency policy after a merge',
+      POST_MERGE,
+      'gate.sh dependency-policy sbom',
+      'gate.sh sbom',
+      'post-merge.yml: nothing runs "dependency-policy" after a merge',
+    ],
+    [
+      'no SBOM after a merge',
+      POST_MERGE,
+      'gate.sh dependency-policy sbom',
+      'gate.sh dependency-policy',
+      'post-merge.yml: nothing runs "sbom" after a merge',
+    ],
+    [
+      'no test-tamper check after a merge',
+      POST_MERGE,
+      'run: bash scripts/ci/gate.sh test-tamper',
+      "run: 'true'",
+      'post-merge.yml: nothing runs "test-tamper" after a merge',
+    ],
+    [
+      'no generated-file boundaries after a merge',
+      POST_MERGE,
+      'typecheck lint format boundaries',
+      'typecheck lint format',
+      'post-merge.yml: nothing runs "boundaries" after a merge',
+    ],
+    [
+      'a check of the gate that no run repeats after a merge',
+      CI,
+      'run: bash scripts/ci/gate.sh typecheck\n',
+      'run: bash scripts/ci/gate.sh typecheck\n      - run: node scripts/ci/new-check.ts\n',
+      'post-merge.yml: nothing runs "node scripts/ci/new-check.ts" after a merge',
+    ],
+    [
+      'a skippable secret scan after a merge',
+      POST_MERGE,
+      '  secret-scan:\n',
+      '  secret-scan:\n    if: false\n',
+      'post-merge.yml: nothing runs "secret-scan" after a merge',
+    ],
+    [
+      'a tamper check after a merge without the previous head',
+      POST_MERGE,
+      /( {2}test-tamper:[\s\S]*?)BEFORE_SHA: \$\{\{ github\.event\.before \}\}/,
+      "BEFORE_SHA: ''",
+      'post-merge.yml test-tamper: env',
+    ],
+    [
+      'a shallow tamper check after a merge',
+      POST_MERGE,
+      /( {2}test-tamper:[\s\S]*?)fetch-depth: 0/,
+      'fetch-depth: 1',
+      'post-merge.yml test-tamper: history',
+    ],
+    [
+      'an SBOM that is not uploaded after a merge',
+      POST_MERGE,
+      'if-no-files-found: error',
+      'if-no-files-found: ignore',
+      'post-merge.yml supply-chain: range job shape',
+    ],
+    [
+      'a skippable secret scan in the gate',
+      CI,
+      '    name: secret-scan\n',
+      "    name: secret-scan\n    if: github.event_name == 'push'\n",
+      'secret-scan: conditional',
+    ],
   ])('rejects %s', (_, file, from, to, message) => {
     expect(problems(broken(file, from, to)).join('\n')).toContain(message);
+  });
+
+  it.each([BRANCH_PUSH, POST_MERGE, NIGHTLY])('rejects a repository without %s', (file) => {
+    const rest = Object.fromEntries(Object.entries(real).filter(([name]) => name !== file));
+    expect(problems(rest)).toContain(`${file}: missing`);
   });
 
   const sources: Files = Object.fromEntries(

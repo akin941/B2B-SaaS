@@ -1,6 +1,31 @@
 # CI Kapıları
 
-İş akışı: `.github/workflows/ci.yml`. Her `pull_request` (hedef `next` veya `main`) ve her `push` için koşar. `push` koşumları iptal edilmez ve sırada birbirinin yerini almaz (bir commit'i gören tek koşum olabilir); yalnız eskiyen PR koşumları iptal edilir.
+İş akışı: `.github/workflows/ci.yml`. Yalnız `pull_request` (hedef `next` veya `main`) için koşar; `push`'ta koşan iş akışları ayrıdır ([Hangi olay ne koşar](#hangi-olay-ne-koşar)). Yalnız eskiyen PR koşumları iptal edilir.
+
+## Hangi olay ne koşar
+
+Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR koşumunda, birleştikten sonra merge sonrası koşumda.
+
+| Olay | İş akışı | İşler |
+|---|---|---|
+| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (2), `db-leak` (5), `db-check`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
+| görev dalına `push` (`next` ve `main` dışındaki her dal) | `branch-push.yml` | yalnız `secret-scan (branch push)` |
+| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (2), `db-leak` (5), `db-check`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
+| gecelik | `nightly.yml` | `static`, `db-tests` (2), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
+
+- **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
+- **Görev dalında yalnız sır taraması:** depo herkese açıktır; sızan değer PR açılınca değil **push anında** yayımlanmıştır. Tarama aralığı eskisiyle aynıdır (`next` ile ortak atadan itibaren; force-push'un değiştirdiği commit'ler `github.event.before` klonda varsa onunla). İş adı bilerek farklıdır ve hiçbir koşu `gate` adını taşımaz; kendi eşzamanlılık grubu vardır, PR koşumunu iptal edemez ve yerine geçemez.
+- **PR'ı olmayan dal ne almaz:** tip, lint, format, sınır, testler, veritabanı işleri, `test-tamper`, bağımlılık politikası ve SBOM koşmaz. Geri bildirim için (taslak da olsa) PR açılır ya da yerelde `pnpm gate` koşulur. `next` ve `main` dışında bir dala açılan PR da `ci.yml`'yi başlatmaz.
+- **Merge sonrası:** eskiden `next`/`main` push'unda yalnız `ci.yml`'nin yaptığı üç denetim (bütün geçmişin sır taraması, push aralığının `test-tamper`'ı, bağımlılık politikası ve SBOM) `post-merge.yml`'dedir; geri kalanı orada zaten koşuyordu. `ci.yml`'nin `push` koşumundaki `select-targets` ve `selection-record` kayıtları (PR olmadığı için bir şey seçmiyorlardı) artık üretilmez. Yapı testi, `gate.needs` içindeki her denetimin (gölge `select-targets` dışında) `post-merge.yml`'de de koştuğunu zorlar.
+
+**Ölçülen süreler (H-16, PR #23'ün ilk koşumu, 2026-12-23; tek koşum):**
+
+| Koşum | Süre | En uzun kuyruk beklemesi |
+|---|---|---|
+| PR koşumu (`ci.yml`, 21 iş) | 7 dk 57 s (en uzun iş 328 s) | yaklaşık 3 dk |
+| dal push'u (`branch-push.yml`) | 38 s | yok |
+
+Bu koşum hızlanmayı henüz göstermez: aynı anda `next`'e yapılan bir birleşme, eski düzenle iki tam koşum daha başlatmıştı ve işler yine onlarla yarıştı. Kazanç koşu sayısındadır: bir PR gönderimi ve bir birleşme artık ikişer değil birer tam koşum başlatır.
 
 ## Branch protection'ın isteyeceği durum kontrolleri
 
@@ -13,21 +38,42 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests`, `db-leak` (her parçası) ve `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test` (paketlerin testleri), `ci-selftest` (kök öz testleri, iki parça; [Testlerin işlere dağılımı](#testlerin-işlere-dağılımı)), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests` ve `db-leak` (her parçaları) ile `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`ci-selftest`, `db-tests`, `db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
 
 **Zorunlu kontrol yalnız `gate`'tir** (`main`'de ayrıca `promotion-guard`). İş ve parça adları (`db-leak (mutation-1)` …) zorunlu kontrol yapılmaz: parça sayısı değişir.
 
-`push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
+`ci.yml`'nin `push` tetikleyicisi yoktur ve yapı testi eklenmesini reddeder. İşin adındaki `gate (push)` kolu yedektir: bir `push` koşumu dalı sınar, birleşme sonucunu değil, ve PR'ın `gate` kontrolünün yerine geçmemelidir.
+
+## Testlerin işlere dağılımı
+
+Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini koşar.
+
+| İş | Komut | Dosyalar |
+|---|---|---|
+| `test` | `gate.sh test-packages` → `pnpm test:packages` (`turbo run test`) | her workspace paketinin birim testleri |
+| `ci-selftest (scans)` | `suite-shards.ts selftest scans` | `pnpm test:root`'un `suite-shards.ts`'te adı yazılı ağır dosyaları: `dependency-policy`, `promotion-guard`, `secret-scan`, `test-tamper` |
+| `ci-selftest (gates)` | `suite-shards.ts selftest gates` | `pnpm test:root`'un **geri kalan her dosyası** (yeni dosya buraya kendiliğinden düşer) |
+| `db-tests (db-package)` | `suite-shards.ts db-tests db-package` | `test:db` zincirinin `@aibos/db` komutu |
+| `db-tests (other-suites)` | `suite-shards.ts db-tests other-suites` | `test:db` zincirinin **geri kalan her komutu** (yeni paket buraya düşer) |
+| `db-leak (…)` | `leak-shards.ts <parça>` | `packages/testing/test/leak-gate/` ([parçalar](#sızıntı-kapısının-parçaları)) |
+
+- Yereldeki `pnpm test` ve `pnpm gate` değişmez: `test` = `test:packages` + `//#test:root` (test zorlar).
+- Kök betikler (`test:root`, `test:db`) tek tanım olmayı sürdürür; `suite-shards.ts` listeyi onlardan okur. Koşmadan önce parçaların birleşimini parçalanmamış kümeyle karşılaştırır: eksik, tekrarlı, silinmiş ama hâlâ adı yazılı dosya veya komut ve boş parça kırmızıdır (çıkış 2); bilinmeyen parça adı da. Birleşim kanıtı `leak-shards.ts` ile ortaktır (`scripts/ci/shards.ts`).
+- `scripts/ci/__tests__/test-distribution.test.ts`, iş akışı dosyalarındaki komutlardan hareketle Vitest'e her işin dosyalarını listeletir: hiçbir işin koşmadığı ya da iki işin koştuğu dosya kırmızıdır. `leak-gate/` altındaki veritabanı istemeyen bir testi hem `test` hem `db-leak` koşar: parça listesine yazılmamışsa `leak-shards` denetimi, yazılmışsa bu test kırmızıdır. Yeri `packages/testing/test/`'tir (mutation dağıtım kodu `shard.ts` de oradadır: sızıntı kapısının dışından içine import yasaktır).
+- **Bölmeyi koruyan denetimler, koruduğu parçaların dışında da durur** (`scripts/ci/gate-contract.ts`): her `ci-selftest` parçası, `ci.yml`'deki `ci-selftest` işi beklenenden (matrix = parça adları, komut ve adımlar) farklıysa test koşmadan kırmızıdır; `gate`'in birleştiricisi (`aggregate-gate.ts`) aynı denetimi yapar (iş silinse ya da adımı boşaltılsa bile) ve zorunlu işlerin kapalı listesini tutar: listedeki bir iş `needs`'te yoksa veya `needs`'te listede olmayan bir iş varsa kırmızıdır. İşe ya da listeye dokunan değişiklik `gate-contract.ts`'i de değiştirir. **Açık kalan:** `gate` işinin kendisini ya da iş akışının geneline etki eden çalıştırma ayarlarını (`defaults`, `run-name` gibi) değiştiren her `ci.yml` düzenlemesi; `ci.yml`'yi ve birleştiriciyi (veya `gate-contract.ts`'i) birlikte değiştiren düzenleme. Denetim metin karşılaştırmasıdır, bilerek kurulmuş bir aldatmayı durdurmaz. Bunların hepsi kapı dosyasıdır ve kritik inceleme ile terfide owner onayı ister.
+- `selection-record` kök testlerin sonucunu `ci-selftest` işinden alır.
+- Merge sonrası `tests` işi ve gecelik `stability` paketleri ve kök testleri `run-tests.ts` ile parçasız koşar. Gecelik `stability` her şeyi bilerek üç kez tekrarlar; "tam bir kez" kuralı orada yanındaki işler için geçerlidir.
 
 ## Katmanlar
 
 | Katman | İş akışı | Ne zaman | Ne koşar |
 |---|---|---|---|
-| PR kapısı | `ci.yml` | her PR ve push | tam paket (`gate`), ayrıca gölge `select-targets` |
-| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check` (PR kapısıyla aynı işler), `job-times` |
+| PR kapısı | `ci.yml` | her PR | tam paket (`gate`), ayrıca gölge `select-targets` |
+| Dal push'u | `branch-push.yml` | `next` ve `main` dışındaki her dala push; iptal edilmez | `secret-scan` |
+| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check` (PR kapısıyla aynı işler), `secret-scan` (bütün geçmiş), `supply-chain` (politika ve SBOM), `test-tamper` (push aralığı), `job-times` |
 | Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
 
-Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
+Dal push'u, merge sonrası ve gecelik katmanlar zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 
 **Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. Veritabanı işleri yalnız `db-integration.sh` koşar; neyin çalıştığının tek tanımı `gate.sh`'nin `db` adımı ve onun üç parçasıdır (`test:db`, `test:leak`, `db:check`). Gecelik `stability` aynı iki veritabanı betiğini parçalamadan üç kez tekrarlar. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
 
@@ -47,7 +93,7 @@ Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz
 
 **Kaçak (escape) okuma.** Merge sonrası `tests` ve gecelik `stability` işleri kırmızı olunca `scripts/ci/measure-escape.ts`, kırılan test dosyalarından **seçimde olmayanları** iş özetine yazar. Bir kaçak, bir kuralın ya da bağımlılık grafiğinin hatasıdır ve düzeltilmeden kapanmaz. Merge sonrasında seçim o push'un farkından (`github.event.before..sha`), gecelik koşumda son commit'ten (`HEAD~1..HEAD`) hesaplanır: gecelikte daha eski bir değişikliğin bozduğu test de kaçak görünebilir; o PR'ın `selection` artifact'iyle karşılaştırın. Veritabanı testleri her zaman koşan pakettedir, kaçak sayılmaz.
 
-**Kaydın toplanması (`selection-record`).** `ci.yml`'deki bu iş **her** koşumda (iptal edilenler hariç) küçük bir JSON kaydını `selection-record` artifact'ine ve iş özetine yazar: `mode` (`full`, `targeted`; hesaplanamadıysa veya PR değilse `unknown`), tetiklenen kurallar, seçilen paketler, başarısız işler, başarısız paketler ve `escape`: `yes` (hedefli koşum, kırılanı koşmazdı), `no`, `not-measurable` (söylenemiyor: typecheck, lint veya sınır denetimi kırmızı, iş atlanmış ya da `test` başarısız paket adlandıramadan kırılmış). `test` işinin başarısız paketleri `turbo --summarize` özetinden gelir (sonuç yazmadan çöken paket dahil). İş `gate.needs` içinde değildir ve hiçbir iş ona bağlı değildir: hiçbir sonuç bu kayda dayanmaz. Sayımı sonraki bir görev yapar.
+**Kaydın toplanması (`selection-record`).** `ci.yml`'deki bu iş **her** PR koşumunda (iptal edilenler hariç) küçük bir JSON kaydını `selection-record` artifact'ine ve iş özetine yazar: `mode` (`full`, `targeted`; hesaplanamadıysa veya PR değilse `unknown`), tetiklenen kurallar, seçilen paketler, başarısız işler, başarısız paketler ve `escape`: `yes` (hedefli koşum, kırılanı koşmazdı), `no`, `not-measurable` (söylenemiyor: typecheck, lint veya sınır denetimi kırmızı, iş atlanmış ya da `test` başarısız paket adlandıramadan kırılmış). `test` işinin başarısız paketleri `turbo --summarize` özetinden gelir (sonuç yazmadan çöken paket dahil). İş `gate.needs` içinde değildir ve hiçbir iş ona bağlı değildir: hiçbir sonuç bu kayda dayanmaz. Sayımı sonraki bir görev yapar.
 
 **Ölçülemeyen koşum.** `measure-escape`, hiçbir başarısız test bırakmadan kırılan bir paketi veya paketi `not measurable` olarak yazar ve sayar; bu koşum "kaçak yok" sayılmaz. Orada yalnız test başarısızlıkları ölçülür: typecheck, lint, format, sınır ve `build` hataları, veritabanı işleri ve migration denetimi ölçülmez.
 
@@ -73,21 +119,22 @@ Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo
 
 | İş | Koştuğu | Kapsadığı dosyalar | Zaman sınırı |
 |---|---|---|---|
-| `db-tests` | `pnpm test:db` | `packages/db`, `packages/platform`, `packages/identity`, `apps/server`, `scripts/` ve `poc/` altındaki `*.db.test.ts` | 20 dk |
+| `db-tests (db-package)` | `pnpm test:db` zincirinin `@aibos/db` komutu | `packages/db` altındaki `*.db.test.ts` | 20 dk |
+| `db-tests (other-suites)` | zincirin diğer komutları | diğer paketlerin, `scripts/` ve `poc/` altının `*.db.test.ts` dosyaları | 20 dk |
 | `db-leak (mutation-1)` … `(mutation-4)` | `pnpm test:leak` yalnız `mutation.db.test.ts`, `LEAK_MUTATION_SHARD=1/4` … `4/4` | o dosyanın durumlarının dörtte biri | 25 dk |
 | `db-leak (catalog-and-behaviour)` | `pnpm test:leak`, mutation dışındaki dosyalar | `test/leak-gate/` altındaki diğer bütün `*.test.ts` | 25 dk |
 | `db-check` | `pnpm db:check --base <taban>` | migration'lar | 10 dk |
 
-Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compose veritabanını `-ci` ile biten bir projede kendisi için başlatır, `gate.sh`'nin aynı adlı adımını koşar, hata olursa container loglarını basar, her durumda ortamı siler. Argümansız betik `db` adımının tamamını koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar, `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`). `db-tests`, `db-leak` ve `db-check` adımlarının komutları birlikte `db` adımınınkilere eşittir (`gate.test.ts`). `ci.yml`, `post-merge.yml` ve `nightly.yml` aynı üç işi taşır; yapı testi her birini **bütünüyle** (adım, matrix, sınır, değişken) karşılaştırır, tek fark `db:check` tabanıdır. Hiçbir veritabanı işi yol koşulu, `if` veya `continue-on-error` taşımaz.
+Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compose veritabanını `-ci` ile biten bir projede kendisi için başlatır, `gate.sh`'nin aynı adlı adımını koşar, hata olursa container loglarını basar, her durumda ortamı siler. `db-tests` ve `db-leak` adımları `DB_SHARD` varsa yalnız o parçayı koşar; `db` adımı onu hiç okumaz. Argümansız betik `db` adımının tamamını koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar, `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`). `db-tests`, `db-leak` ve `db-check` adımlarının komutları birlikte `db` adımınınkilere eşittir (`gate.test.ts`). `ci.yml`, `post-merge.yml` ve `nightly.yml` aynı üç işi taşır; yapı testi her birini **bütünüyle** (adım, matrix, sınır, değişken) karşılaştırır, tek fark `db:check` tabanıdır. Hiçbir veritabanı işi yol koşulu, `if` veya `continue-on-error` taşımaz.
 
-**`db:check` tabanı:** PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+**`db:check` tabanı:** PR'da hedef dal; `next` veya `main`'e `push` sonrasında (`post-merge.yml`) push'tan önceki commit (`github.event.before`, çözülemezse hata); yerelde `origin/next`. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
 ### Sızıntı kapısının parçaları
 
 `scripts/ci/leak-shards.ts` her parçayı adlandırır; matrix bu adların tamamıdır. İki düzeyde bölünür:
 
 - **Dosya:** her dosya adıyla yazılır, kalıp yoktur. Parça koşmadan önce listeler, filtresiz `pnpm test:leak`'in Vitest'e göre topladığı dosyalarla karşılaştırılır; eksik, fazla, tekrarlı veya bilinmeyen dosya her parçayı kırmızı yapar (çıkış 2). Yeni bir sızıntı kapısı testi bir listeye yazılmadan hiçbir PR yeşil olmaz.
-- **Durum (yalnız mutation):** `LEAK_MUTATION_SHARD=i/n` durumları (tablo, grup, ad) anahtarına göre sırayla dağıtır (`packages/testing/test/leak-gate/shard.ts`), koşum sırasına göre değil. Değişken **yoksa her şey koşar** (yereldeki varsayılan); boş, bozuk, aralık dışı veya `n`'si 4'ten farklı (`MUTATION_PARTS`, `shard.ts`) değer hatadır. Bütün paketi koşması gereken her giriş değişkeni kendisi siler: kök `test:leak` betiği (`env -u`), `run-tests.ts` (gecelik `stability`) ve `gate.sh`; bu yüzden shard işi Vitest'i aynı yapılandırmayla doğrudan çağırır (`leak-shards.ts`). Yapı testi değişkenin adını hiçbir iş akışı dosyasında kabul etmez. Parçalı koşumun son satırı `PARTIAL: mutation shard i of n, K of N cases` olur (`partial-reporter.ts`). Dosyanın son testi ("her kontrol bir kırıkla kırmızıya döndü") değişmeden **1. parçada** koşar: her kontrolü birlikte bildiren birkaç durum, durumların beklentilerinden seçilip 1. parçaya verilir. Seçim yetmezse 1. parça kırmızıdır.
+- **Durum (yalnız mutation):** `LEAK_MUTATION_SHARD=i/n` durumları (tablo, grup, ad) anahtarına göre sırayla dağıtır (`packages/testing/test/shard.ts`), koşum sırasına göre değil. Değişken **yoksa her şey koşar** (yereldeki varsayılan); boş, bozuk, aralık dışı veya `n`'si 4'ten farklı (`MUTATION_PARTS`, `shard.ts`) değer hatadır. Bütün paketi koşması gereken her giriş değişkeni kendisi siler: kök `test:leak` betiği (`env -u`), `run-tests.ts` (gecelik `stability`) ve `gate.sh`; bu yüzden shard işi Vitest'i aynı yapılandırmayla doğrudan çağırır (`leak-shards.ts`). Yapı testi değişkenin adını hiçbir iş akışı dosyasında kabul etmez. Parçalı koşumun son satırı `PARTIAL: mutation shard i of n, K of N cases` olur (`partial-reporter.ts`). Dosyanın son testi ("her kontrol bir kırıkla kırmızıya döndü") değişmeden **1. parçada** koşar: her kontrolü birlikte bildiren birkaç durum, durumların beklentilerinden seçilip 1. parçaya verilir. Seçim yetmezse 1. parça kırmızıdır.
 - **Tamlık testi** (`scripts/ci/__tests__/leak-mutation-shards.test.ts`, veritabanısız): gerçek mutation dosyasının durumlarını Vitest'e listeletir (yalnız veritabanını açan modül yerine `test/leak-gate/listing/` konur) ve dört parçanın birleşiminin tam listeye eşit olduğunu, hiçbir durumun iki kez olmadığını doğrular. Dosya listesi için aynısı `leak-shards.test.ts`'tedir; matrix'ten eksilen parça `workflow.test.ts`'te kırmızıdır.
 
 **Parça sayısını değiştirmek:** `leak-shards.ts` içindeki `MUTATION_SHARDS`, `shard.ts` içindeki `MUTATION_PARTS` ve üç iş akışındaki matrix birlikte değişir.
@@ -104,8 +151,12 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 |---|---|
 | `db-leak` mutation parçalarının en uzunu **8 dakikayı** geçer | `MUTATION_SHARDS` artırılır |
 | `db-leak (catalog-and-behaviour)` 8 dakikayı geçer | en uzun dosya (`gate.db.test.ts`) ayrı parça olur |
-| `db-tests` 8 dakikayı geçer | paket bazında parçalanır, aynı tamlık testiyle |
+| `db-tests` parçalarından biri 8 dakikayı geçer | `suite-shards.ts`'te yeni adlı parça (bir `test:db` komutu daha ayrılır); `db-package` büyürse `@aibos/db` dosya bazında bölünür |
+| `ci-selftest` parçalarından biri 8 dakikayı geçer | `suite-shards.ts`'te üçüncü parça ya da ağır dosyalar yeniden dağıtılır; tek dosya (`boundaries.test.ts`) tek başına sınıra yaklaşırsa dosya bölünür |
+| `test` 8 dakikayı geçer | paket testleri paket bazında parçalanır, aynı tamlık testiyle |
 | en yavaş mutation durumu **80 s**'yi (sınırın üçte biri) geçer veya bir durum zaman aşımına uğrar | `CASE_TIMEOUT` = ölçülen en yavaşın 3 katı; ölçüm buraya yazılır |
+
+Yeni adlı parça eklerken üç iş akışındaki matrix (`ci-selftest` yalnız `ci.yml`'de) birlikte değişir; yapı testi uyuşmazlığı yakalar.
 
 **Gecelik `stability`:** veritabanı paketlerini art arda üç kez koşar ve büyük olasılıkla 45 dakikalık sınırını aşar. Yeşil değil **kırmızı** biter. Gecelik zamanlama açılmadan önce kendi görevini alır (varsayılan dal henüz `main` olmadığı için bugün koşmaz).
 
@@ -120,6 +171,24 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 | en yavaş mutation durumu | 16,1 s (ortanca 6,2 s; 2 × 263 durum) |
 
 İş sınırları (20, 25, 10 dk) yukarıdaki 8 dakikalık eşiğin en az 1,25–3 katıdır ve yerelde yüklü makinede ölçülen iş sürelerinin (`db-tests` 632 s, mutation parçaları 256–405 s, `catalog-and-behaviour` 501 s, `db-check` 18 s; tek koşum) en az 1,9 katıdır. GitHub'daki gerçek süreler yalnız PR koşumundan okunur. Bölmeden önce tek iş 12–16,5 dakikaydı (sınır 20).
+
+### İşler tekilleştirildikten sonra ölçülen süreler (H-15)
+
+Önce (PR #20 koşumu, 2026-12-23): `test` 504 ve 520 s, `ci-selftest` 324 s, `db-tests` 373 ve 454 s, bütün koşum yaklaşık 12 dakika.
+
+Sonra (PR #21, 2026-12-23; aynı commit'in dal ve PR koşumu):
+
+| İş | Süre |
+|---|---|
+| `test` | 40 ve 45 s |
+| `ci-selftest (scans)` | 157 ve 173 s |
+| `ci-selftest (gates)` | 234 ve 312 s |
+| `db-tests (db-package)` | 185 ve 190 s |
+| `db-tests (other-suites)` | 213 ve 285 s |
+| `db-leak (catalog-and-behaviour)` | 233 ve 249 s |
+| bütün PR koşumu | 7 dk 18 s |
+
+En uzun iş 312 s iken koşumun 7 dakikayı aşması kuyruktandır: aynı commit'in dal ve PR koşumları aynı koşucu sınırını paylaşır; bir iş başlamak için 4 dakikaya kadar bekledi.
 
 ## Sızıntı kapısı (`test:leak`)
 
@@ -143,7 +212,7 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 
 ## `db:check` kuralları
 
-**Migration ekleyen PR**, birleştirilmeden önce güncel hedef dalın üzerine alınır (rebase) ve `gate` yeniden koşar; bunu koordinatör yapar. Aksi hâlde daha eski zaman damgalı bir dosya sonradan birleşebilir: o dosyayı görmemiş, yenisini uygulamış veritabanları sonraki her migration'ı reddeder. `push` koşumu bunu ancak birleştikten sonra yakalar.
+**Migration ekleyen PR**, birleştirilmeden önce güncel hedef dalın üzerine alınır (rebase) ve `gate` yeniden koşar; bunu koordinatör yapar. Aksi hâlde daha eski zaman damgalı bir dosya sonradan birleşebilir: o dosyayı görmemiş, yenisini uygulamış veritabanları sonraki her migration'ı reddeder. Merge sonrası koşum bunu ancak birleştikten sonra yakalar.
 
 **Kırmızı olanlar (önceki sürüme göre):** silinen veya yeniden adlandırılan nesne; değişen tip; yeni zorunluluk veya kısıt; adı aynı kalıp tanımı değişen ya da silinen unique/primary key/exclusion; kaybolan varsayılan değer (nullable sütunda da); değişen fonksiyon argümanları veya sonuç tipi; policy, `CHECK` veya varsayılan değerin kullandığı fonksiyonun tanımı; mevcut tabloda yeni, değişen ya da silinen trigger veya rule; geri alınan yetki; açılan, zorlanan veya daraltılan RLS; her şemada `security_invoker = true` olmayan veya `scripts/ci/check-migrations/allowed-views.txt` içinde listelenmeyen view ve her materialized view.
 
@@ -171,7 +240,7 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 
 İşaret silmeyi gizleyemez: `A` depoda durmak zorundadır (yoksa `db:check` ve koşucu reddeder). `A`'ya bağımlı bir sonraki migration varsa onarım ondan önce yapılmalıdır.
 
-**Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği, tabanda hiç migration olmaması ya da `next`/`main` dışında, kendi commit'i olmayan bir dalın `push` koşumu ("nothing to check" yazılır). Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
+**Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği, tabanda hiç migration olmaması ya da `next`/`main` dışında, kendi commit'i olmayan bir dalın `push` koşumu ("nothing to check" yazılır; bugün hiçbir iş akışı görev dalı push'unda `db:check` koşmaz). Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
 
 **Sınırlar.** `db:check` yalnız kataloğa bakar; şunları görmez: değişen view sorgusu; policy, `CHECK` ve varsayılan değerin kullanmadığı fonksiyonların gövdesi (trigger fonksiyonları dahil); değişen (kaldırılmayan) varsayılan değer; silinen unique olmayan index; mevcut veriye veya kilitlere bağlı hatalar. Bootstrap dosyası `initdb/per-database/database.sql` önceki sürümle karşılaştırılmaz. `app_owner` her korumayı kaldırabilir: denetimi aldatmak için yazılmış bir migration'ı yalnız inceleme yakalar.
 
@@ -191,13 +260,13 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 
 **Denetimin TypeScript'i:** hedef commit'in `package.json`'ında yazan sürüm `npm pack` ile indirilir, SHA-512 özeti **hedef commit'in `pnpm-lock.yaml`'ındaki** özetle karşılaştırılır; uymazsa veya girdi yoksa kırmızıdır. PR'ın kurulumu bu işte çalışmaz. Hedefte tam sürüm yoksa (ilk terfi) PR'ın sürümü PR'ın lockfile'ına karşı doğrulanır ve onay şart olur.
 
-`main` dışındaki PR'larda iş `promotion-guard (not applicable)` adıyla görünür, engel oluşturmaz ve kritik yolları iş özetine (job summary) yazar (`report-critical.sh`; varsa hedef daldaki kopyası koşar). Sınıflandırma hem PR'ın hem hedef commit'in listesiyle yapılır; sınıflandırılamayan değişiklik kritik sayılır. `push` koşumlarında bir şey yapmaz.
+`main` dışındaki PR'larda iş `promotion-guard (not applicable)` adıyla görünür, engel oluşturmaz ve kritik yolları iş özetine (job summary) yazar (`report-critical.sh`; varsa hedef daldaki kopyası koşar). Sınıflandırma hem PR'ın hem hedef commit'in listesiyle yapılır; sınıflandırılamayan değişiklik kritik sayılır. `push`'ta koşmaz.
 
 ## Test kurcalama denetimi (`test-tamper`)
 
 `scripts/ci/test-tamper.ts`; yeni bağımlılık yoktur, test çağrılarını TypeScript derleyici API'si ile bulur (string ve yorum içindeki metin sayılmaz, biçimlendirme çağrıyı gizlemez).
 
-**Ne karşılaştırılır:** `base` ile `head`'in ortak atası → `head`. PR'da PR'ın iki ucu; `next`/`main` push'unda push'tan önceki commit (yoksa bir önceki commit); diğer dallarda `next` ile ortak atadan itibaren, yerelde commit edilmemiş dosyalar dahil. Karşılaştıracak bir şey bulunamazsa, klon sığsa veya ref bilinmiyorsa kırmızıdır (çıkış 2). Elle: `node scripts/ci/test-tamper.ts --base <ref> --head <ref>`.
+**Ne karşılaştırılır:** `base` ile `head`'in ortak atası → `head`. PR'da PR'ın iki ucu; `next`/`main` push'unda (`post-merge.yml`) push'tan önceki commit (yoksa bir önceki commit); yerelde `next` ile ortak atadan itibaren, commit edilmemiş dosyalar dahil. Görev dalı push'unda koşmaz. Karşılaştıracak bir şey bulunamazsa, klon sığsa veya ref bilinmiyorsa kırmızıdır (çıkış 2). Elle: `node scripts/ci/test-tamper.ts --base <ref> --head <ref>`.
 
 **`hard` (her yerde kırmızı; yalnız farkta **eklenen** sayılır):**
 
@@ -223,7 +292,7 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 `scripts/ci/secret-scan.ts`; motor sabit sürümlü `gitleaks` (MIT, `scripts/ci/gitleaks.ts`). Sürüm arşivi her kullanımdan önce SHA-256 ile doğrulanır; arşiv yoksa veya özet tutmuyorsa kırmızıdır. Tarama ağa çıkmaz; indirme yalnız `pnpm gitleaks:install` ile olur (token gerekmez).
 
 - **Ne okunur:** izlenen dosyalar (index ve çalışma ağacı) ve aralıktaki her commit'in eklediği veya değiştirdiği dosyalar, dosya adları, commit mesajı ve commit başlığı (author/committer adı ve e-postası), aralıktaki commit'leri gösteren annotated tag'lerin mesajı. Eklenip sonra silinen sır da bulgudur. **Dokümantasyonda sır biçimli örnek metin yazılmaz;** kalıp sözle anlatılır (kapı ilk gerçek koşusunda koordinatörün kendi ilerleme notunu bildirdi). İçerik git'ten doğrudan okunur: `.gitattributes`, `.gitleaksignore`, `.gitleaks.toml`, `gitleaks:allow` yorumu ve gitleaks'in dosya adı istisnaları taramayı etkilemez. gitleaks büyük dosyayı parça parça okurken sınırdaki değeri kaçırdığı için içerik ona 48 KB'lık, 8 KB örtüşen parçalar halinde verilir.
-- **Aralık** (`git-range.ts`): PR'da `base..head`; `next`/`main` push'unda bütün geçmiş (squash commit mesajı dahil); diğer dallarda ve yerelde `next` ile ortak atadan itibaren; o da yoksa bütün geçmiş. `push` olayında ayrıca `github.event.before` klonda varsa ondan itibaren olan commit'ler de okunur. Sığ (shallow) klon veya bilinmeyen ref hatadır.
+- **Aralık** (`git-range.ts`): PR'da `base..head`; `next`/`main` push'unda (`post-merge.yml`) bütün geçmiş (squash commit mesajı dahil); görev dalı push'unda (`branch-push.yml`) ve yerelde `next` ile ortak atadan itibaren; o da yoksa bütün geçmiş. `push` olayında ayrıca `github.event.before` klonda varsa ondan itibaren olan commit'ler de okunur. Sığ (shallow) klon veya bilinmeyen ref hatadır.
 - **Kurallar:** `secret-rules.toml` (depo kuralları; her birinin testte pozitif örneği vardır) ve ayrıca gitleaks'in varsayılan kuralları. Parola adları (`PGPASSWORD`, `*_PASSWORD`, `password:`, `*_PASS`, `pwd`), SQL `PASSWORD '…'` ve `Authorization: Basic/Bearer` 8 karakterden itibaren aranır; `<password>`, `changeme`, `example`, `${…}` gibi yer tutucular bulgu değildir. Adı açıkça parola olan atamalarda (ortam değişkeni, `_PASS` ile biten adlar, YAML anahtarı, SQL) değerin harf/rakam karışımı istisna sağlamaz; yalnız kaynak dosyalarda (`.ts`, `.js`) tırnaksız bir değişken adı ya da fonksiyon çağrısı ifade sayılır; başka dosyalarda parantezli değer de bulgudur. `.ts`/`.js` dosyalarındaki bu istisna yorumların ve template string'lerin (ör. gömülü YAML) içinde de geçerlidir: orada tırnaksız yazılan camelCase veya noktalı bir değer raporlanmaz. `.env*` (`.env.example` dışında) ve `.secrets/` altındaki dosyalar da bulgudur.
 - **Çeviri dosyaları** (yalnız `apps/**` ve `modules/**` içindeki `**/locales/**` ve `**/i18n/**` altındaki `.json`): **rakam içermeyen** bir değer için yalnız ada bakan atama kuralları (parola ya da anahtar adına verilen değer) uygulanmaz; sağlayıcı biçimleri, private key, URL parolası ve gitleaks'in entropi kuralı aynen uygulanır.
 - **Çıktı** değeri hiçbir zaman yazmaz: dosya, satır, commit, kural.

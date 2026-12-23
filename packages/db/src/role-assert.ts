@@ -22,7 +22,7 @@ const PUBLISHES: readonly string[] = ['SELECT queue', 'SELECT subscription', 'IN
 /** What app_queue holds there, to run the library. */
 const RUNS_QUEUE: readonly string[] = [
   ...['SELECT version', 'UPDATE version', 'SELECT queue', 'UPDATE queue', 'SELECT subscription'],
-  ...['SELECT job', 'INSERT job'],
+  'INSERT job',
   ...['SELECT job_common', 'INSERT job_common', 'UPDATE job_common', 'DELETE job_common'],
   ...['SELECT job_dependency', 'DELETE job_dependency'],
   ...['SELECT instance', 'UPDATE instance', 'DELETE instance'],

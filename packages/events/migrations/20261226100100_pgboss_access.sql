@@ -13,13 +13,18 @@ GRANT INSERT (id, name, data, policy, retry_limit, retry_delay, retry_backoff, r
               expire_seconds, deletion_seconds, keep_until, dead_letter, heartbeat_seconds)
   ON pgboss.job_common TO app_runtime;
 
--- app_queue: what the library runs with the features that packages/events/src/worker leaves on. No
--- INSERT on pgboss.queue and none on pgboss.subscription: queues are made by migrations alone.
+-- app_queue: what the library runs with the features that packages/events/src/worker/library.ts leaves
+-- on; packages/events/test/schema.db.test.ts shows that it needs each of these. No INSERT on
+-- pgboss.queue and none on pgboss.subscription: queues are made by migrations alone.
 GRANT EXECUTE ON FUNCTION pgboss.job_now() TO app_queue;
-GRANT SELECT, UPDATE (flow_on, monitor_backoff_on) ON pgboss.version TO app_queue;
-GRANT SELECT, UPDATE ON pgboss.queue TO app_queue;
+GRANT SELECT, UPDATE (flow_on) ON pgboss.version TO app_queue;
+-- Of a queue its counters and the times it was looked at, never its settings.
+GRANT SELECT, UPDATE (monitor_claim_on, monitor_on, maintain_on, deferred_count, blocked_count,
+                      queued_count, ready_count, active_count, failed_count, total_count,
+                      retained_count, retained_on, singletons_active, ready_history)
+  ON pgboss.queue TO app_queue;
 GRANT SELECT ON pgboss.subscription TO app_queue;
-GRANT SELECT, INSERT ON pgboss.job TO app_queue;
+GRANT INSERT ON pgboss.job TO app_queue;
 GRANT SELECT, INSERT, UPDATE, DELETE ON pgboss.job_common TO app_queue;
 GRANT SELECT, DELETE ON pgboss.job_dependency TO app_queue;
 GRANT SELECT, UPDATE (stopped_on), DELETE ON pgboss.instance TO app_queue;

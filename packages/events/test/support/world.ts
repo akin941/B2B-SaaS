@@ -30,6 +30,7 @@ export interface TestDatabase {
   readonly owner: Client;
   /** Sees and forges what no application role can. */
   readonly admin: Client;
+  connect(role: 'app_runtime' | 'app_queue' | 'app_auth'): Promise<Client>;
   drop(): Promise<void>;
 }
 
@@ -41,6 +42,7 @@ export async function openDatabase(): Promise<TestDatabase> {
   const admin = await scratch.connect('superuser');
   return {
     ...{ name: scratch.name, owner, admin },
+    connect: (role) => scratch.connect(role),
     drop: async () => {
       await Promise.all([owner.end(), admin.end()]);
       await scratch.drop();
@@ -60,7 +62,7 @@ export function configFor(
 }
 
 /** Short enough that the lease of the migration suffices, as with the default. */
-export const TRANSACTION_TIMEOUT_MS = 20_000;
+export const LIMITS = { transactionTimeoutMs: 20_000, answerTimeoutMs: 2_000 };
 
 export interface Pools {
   readonly db: Db;
@@ -72,7 +74,8 @@ export interface Pools {
 export async function openPools(database: string): Promise<Pools> {
   const db = await createDb({
     ...configFor(database, 'app_runtime'),
-    ...{ poolSize: 4, transactionTimeoutMs: TRANSACTION_TIMEOUT_MS },
+    ...LIMITS,
+    poolSize: 4,
   });
   const queue = await createQueueDatabase(configFor(database, 'app_queue'));
   return {
@@ -94,7 +97,7 @@ export async function runWorker(
 ): Promise<RunningWorker> {
   const entries: LogEntry[] = [];
   const worker = await startWorker({
-    ...{ db, queue, consumers, transactionTimeoutMs: TRANSACTION_TIMEOUT_MS },
+    ...{ db, queue, consumers, limits: LIMITS },
     log: (entry) => {
       entries.push(entry);
       options.log?.(entry);

@@ -1,6 +1,8 @@
 -- What a consumer has already done: written in the transaction of the effect, so that there is one
 -- exactly where there is the other. Deliveries are repeated (after a crash, or an answer that never
 -- came); this is what makes the second one do nothing.
+-- The foreign key locks app.tenant for a moment: give up rather than hold up everybody behind us.
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE app.processed_event (
   tenant_id uuid NOT NULL,
   consumer text NOT NULL,

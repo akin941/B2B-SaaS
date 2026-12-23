@@ -1,5 +1,5 @@
 /** One job, from what the queue handed over to what the queue is told. */
-import type { Db, TenantTx } from '@aibos/db';
+import { TenantTxOutcomeUnknownError, type Db, type TenantTx } from '@aibos/db';
 import { DbCheckError, issueTenantContext } from '@aibos/db/bootstrap';
 import type { Consumer } from '../consumer.ts';
 import { JobRejectedError, type RejectReason } from './reject.ts';
@@ -42,15 +42,14 @@ function failureReason(error: unknown): FailureReason {
   if (error instanceof DbCheckError) {
     return error.check === 'connection' ? 'database-unavailable' : 'database-check-failed';
   }
-  return (error as { name?: unknown } | null)?.name === 'TenantTxOutcomeUnknownError'
-    ? 'outcome-unknown'
-    : 'handler-failed';
+  return error instanceof TenantTxOutcomeUnknownError ? 'outcome-unknown' : 'handler-failed';
 }
 
 /**
- * Never rejects. Whatever is not certain ends in another delivery, and the row in
- * `app.processed_event` decides what that one does: inserting it waits for a transaction that is
- * still open on the server, so there is no moment in which both would do the work.
+ * Never rejects. Whatever is not certain ends in another delivery with the same event id, and the
+ * row in `app.processed_event` decides what that one does. It is not looked for but inserted: that
+ * waits for a transaction which is still open on the server, also one whose COMMIT nobody heard the
+ * end of, so there is no moment in which both would do the work.
  */
 export async function processJob(db: Db, consumer: Consumer, data: unknown): Promise<Outcome> {
   try {

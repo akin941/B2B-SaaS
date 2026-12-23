@@ -4,9 +4,10 @@
  */
 import { EventId, RequestId, TenantId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
-import { POOL_WAIT_MS, type QueueDatabase } from '@aibos/db/bootstrap';
+import { POOL_WAIT_MS, type DbConfig, type QueueDatabase } from '@aibos/db/bootstrap';
 import { PgBoss, type JobResult, type JobWithMetadata } from 'pg-boss';
 import type { Consumer } from '../consumer.ts';
+import { LIBRARY } from './library.ts';
 import { processJob, type Outcome } from './process.ts';
 
 /** Ids, names and reason codes; never a payload, a message of an error or anything it quotes. */
@@ -24,8 +25,8 @@ export interface WorkerPorts {
 
 export interface WorkerOptions extends WorkerPorts {
   readonly consumers: readonly Consumer[];
-  /** The limit that `db` was made with: the lease of a job has to be longer. */
-  readonly transactionTimeoutMs: number;
+  /** The limits that `db` was made with: the lease of a job has to be longer. */
+  readonly limits: GateLimits;
   /** For tests: how often a queue is asked for jobs, and how often it is tidied up. */
   readonly intervals?: { readonly pollSeconds: number; readonly superviseSeconds: number };
 }
@@ -42,32 +43,20 @@ export class WorkerStartError extends Error {
   override readonly name = 'WorkerStartError';
 }
 
-/** The two statements of the role check, each with 5 seconds (packages/db/src/gate). */
-const ROLE_CHECK_MS = 10_000;
-/** `BEGIN` and the opener before the transaction limit counts, the answer to `COMMIT` after it. */
-const ANSWERS_MS = 15_000;
+/** What `createDb` was given: the same object, so that the two cannot differ. */
+export type GateLimits = Required<Pick<DbConfig, 'transactionTimeoutMs' | 'answerTimeoutMs'>>;
+
+/** The four messages of the role check, each with 5 seconds (packages/db/src/gate/connections.ts). */
+const ROLE_CHECK_MS = 4 * 5_000;
 
 /**
- * For how long one attempt can take at most. While it may still commit, the queue must not hand the
- * job to somebody else: harmless, since the row in `app.processed_event` decides, but work for
- * nothing.
+ * For how long one attempt can take at most: a connection, its check, BEGIN and the opener, the
+ * transaction, the answer to COMMIT. While it may still commit, the queue must not hand the job to
+ * somebody else. That would be harmless, since the row in `app.processed_event` decides, but work
+ * for nothing.
  */
-export const attemptLimitMs = (transactionTimeoutMs: number): number =>
-  POOL_WAIT_MS + ROLE_CHECK_MS + transactionTimeoutMs + ANSWERS_MS;
-
-/** What is off, and what that means, is listed in README.md. */
-const LIBRARY = {
-  schema: 'pgboss',
-  // The tables are the migrations': app_queue could not change them either.
-  ...{ migrate: false, createSchema: false, reindex: false },
-  // It would make a partition per day.
-  persistQueueStats: false,
-  // Off as well: no schedules, no notes about warnings or processes, no view of other sessions.
-  ...{ schedule: false, persistWarnings: false, registerInstance: false, monitorVacuum: false },
-  openTelemetry: { enabled: false },
-  // Jobs that wait for other jobs are not used, and this look for them cannot be switched off.
-  flowIntervalSeconds: 24 * 60 * 60,
-} as const;
+export const attemptLimitMs = ({ transactionTimeoutMs, answerTimeoutMs }: GateLimits): number =>
+  POOL_WAIT_MS + ROLE_CHECK_MS + 2 * answerTimeoutMs + transactionTimeoutMs + answerTimeoutMs;
 
 /** What a job says about itself, as far as it has the form of an id: anything else may be a text. */
 function idsOf(data: unknown): Record<string, string> {
@@ -120,7 +109,7 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
     pollSeconds: 2,
     superviseSeconds: 60,
   };
-  const limitMs = attemptLimitMs(options.transactionTimeoutMs);
+  const limitMs = attemptLimitMs(options.limits);
   const names = consumers.map(({ name }) => name);
   const twice = names.find((name, index) => names.indexOf(name) !== index);
   if (twice !== undefined) throw new WorkerStartError(`Consumer ${twice} is there twice`);

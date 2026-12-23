@@ -662,7 +662,10 @@ describe('what leaves the server', () => {
     expect(Object.keys(error).sort()).toEqual(['code', 'requestId']);
     expect(reply.body).not.toContain('canary');
     expect(logs).toEqual([
-      expect.objectContaining({ event: 'request-failed', requestId: error.requestId }),
+      expect.objectContaining({
+        ...{ event: 'request-failed', requestId: error.requestId },
+        route: 'sample.open',
+      }),
     ]);
     expect(JSON.stringify(logs)).not.toContain('canary');
   });
@@ -1052,21 +1055,27 @@ describe('on a socket', () => {
     ['headers', 'GET /api/v1/session HTTP/1.1\r\nHost: x\r\n'],
     ['a body', `${head(100)}{`],
   ])('gives up on %s that do not end', async (_, text) => {
-    const { app, calls } = server({}, { headersTimeoutMs: 200, requestTimeoutMs: 300 });
+    const { app, calls, requests } = server({}, { headersTimeoutMs: 200, requestTimeoutMs: 300 });
     const answer = await raw(await listening(app), text);
     expect(answer).toMatch(/^HTTP\/1\.1 408 /);
     const body = ErrorBody.parse(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n') + 4)));
     expect(body.error.code).toBe('VALIDATION_FAILED');
     expect(calls).toEqual([]);
+    expect(requests).toContainEqual(
+      expect.objectContaining({ status: 408, requestId: body.error.requestId }),
+    );
   });
 
   it.each<[string, string, number]>([
     ['what is no HTTP', 'canary /api/v1/secret\r\n\r\n', 400],
     ['headers too large', `GET /api/v1/canary HTTP/1.1\r\nX: ${'a'.repeat(40_000)}\r\n\r\n`, 431],
   ])('answers %s with no version, path or text of the request', async (_, text, status) => {
-    const answer = await raw(await listening(server().app), text);
+    const { app, requests } = server();
+    const answer = await raw(await listening(app), text);
     expect(answer).toMatch(new RegExp(`^HTTP/1\\.1 ${String(status)} `));
     expect(answer).not.toMatch(/canary|fastify|node|api\/v1|\d+\.\d+\.\d+|server:/i);
+    expect(requests).toMatchObject([{ event: 'request', level: 'warn', status }]);
+    expect(JSON.stringify(requests)).not.toMatch(/canary|api\/v1|aaaa/);
   });
 
   it.each(['localhost', 'ip6-localhost', ''])('does not listen on the name %j', async (host) => {

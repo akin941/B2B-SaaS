@@ -115,14 +115,25 @@ function sqlstate(error: unknown): string | undefined {
   return undefined;
 }
 
+/** What `read` gives, or nothing where it throws: an error's getters are anybody's code. */
+function safe<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+const isError = (value: unknown): value is Error => safe(() => value instanceof Error) === true;
+
+/** It never throws: what cannot be read of an error is left out. */
 export function errorFields(error: unknown): Record<string, unknown> {
-  if (!(error instanceof Error)) return { error: typeof error };
-  const { code } = error as { code?: unknown };
+  if (!isError(error)) return { error: typeof error };
   return {
-    error: plain(error.name),
-    code: plain(code),
-    sqlstate: sqlstate(error),
-    at: frames(error),
+    error: safe(() => plain(error.name)),
+    code: safe(() => plain((error as { code?: unknown }).code)),
+    sqlstate: safe(() => sqlstate(error)),
+    at: safe(() => frames(error)),
   };
 }
 
@@ -146,8 +157,9 @@ const FAILURES: Readonly<Record<string, string>> = {
 export function logRecord(entry: LogEntry, now = new Date()): Record<string, unknown> {
   const { level, error, ...given } = entry as Record<string, unknown>;
   // An error handed over whole is taken apart here: nothing but what `errorFields` says of it.
-  const all: Record<string, unknown> =
-    error instanceof Error ? { ...errorFields(error), ...given } : { ...given, error };
+  const all: Record<string, unknown> = isError(error)
+    ? { ...errorFields(error), ...given }
+    : { ...given, error };
   const record: Record<string, unknown> = {
     time: now.toISOString(),
     level: LEVELS.includes(level as string) ? level : (FAILURES[entry.event] ?? 'info'),
@@ -162,8 +174,14 @@ export function logRecord(entry: LogEntry, now = new Date()): Record<string, unk
   }
   if (dropped > 0) record['dropped'] = dropped;
   if (Buffer.byteLength(JSON.stringify(record)) <= MAX_RECORD_BYTES) return record;
-  const { time, level: kept, event, requestId } = record;
-  return { time, level: kept, event, requestId, truncated: true };
+  const small: Record<string, unknown> = { truncated: true };
+  for (const field of ['time', 'level', 'event', 'requestId', 'route', 'tenantId', 'code']) {
+    if (record[field] === undefined) continue;
+    small[field] = record[field];
+    if (Buffer.byteLength(JSON.stringify(small)) > MAX_RECORD_BYTES)
+      Reflect.deleteProperty(small, field);
+  }
+  return small;
 }
 
 const LOG_FAILED = '{"event":"log-failed"}\n';
@@ -218,7 +236,7 @@ export function endOnUncaught(log: Log = fatalLog): void {
   process.on('uncaughtException', (error) => {
     try {
       // The error itself, for the one function to take apart; what is no Error is only typed.
-      const what = error instanceof Error ? { error } : errorFields(error);
+      const what = isError(error) ? { error } : errorFields(error);
       log({ ...what, event: 'uncaught', level: 'error' });
     } finally {
       process.exit(1);

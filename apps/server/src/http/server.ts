@@ -204,18 +204,22 @@ function assertRoutes(routes: readonly RouteDefinition[], policy: ServerPorts['p
   }
 }
 
-/** Node's answer to what it cannot read: no version, no path, nothing of the request. */
-function clientError(error: NodeJS.ErrnoException, socket: Socket): void {
+/**
+ * Node's answer to what it cannot read: no version, no path, nothing of the request. Says what it
+ * answered, or nothing where there was nobody to answer.
+ */
+function clientError(
+  error: NodeJS.ErrnoException,
+  socket: Socket,
+): { status: number; requestId?: string } | undefined {
   if (error.code === 'ECONNRESET' || !socket.writable) {
     socket.destroy();
-    return;
+    return undefined;
   }
+  const requestId = newId();
   const [status, body] =
     error.code === 'ERR_HTTP_REQUEST_TIMEOUT'
-      ? [
-          '408 Request Timeout',
-          JSON.stringify({ error: { code: 'VALIDATION_FAILED', requestId: newId() } }),
-        ]
+      ? ['408 Request Timeout', JSON.stringify({ error: { code: 'VALIDATION_FAILED', requestId } })]
       : error.code === 'HPE_HEADER_OVERFLOW'
         ? [
             '431 Request Header Fields Too Large',
@@ -228,6 +232,8 @@ function clientError(error: NodeJS.ErrnoException, socket: Socket): void {
       `Content-Type: application/json\r\nConnection: close\r\n\r\n${body}`,
   );
   socket.destroy(error);
+  const code = Number(status.slice(0, 3));
+  return { status: code, ...(code === 408 && { requestId }) };
 }
 
 export function buildServer(options: {
@@ -344,11 +350,16 @@ export function buildServer(options: {
       void respond(request, reply, error);
       logRequest(request, reply);
     },
-    clientErrorHandler: clientError,
+    clientErrorHandler: (error, socket) => {
+      const answered = clientError(error, socket);
+      // There is no request: no route, and an id only where the answer carries one.
+      if (answered) log({ event: 'request', level: 'warn', ...answered, ...errorFields(error) });
+    },
   });
 
+  // The route id, as the line of the request says it.
   app.setErrorHandler((error, request, reply) =>
-    respond(request, reply, error, request.routeOptions.url),
+    respond(request, reply, error, seen.get(request)?.route),
   );
   app.setNotFoundHandler((request, reply) => sendFailure(reply, request.id, { code: 'NOT_FOUND' }));
   // A handler for unknown paths under a prefix would be a route that declares nothing.

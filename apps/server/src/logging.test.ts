@@ -107,6 +107,28 @@ describe('errorFields', () => {
     expect(errorFields(node)).toMatchObject({ code: 'EPIPE', sqlstate: undefined });
   });
 
+  it('never throws, and keeps what it can read of a hostile error', () => {
+    const hostile = (property: string) =>
+      Object.defineProperty(Object.assign(new TypeError('m'), { code: 'EPIPE' }), property, {
+        get: () => {
+          throw new Error('hostile');
+        },
+      });
+    for (const property of ['name', 'code', 'message', 'stack', 'cause', 'severity']) {
+      const error = hostile(property);
+      expect(() => errorFields(error), property).not.toThrow();
+      const line = logLine({ event: 'test', error });
+      expect(line, property).toContain('"event":"test"');
+    }
+    expect(errorFields(hostile('stack'))).toMatchObject({ error: 'TypeError', code: 'EPIPE' });
+    const proxy = new Proxy(new Error(), {
+      getPrototypeOf: () => {
+        throw new Error('hostile');
+      },
+    });
+    expect(errorFields(proxy)).toEqual({ error: 'object' });
+  });
+
   it.each([undefined, null, 'thrown text', 7])('says only the type of %j', (thrown) => {
     expect(errorFields(thrown)).toEqual({ error: typeof thrown });
   });
@@ -167,12 +189,9 @@ describe('the size of a line', () => {
     // Each value has the form of its field; together they are too much.
     const at = Array.from({ length: 8 }, () => `/${'ü'.repeat(240)}:1`);
     const fields = Array.from({ length: 5 }, () => 'f'.repeat(100));
-    const result = record({ at, fields, requestId: '01890000-0000-7000-8000-000000000000' });
-    expect(result).toEqual({
-      ...bare,
-      requestId: '01890000-0000-7000-8000-000000000000',
-      truncated: true,
-    });
+    const id = '01890000-0000-7000-8000-000000000000';
+    const small = { requestId: id, tenantId: id, route: 'sample.thing.read', code: 'FORBIDDEN' };
+    expect(record({ at, fields, ...small })).toEqual({ ...bare, ...small, truncated: true });
     const line = logLine({ event: 'test', at, fields });
     expect(Buffer.byteLength(line)).toBeLessThan(MAX_RECORD_BYTES);
     // Below the cap nothing is cut.

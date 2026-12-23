@@ -62,7 +62,15 @@ export interface ModelStep {
   readonly reply: ModelReply | ModelFault;
   /** Replaces the estimated token counts, for example to reach a budget. */
   readonly usage?: Partial<ModelUsage>;
+  /**
+   * Answers only a request whose latest tool result is an error, and is passed over otherwise: for
+   * a model that asks again where a runtime may as well have asked again itself.
+   */
+  readonly onlyAfterError?: boolean;
 }
+
+/** The message of a planned tool fault: an adapter that rewrites a result still carries it. */
+export const SCRIPTED_FAULT = 'scripted_fault';
 
 /** Each request of a run takes the next step, a retried one as well. */
 export type ModelScript = readonly ModelStep[];
@@ -132,6 +140,23 @@ export function unmetExpectation(expect: StepExpectation, request: ModelRequest)
   return toolResults(request.messages).some((r) => r.message === last && r.name === wanted)
     ? null
     : `the last message has no result for tool ${wanted}`;
+}
+
+/** Whether the latest tool result of the last message says that the call failed. */
+export function lastResultIsError({ messages }: ModelRequest): boolean {
+  const latest = toolResults(messages)
+    .filter((r) => r.message === messages.length - 1)
+    .at(-1);
+  if (latest === undefined) return false;
+  if (latest.block['is_error'] === true) return true;
+  const text = textOf(latest.block['content']);
+  if (text.includes(SCRIPTED_FAULT)) return true;
+  try {
+    const value: unknown = JSON.parse(text);
+    return isObject(value) && value['status'] === 'error';
+  } catch {
+    return false;
+  }
 }
 
 export class UnresolvedReference extends Error {

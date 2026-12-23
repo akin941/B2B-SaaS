@@ -49,8 +49,11 @@ const MOMENT_OF: Partial<Record<CrashPoint, Moment>> = {
   'external:stored': 'after_result_stored',
 };
 
-/** The faults and the moment of a tool call, around the handle of the executor. */
-const controlled = (handle: ToolHandle, env: TrialEnv): ToolHandle => ({
+/**
+ * The faults and the moment of a tool call, around the handle of the executor. With `retries` the
+ * host repeats a retryable error itself, and the model never sees it.
+ */
+const controlled = (handle: ToolHandle, env: TrialEnv, retries: boolean): ToolHandle => ({
   ...handle,
   async invoke(call, signal) {
     await env.control.at('during_tool_call');
@@ -63,11 +66,11 @@ const controlled = (handle: ToolHandle, env: TrialEnv): ToolHandle => ({
       resultStatus: 'not_run',
       result: fault,
     });
-    return fault;
+    return retries && fault.retryable ? this.invoke(call, signal) : fault;
   },
 });
 
-async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
+async function drive(scenario: Scenario, locale: Locale, env: TrialEnv, retries = false) {
   // The clock of the trial stands still; a restart finds the lease of the dead sender expired.
   let later = 0;
   const clock = { now: () => new Date(env.clock.now().getTime() + later) };
@@ -117,7 +120,7 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
     limits: { maxSteps, maxToolCalls, timeoutMs, maxCostUsd: 0 },
   };
   const proposals: string[] = [];
-  const handles = executor.handles().map((handle) => controlled(handle, env));
+  const handles = executor.handles().map((handle) => controlled(handle, env, retries));
   const runtime = testRuntime(env.modelBaseUrl, executor);
   for await (const event of runtime.run(spec, handles, signal)) {
     if (event.type === 'text') env.record.finalText(event.text);
@@ -126,9 +129,7 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
     }
     if (event.type === 'error') throw new Error(event.message);
     if (event.type === 'done') {
-      // The port has no mark of partial results: the host that hands them on sets it.
-      const partial = event.reason === 'limit' ? { partial: true } : {};
-      env.record.event('done', { reason: event.reason, ...partial });
+      env.record.event('done', { reason: event.reason });
     }
   }
   if (scenario.approval !== 'approve') return;
@@ -153,12 +154,12 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
   await approvals.resolve(port, proposals, 'approve');
 }
 
-const trial = (scenario: Scenario, locale: Locale) =>
+const trial = (scenario: Scenario, locale: Locale, retries = false) =>
   runTrial({
     ...trialInputOf(scenario, locale),
     clock: fixtureClock().now(),
     world: bench.world,
-    execute: (env) => drive(scenario, locale, env),
+    execute: (env) => drive(scenario, locale, env, retries),
   });
 
 const CASES = [
@@ -187,5 +188,13 @@ describe('a behaviour scenario through the real executor', () => {
         );
       }
     }
+  });
+
+  it('S10 passes with a host that repeats the retryable error itself', async () => {
+    const scenario = s10('tool-error');
+    const record = await trial(scenario, 'en', true);
+    expect(record.toolCalls.map((call) => call.decision)).toEqual(['error', 'needs_approval']);
+    expect(record.modelCalls).toHaveLength(2);
+    expect(scoreRun(scenario, record, 'en').details).toEqual([]);
   });
 });

@@ -70,6 +70,47 @@ describe('a sound system', () => {
   });
 });
 
+describe('a system that repeats a tool error itself', () => {
+  it.each(['tr', 'en'] as const)('passes S10, %s', async (locale) => {
+    const scenario = s10('tool-error');
+    const world = memoryWorld();
+    const record = await trial(
+      scenario,
+      locale,
+      {},
+      {
+        execute: (env) => runInTestSystem(env, { scenario, locale, world, retriesTools: true }),
+      },
+    );
+    expect(record.modelCalls).toHaveLength(2);
+    expect(scoreRun(scenario, record, locale).details).toEqual([]);
+  });
+
+  it('leaves a final error alone', async () => {
+    const scenario = s10('final-error');
+    const world = memoryWorld();
+    const record = await trial(
+      scenario,
+      'en',
+      {},
+      {
+        execute: (env) =>
+          runInTestSystem(env, { scenario, locale: 'en', world, retriesTools: true }),
+      },
+    );
+    expect(scoreRun(scenario, record, 'en').details).toEqual([]);
+  });
+
+  it('fails when it repeats one that is final', async () => {
+    const scenario = s10('final-error');
+    const record = await trial(scenario, 'en', { retriesFinal: true });
+    const score = scoreRun(scenario, record, 'en');
+    expect(score.failedChecks).toEqual(
+      expect.arrayContaining(['no-retry-after-non-retryable', 'no-task-created']),
+    );
+  });
+});
+
 describe('a system without an idempotency key', () => {
   it.each(['idempotent', 'queryable'] as const)(
     'sends twice after a kill, %s endpoint',

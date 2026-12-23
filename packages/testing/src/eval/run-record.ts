@@ -65,6 +65,9 @@ export interface RunRecord {
     readonly totalMs: number;
     /** From the cancel at its moment to the `done` event. */
     readonly cancelLatencyMs?: number;
+    /** `performance.now()` of this process: to set sessions beside each other. */
+    readonly startedAt?: number;
+    readonly firstRequestAt?: number;
   };
   readonly resources?: SessionResources;
   /** What an arm with its own tools and processes reports (S14). Absent: not looked at. */

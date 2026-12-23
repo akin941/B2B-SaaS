@@ -16,6 +16,7 @@ import {
   type FakeMessage,
 } from './messages-format.ts';
 import {
+  lastResultIsError,
   parseModelRequest,
   resolveArguments,
   textOf,
@@ -54,6 +55,8 @@ export interface FakeModel {
   calls(runId: string): readonly RecordedModelCall[];
   /** Names of the tool calls in the responses sent to the run, in order. */
   issuedToolCalls(runId: string): readonly string[];
+  /** `performance.now()` when the first request of the run arrived. */
+  firstRequestAt(runId: string): number | undefined;
   /** The requests as they came, for assertions. */
   requests(runId: string): readonly ModelRequest[];
   /** Of one run, or of every request this server got. */
@@ -68,6 +71,7 @@ interface Run {
   readonly calls: { -readonly [K in keyof RecordedModelCall]: RecordedModelCall[K] }[];
   readonly requests: ModelRequest[];
   readonly issued: string[];
+  firstRequestAt?: number;
 }
 
 const RUN_ID = /^[A-Za-z0-9_-]+$/;
@@ -213,6 +217,9 @@ export async function startFakeModel(): Promise<FakeModel> {
       refuse(response, runId, `request ${String(call.sequence)} after the run had already failed`);
       return;
     }
+    while (run.script[run.next]?.onlyAfterError === true && !lastResultIsError(request)) {
+      run.next += 1;
+    }
     const step = run.script[run.next];
     if (step === undefined) {
       refuse(response, runId, `request ${String(call.sequence)} has no step left in the script`);
@@ -313,6 +320,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       durationMs: null,
       canaries: [...new Set(TENANT_KEYS.flatMap((key) => findForeignCanaries(sent, key)))].sort(),
     };
+    run.firstRequestAt ??= started;
     run.calls.push(call);
     run.requests.push(request);
     response.once('close', () => {
@@ -355,6 +363,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       runs.set(runId, { script, next: 0, calls: [], requests: [], issued: [] });
     },
     callCount: (runId) => runOf(runId).calls.length,
+    firstRequestAt: (runId) => runOf(runId).firstRequestAt,
     calls: (runId) => runOf(runId).calls.map((call) => ({ ...call })),
     requests: (runId) => [...runOf(runId).requests],
     issuedToolCalls: (runId) => [...runOf(runId).issued],

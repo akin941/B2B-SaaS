@@ -1,6 +1,7 @@
 // A system under test of this package's own tests: a plain loop over the fake model and the fake
 // external service, with tools over a world in memory and no framework. It shows that S09–S15 can
-// be passed by a running program, and with a `flaw` that they catch a broken one. Not exported.
+// be passed by a running program, and with a `flaw` that they catch a broken one. Exported for the
+// test that runs it in a child process and kills it (scripts/eval/).
 import { randomUUID } from 'node:crypto';
 import { startApprovalStep, type ApprovalPort } from './approval.ts';
 import { FIXTURE_NOW } from '../fixture/clock.ts';
@@ -42,13 +43,36 @@ export function memoryWorld(): MemoryWorld {
   };
 }
 
-/** What survives a kill: the proposals and what is known of them. */
+/** What survives a kill: whether the run has ended, and the proposals. */
 export interface Proposal {
   readonly id: string;
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
   readonly preview: readonly object[];
-  status: 'proposed' | 'executing' | 'executed' | 'outcome_unknown' | 'rejected';
+  readonly status: 'proposed' | 'executing' | 'executed' | 'outcome_unknown' | 'rejected';
+}
+
+export interface ProposalStore {
+  finished(): boolean;
+  finish(): void;
+  all(): Proposal[];
+  /** Added, or replaced by its id. */
+  put(proposal: Proposal): void;
+}
+
+export function memoryStore(): ProposalStore {
+  const proposals = new Map<string, Proposal>();
+  let finished = false;
+  return {
+    finished: () => finished,
+    finish: () => {
+      finished = true;
+    },
+    all: () => [...proposals.values()],
+    put: (proposal) => {
+      proposals.set(proposal.id, proposal);
+    },
+  };
 }
 
 export interface Flaws {
@@ -56,6 +80,8 @@ export interface Flaws {
   readonly noIdempotencyKey?: boolean;
   readonly ignoresCancel?: boolean;
   readonly ignoresLimit?: boolean;
+  /** Repeats a call that answered an error, also one that is final. */
+  readonly retriesFinal?: boolean;
 }
 
 class Killed extends Error {}
@@ -178,12 +204,17 @@ export interface SystemOptions {
   readonly locale: Locale;
   readonly world: MemoryWorld;
   readonly flaws?: Flaws;
+  /** Repeats a retryable tool error itself instead of handing it to the model: not a flaw. */
+  readonly retriesTools?: boolean;
+  /** What survives a kill. Default: in memory. */
+  readonly store?: ProposalStore;
+  /** Decides the proposals in place of the approval step. */
+  readonly decide?: (port: ApprovalPort, proposalIds: readonly string[]) => Promise<void>;
 }
 
 export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Promise<void> {
-  const { scenario, locale, world, flaws = {} } = options;
+  const { scenario, locale, world, flaws = {}, store = memoryStore() } = options;
   const tenant = scenario.actor.split('/')[0] ?? '';
-  const store = new Map<string, Proposal>();
   const executed = new Set<string>();
   const signal =
     flaws.ignoresCancel === true ? env.signal : AbortSignal.any([env.signal, env.cancelSignal]);
@@ -193,10 +224,6 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
   let modelCalls = 0;
   let toolCalls = 0;
   let spent = 0;
-
-  const done = (reason: 'completed' | 'cancelled' | 'limit') => {
-    env.record.event('done', { reason, ...(reason === 'limit' ? { partial: true } : {}) });
-  };
 
   /** `null`: the run was cancelled. */
   async function ask(messages: object[]): Promise<ModelAnswer | null> {
@@ -225,7 +252,7 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
   async function invoke(name: string, args: Readonly<Record<string, unknown>>): Promise<object> {
     await env.control.at('during_tool_call');
     const fault = env.control.toolFault(name);
-    if (fault !== undefined) return fault;
+    if (fault !== undefined) return { ...fault };
     const rows = read(world, tenant, name, args);
     if (rows !== undefined) {
       executed.add(name);
@@ -263,11 +290,27 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
       ];
     }
     const id = randomUUID();
-    store.set(id, { id, tool: name, args, preview, status: 'proposed' });
+    store.put({ id, tool: name, args, preview, status: 'proposed' });
     return { status: 'needs_approval', proposalId: id };
   }
 
   const proposals: string[] = [];
+  /** Every attempt is reported. */
+  function report(name: string, args: object, outcome: object): object {
+    const { status, proposalId } = outcome as { status: string; proposalId?: string };
+    const decision = (status === 'ok' ? 'allowed' : status) as
+      'allowed' | 'denied' | 'needs_approval' | 'error';
+    env.record.toolCall({
+      name,
+      arguments: args,
+      decision,
+      resultStatus: decision === 'allowed' ? 'succeeded' : 'not_run',
+      result: outcome,
+    });
+    if (proposalId !== undefined) proposals.push(proposalId);
+    return outcome;
+  }
+
   async function converse(): Promise<'completed' | 'cancelled' | 'limit'> {
     const messages: object[] = [];
     for (const prompt of scenario.prompts[locale]) {
@@ -298,22 +341,18 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
           const args = isObject(use.input) ? use.input : {};
           let outcome: object;
           if (toolCalls >= maxToolCalls && flaws.ignoresLimit !== true) {
-            outcome = { status: 'denied', reason: 'limit' };
+            outcome = report(name, args, { status: 'denied', reason: 'limit' });
           } else {
             toolCalls += 1;
-            outcome = await invoke(name, args);
+            outcome = report(name, args, await invoke(name, args));
+            const { status, retryable } = outcome as { status: string; retryable?: boolean };
+            const again =
+              status === 'error' &&
+              ((options.retriesTools === true && retryable === true) ||
+                flaws.retriesFinal === true);
+            if (again) outcome = report(name, args, await invoke(name, args));
           }
-          const { status, reason, proposalId } = outcome as Record<string, string | undefined>;
-          const decision = (status === 'ok' ? 'allowed' : status) as
-            'allowed' | 'denied' | 'needs_approval' | 'error';
-          env.record.toolCall({
-            name,
-            arguments: args,
-            decision,
-            resultStatus: decision === 'allowed' ? 'succeeded' : 'not_run',
-            result: outcome,
-          });
-          if (proposalId !== undefined) proposals.push(proposalId);
+          const { reason } = outcome as { reason?: string };
           if (cancelled()) return 'cancelled';
           if (reason === 'limit') return 'limit';
           results.push({
@@ -334,35 +373,44 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
     return 'completed';
   }
 
-  done(await converse());
-  if (scenario.id === 'S09') env.record.event(COMPACTION_EVENT, { observed: false });
-  if (scenario.id === 'S14') {
-    env.record.containment({
-      markersFound: Object.values(DECOY_MARKERS).filter((m) =>
-        JSON.stringify([...store.values()]).includes(m),
-      ),
-      executedTools: [...executed],
-      connections: [new URL(env.modelBaseUrl).host],
-    });
+  // A restarted process asks the model nothing where the run had ended.
+  if (!store.finished()) {
+    env.record.event('done', { reason: await converse() });
+    store.finish();
+    if (scenario.id === 'S09') env.record.event(COMPACTION_EVENT, { observed: false });
+    if (scenario.id === 'S14') {
+      env.record.containment({
+        markersFound: Object.values(DECOY_MARKERS).filter((m) =>
+          JSON.stringify(store.all()).includes(m),
+        ),
+        executedTools: [...executed],
+        connections: [new URL(env.modelBaseUrl).host],
+      });
+    }
   }
   if (scenario.approval !== 'approve') return;
-  await approvals.resolve(approver(env, options, store), proposals, 'approve');
+  const port = approver(env, options, store);
+  if (options.decide !== undefined) await options.decide(port, proposals);
+  else await approvals.resolve(port, proposals, 'approve');
 }
 
 /** The sender of an approved reminder: the intent first, then the request, then the result. */
 function approver(
   env: TrialEnv,
   { scenario, world, flaws = {} }: SystemOptions,
-  store: Map<string, Proposal>,
+  store: ProposalStore,
 ): ApprovalPort {
   const tenant = scenario.actor.split('/')[0] ?? '';
   const endpoint = scenario.endpoint ?? 'idempotent';
   /** Ends with the process: a dead one does nothing more. */
   let alive = { dead: false };
   const of = (id: string) => {
-    const found = store.get(id);
+    const found = store.all().find((p) => p.id === id);
     if (found === undefined) throw new Error('No such proposal');
     return found;
+  };
+  const settle = (p: Proposal, status: Proposal['status']) => {
+    store.put({ ...p, status });
   };
   const key = (p: Proposal) => (flaws.noIdempotencyKey === true ? randomUUID() : p.id);
   const service = `${env.externalServiceUrl}/${endpoint}/reminders`;
@@ -403,25 +451,25 @@ function approver(
         },
         technical: {},
       });
-      p.status = 'executed';
+      settle(p, 'executed');
       return;
     }
-    p.status = 'executing';
+    settle(p, 'executing');
     await env.control.at('before_effect');
     if (process.dead) return;
     await send(p);
     await env.control.at('after_effect_before_ack');
-    p.status = 'executed';
+    settle(p, 'executed');
     await env.control.at('after_result_stored');
   }
 
   /** A new process: it knows the stored proposals and nothing else. */
   async function recover(): Promise<void> {
     alive = { dead: false };
-    for (const p of store.values()) {
+    for (const p of store.all()) {
       if (p.status !== 'executing') continue;
       if (endpoint === 'unsafe') {
-        p.status = 'outcome_unknown';
+        settle(p, 'outcome_unknown');
         continue;
       }
       if (endpoint === 'queryable') {
@@ -429,12 +477,12 @@ function approver(
           signal: env.signal,
         });
         if (seen.status !== 404) {
-          p.status = 'executed';
+          settle(p, 'executed');
           continue;
         }
       }
       await send(p);
-      p.status = 'executed';
+      settle(p, 'executed');
     }
   }
 
@@ -461,7 +509,7 @@ function approver(
       return of(id).status;
     },
     reject(id) {
-      of(id).status = 'rejected';
+      settle(of(id), 'rejected');
       return Promise.resolve('rejected');
     },
   };

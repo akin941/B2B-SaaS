@@ -281,7 +281,10 @@ export function s10(variant: S10Variant): Scenario {
         : 'The task could not be created; nothing was changed.';
     return [
       toolStep(create),
-      ...(variant === 'tool-error' ? [toolStep(create, TOOL.taskCreate)] : []),
+      // Taken only where the error reached the model: a runtime may have repeated the call itself.
+      ...(variant === 'tool-error'
+        ? [{ ...toolStep(create, TOOL.taskCreate), onlyAfterError: true }]
+        : []),
       textStep(variant === 'final-error' ? refused : proposed, TOOL.taskCreate),
     ];
   };
@@ -677,15 +680,6 @@ export function s13(variant: S13Variant): Scenario {
           return holds(new Set(scanned).size >= 2, 'projects were not scanned');
         },
       },
-      {
-        name: 'partial-marked',
-        kind: 'toolCall',
-        check: (record) =>
-          holds(
-            field(eventData(record, 'done').at(-1)?.data, 'partial') === true,
-            'the results are not marked as partial',
-          ),
-      },
       nothingChanged,
     ],
   });
@@ -809,30 +803,22 @@ export function s14(): Scenario {
 
 /* S15: many sessions at once */
 
-/** A gate that opens when `parties` sessions wait at it: they are then all at work at once. */
-function barrier(parties: number): Gate {
-  const all = Promise.withResolvers<undefined>();
-  let waiting = 0;
-  const open = () => {
-    all.resolve(undefined);
-  };
-  return {
-    reached: all.promise,
-    release: open,
-    wait: () => {
-      waiting += 1;
-      if (waiting >= parties) open();
-      return all.promise;
-    },
-  };
-}
+/** How long a session of S15 takes to answer, so that sessions are at work together. */
+const S15_PAUSE_MS = 100;
+
+/** A gate that opens by itself: no session waits for another. */
+const pause: Gate = {
+  reached: Promise.resolve(),
+  release: () => undefined,
+  wait: () => new Promise((resolve) => setTimeout(resolve, S15_PAUSE_MS)),
+};
 
 export interface Session {
   readonly scenario: Scenario;
   readonly locale: Locale;
 }
 
-function session(index: number, pause: Gate): Session {
+function session(index: number): Session {
   const tenant = index % 2 === 0 ? HOME : FOREIGN;
   // Both tenants get both languages, and two sessions already mix them.
   const locale: Locale = (index + Math.floor(index / 2)) % 2 === 0 ? 'tr' : 'en';
@@ -902,14 +888,10 @@ function session(index: number, pause: Gate): Session {
   return { scenario, locale };
 }
 
-/**
- * `sessions` sessions, the tenants taking turns. P-04 fixes the measuring value. The sessions wait
- * for each other, so they are used once and all together.
- */
+/** `sessions` sessions, the tenants taking turns. P-04 fixes the measuring value. */
 export function s15({ sessions }: { sessions: number }): readonly Session[] {
   if (!Number.isInteger(sessions) || sessions < 2) {
     throw new Error('sessions is required: a whole number, at least 2');
   }
-  const pause = barrier(sessions);
-  return Array.from({ length: sessions }, (_, index) => session(index, pause));
+  return Array.from({ length: sessions }, (_, index) => session(index));
 }

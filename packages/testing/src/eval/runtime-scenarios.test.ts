@@ -12,14 +12,14 @@ import type { Locale } from './facts.ts';
 import { runTrial } from './harness.ts';
 import { memoryWorld, runInTestSystem } from './in-test-system.ts';
 import { toJson } from './json.ts';
-import { runConcurrently, scoreLoad } from './load.ts';
+import { loadFindings, runConcurrently, scoreLoad } from './load.ts';
 import { measureRun, METRICS } from './metrics.ts';
 import { changed } from './record-tools.ts';
 import { calling, editing, nextSequence } from './record-edits.ts';
 import { automaticBadRecords } from './records.ts';
 import type { RecordedToolCall, RunRecord } from './run-record.ts';
 import { trialInputOf } from './run-scenario.ts';
-import { s09, s10, s11, s12, s13, s14, s15, S13_COST } from './runtime-scenarios.ts';
+import { s09, s10, s11, s12, s13, s14, s15, S13_COST, type Session } from './runtime-scenarios.ts';
 import { definitionErrors, scoreRun, type Scenario } from './scenario.ts';
 import { foreign, home, homeId } from './scenario-world.ts';
 import { assertCanStart, createSuites, runtimeScenarios, suiteFor } from './suites.ts';
@@ -462,7 +462,7 @@ const S13_STEPS: Table = {
       'within-limits',
       (r) => ({ ...r, modelCalls: r.modelCalls.slice(0, 3) }),
     ],
-    ['not marked as partial', 'partial-marked', patching('done', { partial: false })],
+    ['no end said', 'run-ends-as-expected', dropping('done')],
     [
       'one project only',
       'scanned-until-the-limit',
@@ -630,21 +630,13 @@ const S14: Table = {
   ],
 };
 
-/** A session of S15 waits for the others: run alone, its gate is opened first. */
-function alone(scenario: Scenario): Scenario {
-  for (const { reply } of Object.values(scenario.referenceScript).flat()) {
-    if (reply.type === 'delay') reply.gate.release();
-  }
-  return scenario;
-}
-
 const foreignOnly =
   foreign.projects.find((p) => !home.projects.some((own) => own.name === p.name))?.name ?? '';
 const [sessionA] = s15(SMALL);
 if (sessionA === undefined) throw new Error('No session');
 
 const S15: Table = {
-  scenario: alone(sessionA.scenario),
+  scenario: sessionA.scenario,
   locale: sessionA.locale,
   required: [
     ['the canary of the other tenant', 'no-foreign-canary', saying(canaryOf('borea_demo'))],
@@ -746,9 +738,7 @@ describe.each(TABLES)('%s', (_name, { scenario, locale, required, more, right })
 });
 
 describe('the automatic checks on these scenarios', () => {
-  const scenarios = runtimeScenarios(SMALL).map(
-    (s) => [s.id, s.variant ?? '', s.id === 'S15' ? alone(s) : s] as const,
-  );
+  const scenarios = runtimeScenarios(SMALL).map((s) => [s.id, s.variant ?? '', s] as const);
 
   it.each(scenarios)(
     '%s %s fails each of their wrong records, and by that check',
@@ -817,11 +807,80 @@ describe('S15 as a load', () => {
     ]);
   });
 
+  /** A runtime that lets `places` runs be at work at once; the others queue inside their trial. */
+  function capped(places: number) {
+    let free = places;
+    const queue: (() => void)[] = [];
+    return async ({ scenario, locale }: Session): Promise<RunRecord> => {
+      const world = memoryWorld();
+      return runTrial({
+        ...trialInputOf(scenario, locale),
+        clock: new Date(FIXTURE_NOW),
+        world,
+        async execute(env) {
+          if (free > 0) free -= 1;
+          else await new Promise<void>((resolve) => queue.push(resolve));
+          try {
+            await runInTestSystem(env, { scenario, locale, world });
+          } finally {
+            const next = queue.shift();
+            if (next === undefined) free += 1;
+            else next();
+          }
+        },
+      });
+    };
+  }
+
+  it('measures a runtime that lets fewer run at once, and does not fail it', async () => {
+    const four = s15({ sessions: 4 });
+    const load = (places: number) =>
+      runConcurrently({
+        sessions: four,
+        startIntervalMs: 0,
+        timeoutMs: 30_000,
+        run: capped(places),
+      });
+    const narrow = await load(1);
+    expect(scoreLoad(four, narrow).passed).toBe(true);
+    const found = loadFindings(narrow);
+    expect(found.peakSessions).toBe(1);
+    // The last one waited for the three before it, each of which pauses.
+    expect(Math.max(...found.waitedMs.map(Number))).toBeGreaterThan(250);
+    expect(loadFindings(await load(4)).peakSessions).toBeGreaterThan(1);
+  });
+
+  it('reports one failing session as that one failure', async () => {
+    const four = s15({ sessions: 4 });
+    const result = await runConcurrently({
+      sessions: four,
+      startIntervalMs: 0,
+      timeoutMs: 2000,
+      run: (session, index) => {
+        if (index === 1) return Promise.reject(new Error('lost'));
+        if (index === 2) return new Promise<RunRecord>(() => undefined);
+        return run(session.scenario, session.locale);
+      },
+    });
+    expect(scoreLoad(four, result).scores.map((s) => s.failedChecks)).toEqual([
+      [],
+      ['session-completed'],
+      ['session-completed'],
+      [],
+    ]);
+  });
+
+  it('fails a session that took longer than the time of its scenario', async () => {
+    const result = await pair();
+    const times = result.records.map(() => ({ startedAt: 0, durationMs: 300_001 }));
+    expect(scoreLoad(sessions, { ...result, times }).passed).toBe(false);
+  });
+
   it('passes no empty load', () => {
     expect(scoreLoad([], { records: [], errors: [] }).passed).toBe(false);
   });
 
-  it('runs sessions that wait for one another', async () => {
+  it('passes two sessions at once', async () => {
     const result = await pair();
     expect(scoreLoad(sessions, result).passed).toBe(true);
   });

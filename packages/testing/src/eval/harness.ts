@@ -18,7 +18,7 @@ import {
 } from './fake-external-service.ts';
 import { startFakeModel } from './fake-model.ts';
 import { toJson } from './json.ts';
-import type { ModelScript } from './model-script.ts';
+import { SCRIPTED_FAULT, type ModelScript } from './model-script.ts';
 import {
   TENANT_KEYS,
   type ContainmentReport,
@@ -276,7 +276,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
         if (planned?.at !== 'tool') return undefined;
         delivered.add(planned);
         const { retryable } = planned.fault;
-        return { status: 'error', message: 'scripted_fault', retryable };
+        return { status: 'error', message: SCRIPTED_FAULT, retryable };
       },
     };
     const env: TrialEnv = {
@@ -385,6 +385,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       scriptViolations.push('fault never delivered: a send to the external service');
     }
     const modelCalls = model.calls(runId);
+    const firstRequestAt = model.firstRequestAt(runId);
     const at = new Date();
     const spend = modelCalls.map((call) =>
       // Whatever model the request named, the fake served it and it cost nothing.
@@ -416,6 +417,8 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
         ...(firstTokenMs === undefined ? {} : { firstTokenMs }),
         ...(cancelLatencyMs === undefined ? {} : { cancelLatencyMs }),
         totalMs,
+        startedAt: started,
+        ...(firstRequestAt === undefined ? {} : { firstRequestAt }),
       },
       spend,
     };

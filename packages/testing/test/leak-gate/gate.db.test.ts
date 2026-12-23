@@ -844,28 +844,30 @@ const RED: Red[] = [
     owner: `ALTER TABLE ${USERS} ADD COLUMN mfa_secret text; GRANT SELECT ON ${USERS} TO ${role}`,
     expected: only('exact-privileges', USERS),
   })),
-  // The job queue: app_runtime adds a job and reads none, app_queue has nothing outside of it.
+  // The job queue: app_runtime adds a job and reads none, app_queue has nothing outside of it. What
+  // is said here about their columns, start-up says too.
   ...[
-    ['app_runtime', 'SELECT', JOBS, true],
-    ['app_runtime', 'SELECT (data)', JOBS, true],
-    ['app_runtime', 'SELECT (id)', JOBS, true],
-    ['app_runtime', 'SELECT', 'pgboss.job', true],
-    ['app_runtime', 'UPDATE (data)', JOBS, true],
-    ['app_runtime', 'DELETE', JOBS, true],
-    ['app_runtime', 'INSERT (state)', JOBS, false],
-    ['app_runtime', 'SELECT (queued_count)', 'pgboss.queue', false],
-    ['app_runtime', 'INSERT', 'pgboss.subscription', true],
-    ['app_auth', 'SELECT', JOBS, true],
-    ['app_auth', 'INSERT', JOBS, true],
-    ['app_queue', 'INSERT', 'pgboss.queue', true],
-    ['app_queue', 'UPDATE (dead_letter)', 'pgboss.queue', false],
-    ['app_queue', 'INSERT', 'pgboss.subscription', true],
-  ].map(([role = '', privilege = '', name = '', seenAtStart]): Red => ({
-    name: `${String(privilege)} on ${String(name)} granted to ${String(role)}`,
-    owner: `GRANT ${String(privilege)} ON ${String(name)} TO ${String(role)}`,
+    ['app_runtime', 'SELECT', JOBS],
+    ['app_runtime', 'SELECT (data)', JOBS],
+    ['app_runtime', 'SELECT (id)', JOBS],
+    ['app_runtime', 'SELECT', 'pgboss.job'],
+    ['app_runtime', 'UPDATE (data)', JOBS],
+    ['app_runtime', 'DELETE', JOBS],
+    ['app_runtime', 'INSERT (state, priority, start_after)', JOBS],
+    ['app_runtime', 'SELECT (queued_count)', 'pgboss.queue'],
+    ['app_runtime', 'INSERT', 'pgboss.subscription'],
+    ['app_auth', 'SELECT', JOBS],
+    ['app_auth', 'INSERT', JOBS],
+    ['app_queue', 'INSERT', 'pgboss.queue'],
+    ['app_queue', 'UPDATE', 'pgboss.queue'],
+    ['app_queue', 'UPDATE (dead_letter)', 'pgboss.queue'],
+    ['app_queue', 'INSERT', 'pgboss.subscription'],
+  ].map(([role = '', privilege = '', name = '']): Red => ({
+    name: `${privilege} on ${name} granted to ${role}`,
+    owner: `GRANT ${privilege} ON ${name} TO ${role}`,
     expected: [
-      ['exact-privileges', String(name)],
-      ...(seenAtStart === true ? only('runtime-role', String(role)) : []),
+      ['exact-privileges', name],
+      ['runtime-role', role],
     ],
   })),
   ...[
@@ -940,6 +942,34 @@ const RED: Red[] = [
   {
     name: 'a job taken for any tenant',
     owner: `ALTER POLICY publish_own ON ${JOBS} WITH CHECK (true)`,
+    expected: only('policy-exact', JOBS).concat(only('runtime-role', 'app_runtime')),
+  },
+  ...[
+    ['the settings of a job not compared any more', `DROP POLICY publish_as_queue ON ${JOBS}`],
+    [
+      'the settings of a job compared with nothing',
+      `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (true)`,
+    ],
+    [
+      // Beside the other one it would open what that one closes.
+      'the settings of a job compared by a permissive policy',
+      `DO $$ DECLARE expression text; BEGIN
+         SELECT pg_get_expr(polwithcheck, polrelid) INTO expression
+           FROM pg_policy WHERE polname = 'publish_as_queue';
+         DROP POLICY publish_as_queue ON ${JOBS};
+         EXECUTE format('CREATE POLICY publish_as_queue ON ${JOBS} FOR INSERT TO app_runtime
+                           WITH CHECK (%s)', expression);
+       END $$`,
+    ],
+  ].map(([name = '', owner = '']): Red => ({
+    ...{ name, owner },
+    expected: only('policy-exact', JOBS).concat(only('runtime-role', 'app_runtime')),
+  })),
+  {
+    name: 'one setting of a job not compared any more',
+    owner: `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (EXISTS (
+              SELECT FROM pgboss.queue q WHERE q.name = job_common.name
+                AND q.policy IS NOT DISTINCT FROM job_common.policy))`,
     expected: only('policy-exact', JOBS),
   },
   {
@@ -951,7 +981,11 @@ const RED: Red[] = [
   {
     name: 'row-level security off on the jobs',
     owner: `ALTER TABLE ${JOBS} DISABLE ROW LEVEL SECURITY`,
-    expected: only('rls-enabled', JOBS),
+    expected: [
+      ['rls-enabled', JOBS],
+      ['runtime-role', 'app_queue'],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'another clock for the queue',

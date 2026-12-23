@@ -19,6 +19,8 @@ export interface StubService {
   readonly url: string;
   /** For the next requests, in order; after them every request is answered `OK`. */
   script(...answers: Answer[]): void;
+  /** From now on a look-up gets no answer at all. */
+  muteLookups(): void;
   /** Requests that have arrived, answered or not. */
   requests(): number;
   effects(): number;
@@ -40,10 +42,12 @@ export async function startStubService(): Promise<StubService> {
   const answers: Answer[] = [];
   const references: (string | undefined)[] = [];
   let requests = 0;
+  let mute = false;
   const server = createServer((request, response) => {
     void (async () => {
       const lookup = /^\/queryable\/reminders\/([^/]+)$/.exec(request.url ?? '')?.[1];
       if (request.method === 'GET' && lookup !== undefined) {
+        if (mute) return;
         const found = references.filter((reference) => reference === lookup);
         response.writeHead(found.length > 0 ? 200 : 404, { connection: 'close' });
         response.end(JSON.stringify({ effects: found.map(() => ({ sequence: 1 })) }));
@@ -67,6 +71,9 @@ export async function startStubService(): Promise<StubService> {
   return {
     url: `http://127.0.0.1:${String(port)}`,
     script: (...next) => answers.push(...next),
+    muteLookups: () => {
+      mute = true;
+    },
     requests: () => requests,
     effects: () => references.length,
     close: () =>

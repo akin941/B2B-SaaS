@@ -6,8 +6,14 @@
 // before the lease does; and only the holder of the token writes a result or frees the key.
 // What this cannot close: a process that stops between the last look at its lease and the write to
 // the socket, for longer than a recoverer waits, then sends beside that recoverer. A service that
-// takes an idempotency key drops the second; a queryable one does not. The real executor should
-// prefer idempotent endpoints, and leave a second send to a queryable one to a person.
+// takes an idempotency key drops the second; a queryable one does not.
+// The clocks are part of it: a lease is measured on each process's own clock, so a recoverer whose
+// clock is ahead of the sender's by more than the lease (and, for a queryable intent, one timeout:
+// about 50 s by default) takes a live intent over, and can send a queryable message twice.
+// And "not found" assumes that a request has reached the service within one timeout of its sender
+// giving up; one that arrives later is sent beside its repetition.
+// The real executor should take lease time from the database clock, prefer idempotent endpoints,
+// and leave a second send to a queryable one to a person.
 import { newId, type TenantContext } from '@aibos/contracts';
 import { randomUUID } from 'node:crypto';
 import { TenantTxAbortedError, TenantTxOutcomeUnknownError, type TenantTx } from '@aibos/db';
@@ -171,6 +177,9 @@ async function check(env: Env, tx: TenantTx, p: ProposalRow): Promise<Checked | 
       ? null
       : await loadAccess(tx, p.approved_by_membership_id, true);
   if (creator === null || approver === null) return 'forbidden';
+  // Asked here too: with no target, the check of the records below would ask nobody.
+  if (!env.rules.permits(creator, tool.permission)) return 'forbidden';
+  if (!env.rules.permits(approver, tool.permission)) return 'forbidden';
   const prepared = await tool.prepare(tx, args, creator, true);
   if (prepared !== null) {
     if (!reachesAll(env, creator, tool, prepared)) return 'forbidden';
@@ -406,6 +415,8 @@ const newLease = (env: Env) => ({
 /** The row, locked, if the intent is still this sender's. */
 async function held(tx: TenantTx, id: string, token: string, env: Env) {
   const p = await loadProposal(tx, id);
+  // The token stays in the row when the proposal leaves `executing`: both are asked, so that a
+  // settled proposal is never written again.
   const mine = p?.state === 'executing' && env.rules.holds(p.lease_token, token);
   return { p, mine };
 }
@@ -600,7 +611,12 @@ async function recoverIntent(env: Env, id: string): Promise<ExecutionResult> {
   if (endpoint === 'unsafe') return storeDelivery(env, id, token, { known: 'nothing' });
   if (endpoint === 'queryable') {
     const seen = await lookUp(env.external, serviceKey(env.ctx.tenantId, p.idempotency_key));
-    if (seen === null) return PENDING;
+    if (seen === null) {
+      // A service that never answers would hold the intent for ever: once the approval has
+      // expired (and the grace above has passed) it is settled as unknown, its key kept.
+      if (env.rules.unexpired(p.expires_at, env.clock.now())) return PENDING;
+      return storeDelivery(env, id, token, { known: 'nothing' });
+    }
     if (seen.found) return storeDelivery(env, id, token, { known: 'done', result: seen.result });
   }
   // Sending is a new effect: it needs everything an execution needs, as the rows are now.
@@ -619,11 +635,17 @@ export async function recoverPending(env: Env, runId: string): Promise<Recovered
   );
   const recovered: Recovered[] = [];
   for (const { id, state } of pending) {
+    // Why a proposal could not be settled: for the record, never for the caller.
+    let detail: string | null = null;
+    const failure = (why: string) => {
+      detail = why;
+    };
     const result =
       state === 'approved'
-        ? await executeOrLeave(env, id)
+        ? await executeOrLeave(env, id, failure)
         : await recoverIntent(env, id).catch((error: unknown) => {
             if (isCrash(error)) throw error;
+            failure(describeError(error));
             return PENDING;
           });
     recovered.push({ proposalId: id, result });
@@ -631,7 +653,11 @@ export async function recoverPending(env: Env, runId: string): Promise<Recovered
       await env.db.withTenantTx(env.ctx, async (tx) => {
         const p = await loadProposal(tx, id, false);
         if (p === undefined) return;
-        await insertStep(env, tx, recoveryStep(env, p), { outcome: result, proposalId: id });
+        await insertStep(env, tx, recoveryStep(env, p), {
+          outcome: result,
+          proposalId: id,
+          detail,
+        });
       });
     });
     env.record.event('proposal_recovered', { proposalId: id, status: result.status });

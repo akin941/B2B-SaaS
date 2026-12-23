@@ -290,3 +290,62 @@ describe('the lease of an intent', () => {
     ]);
   });
 });
+
+describe('the lease a permit renewed', () => {
+  it('is in the row: a recoverer past the lease of the intent leaves the sender alone', async () => {
+    let meanwhile: unknown;
+    const first = await sender('idempotent', {
+      hooks: {
+        at: async (point) => {
+          // 3 s into the lease of 8 s the permit renews it, to 11 s.
+          if (point === 'external:intentStored') bench.advance(3000);
+          if (point !== 'external:sending') return;
+          // 8.5 s: past the lease of the intent, within the renewed one.
+          bench.advance(5500);
+          meanwhile = await (await sender('idempotent')).recoverPending('run-1');
+        },
+      },
+    });
+    const id = await propose(first, 'reminder.send', reminder());
+    expect((await approve(first, id, await ctx())).status).toBe('executed');
+    expect(meanwhile).toMatchObject([{ result: { status: 'pending' } }]);
+    expect(stub.requests()).toBe(1);
+  });
+});
+
+describe('a look-up that never answers', () => {
+  it('ends as unknown after the expiry and the grace of the lease, its key kept', async () => {
+    const executor = await sender('queryable', {
+      timeoutMs: 300,
+      approvalTtlMs: 500,
+      hooks: crashAt('external:intentStored'),
+    });
+    const id = await propose(executor, 'reminder.send', reminder());
+    await expect(approve(executor, id, await ctx())).rejects.toThrow('crash');
+    stub.muteLookups();
+    const restarted = await sender('queryable', { timeoutMs: 300 });
+    const recover = async () => (await restarted.recoverPending('run-1'))[0]?.result;
+    // Expired, and the lease of 1.2 s over, but not yet its grace of 0.3 s.
+    bench.advance(1300);
+    expect(await recover()).toEqual({ status: 'pending' });
+    expect((await proposal(bench, id)).state).toBe('executing');
+    bench.advance(300);
+    expect(await recover()).toEqual({ status: 'outcome_unknown' });
+    expect((await proposal(bench, id)).state).toBe('outcome_unknown');
+    const keys = await bench.inTenant('acme_demo', (tx) =>
+      tablesOf(tx).selectFrom('poc.idempotency_key').select('released').execute(),
+    );
+    expect(keys).toEqual([{ released: false }]);
+    expect(stub.requests()).toBe(0);
+  });
+
+  it('is left pending while the approval has not expired', async () => {
+    const id = await abandoned('queryable');
+    stub.muteLookups();
+    const restarted = await sender('queryable', { timeoutMs: 300 });
+    expect(await restarted.recoverPending('run-1')).toMatchObject([
+      { result: { status: 'pending' } },
+    ]);
+    expect((await proposal(bench, id)).state).toBe('executing');
+  });
+});

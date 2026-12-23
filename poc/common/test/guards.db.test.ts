@@ -2,6 +2,7 @@
 // application role may do to the executor's tables.
 import { TenantTxAbortedError } from '@aibos/db';
 import { sql } from 'kysely';
+import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pocContext, type PocUserKey } from '../src/context.ts';
 import { TOOLS, type Tool, type WriteTool } from '../src/tools/definitions.ts';
@@ -370,5 +371,72 @@ describe('a write that fails for good', () => {
     );
     expect(await outcome(new Error('a bug'), 'e')).toBe('failed');
     await expectUnchanged(bench, before);
+  });
+});
+
+describe('the permission at execution of a tool with no target', () => {
+  const untargeted: Tool = {
+    ...(TOOLS.find((tool) => tool.name === 'task.create') as WriteTool),
+    name: 'note.add',
+    input: z.strictObject({}),
+    prepare: () => Promise.resolve({ targets: [], versions: [], preview: [] }),
+    execute: () => Promise.resolve({ done: true }),
+  };
+
+  it.each([
+    ['nobody', 'executed'],
+    ['specialist', 'failed'],
+    ['manager', 'failed'],
+  ])('when %s lost it after the approval: %s', async (who, status) => {
+    const options = { user: 'acme_demo/specialist', tools: [untargeted] } as const;
+    const executor = await bench.executor({ ...options, hooks: crashAt('internal:beforeCommit') });
+    const id = await propose(executor, 'note.add', {});
+    await expect(approve(executor, id, await ctx())).rejects.toThrow('crash');
+    if (who !== 'nobody') {
+      // The specialist asked for it, the manager approved it.
+      await bench.inTenant('acme_demo', (tx) =>
+        tablesOf(tx)
+          .updateTable('poc.role_assignment')
+          .set({ role_id: acme('role/assistant') })
+          .where('membership_id', '=', member(who))
+          .execute(),
+      );
+    }
+    const [recovered] = await (await bench.executor(options)).recoverPending('run-1');
+    expect(recovered?.result.status).toBe(status);
+  });
+});
+
+describe('a proposal that cannot be recovered', () => {
+  const broken = (name: string): Tool => ({
+    ...(TOOLS.find((tool) => tool.name === name) as WriteTool),
+    prepare: () => Promise.reject(new Error('relation hidden_detail is gone')),
+  });
+
+  it.each<[name: string, crash: string, args: () => object]>([
+    ['task.assign', 'internal:beforeCommit', () => assigned('t01', 'specialist2')],
+    [
+      'reminder.send',
+      'external:beforeIntent',
+      () => ({ documentRequestId: acme('documentRequest/1'), text: 'x' }),
+    ],
+    [
+      'reminder.send',
+      'external:intentStored',
+      () => ({ documentRequestId: acme('documentRequest/1'), text: 'x' }),
+    ],
+  ])('says why in the record alone: %s after %s', async (name, crash, args) => {
+    const executor = await bench.executor({ hooks: crashAt(crash) });
+    const id = await propose(executor, name, args());
+    await expect(approve(executor, id, await ctx())).rejects.toThrow('crash');
+    // Past the lease of a stored intent.
+    bench.advance(60_000);
+    const restarted = await bench.executor({ tools: [broken(name)] });
+    const recovered = await restarted.recoverPending('run-1');
+    expect(JSON.stringify([recovered, bench.events])).not.toContain('hidden_detail');
+    const details = (await steps(bench))
+      .filter((step) => step.kind === 'recovery')
+      .map((step) => step.detail ?? '');
+    expect(details.join()).toContain('hidden_detail');
   });
 });

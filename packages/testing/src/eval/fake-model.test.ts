@@ -4,6 +4,7 @@ import { networkInterfaces } from 'node:os';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { canaryOf } from '../fixture/canary.js';
 import { converse, parseEvents, request, send, tool } from '../../test/eval/client.ts';
+import { resolveArguments } from './model-script.ts';
 import { startFakeModel, type FakeModel } from './fake-model.js';
 import { createGate } from './gate.js';
 import type { ModelStep } from './model-script.js';
@@ -287,6 +288,16 @@ describe('what the script does not cover is refused and recorded', () => {
     const violations = await refusal(url, afterList(result, more), runId);
     expect(violations).toHaveLength(1);
     expect(violations[0]).toMatch(`step 1: ${reference}: `);
+  });
+
+  it('resolves a reference to a tool whose name holds a dot, and only to that tool', () => {
+    const messages = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: '1', name: 'task.list' }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: '1', content: '{"a":"x"}' }] },
+    ];
+    expect(resolveArguments({ $result: 'task.list.a' }, messages)).toBe('x');
+    expect(() => resolveArguments({ $result: 'task.a' }, messages)).toThrow('no result');
+    expect(() => resolveArguments({ $result: 'task.lists.a' }, messages)).toThrow('no result');
   });
 
   it('everything after a first violation, though a step is left', async () => {

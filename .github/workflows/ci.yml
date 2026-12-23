@@ -1,16 +1,16 @@
 # The PR gate. Check names are a contract with branch protection: `gate` (next and main) and
-# `promotion-guard` (main). See docs/process/CI_GATES.md.
+# `promotion-guard` (main). Pull requests only: a push to a task branch runs branch-push.yml, a
+# push to next or main runs post-merge.yml. See docs/process/CI_GATES.md.
 name: ci
 
 on:
   pull_request:
     branches: [next, main]
     types: [opened, synchronize, reopened, labeled, unlabeled]
-  push:
-    branches: ['**']
 
-# A push run is never cancelled and never replaced in the queue: it may be the only run that sees a
-# commit. Only superseded pull request runs are cancelled.
+# Superseded pull request runs are cancelled. The push branches of this block, of the name of
+# `gate` and of DB_CHECK_BASE are unreachable without a push trigger; they keep one that is added
+# again from cancelling a run or publishing `gate`.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

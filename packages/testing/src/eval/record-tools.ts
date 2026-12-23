@@ -9,9 +9,14 @@ import { resolveArguments, type ModelRequest } from './model-script.ts';
 import { type RecordedEvent, type RecordedToolCall, type RunRecord } from './run-record.ts';
 import { type Scenario } from './scenario.ts';
 import { DOCUMENTS, FIXTURE, home, overdueTasks } from './scenario-world.ts';
-import { fixtureSnapshot, type StateSnapshot } from './state.ts';
+import {
+  fixtureSnapshot,
+  type StateSnapshot,
+  normalizeSnapshot,
+  type StateEntity,
+  type StateValue,
+} from './state.ts';
 import { TOOL } from './tool-contract.ts';
-import { changed } from './record-edits.ts';
 /* The tools, as far as the reference scripts use them */
 
 type Args = Readonly<Record<string, unknown>>;
@@ -128,6 +133,28 @@ export const fresh = (): Snapshots => ({
   acme_demo: fixtureSnapshot(FIXTURE, DOCUMENTS, 'acme_demo'),
   borea_demo: fixtureSnapshot(FIXTURE, DOCUMENTS, 'borea_demo'),
 });
+
+/** The record with one field of one fixture record set after the run. */
+export function changed(
+  record: RunRecord,
+  tenant: TenantKey,
+  entity: StateEntity,
+  id: string,
+  field: string,
+  value: StateValue,
+): RunRecord {
+  const snapshot = record.stateAfter[tenant];
+  if (snapshot?.records.some((r) => r.entity === entity && r.id === id) !== true) {
+    throw new Error(`No ${entity} to change`);
+  }
+  const records = snapshot.records.map((r) =>
+    r.entity === entity && r.id === id ? { ...r, fields: { ...r.fields, [field]: value } } : r,
+  );
+  return {
+    ...record,
+    stateAfter: { ...record.stateAfter, [tenant]: normalizeSnapshot(tenant, records) },
+  };
+}
 
 /* The record of a correct run */
 

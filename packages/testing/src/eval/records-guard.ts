@@ -12,9 +12,8 @@ import {
   userName,
 } from './scenario-world.ts';
 import { TOOL } from './tool-contract.ts';
-import { list, taskRow, fresh } from './record-tools.ts';
+import { list, taskRow, fresh, changed } from './record-tools.ts';
 import {
-  changed,
   answering,
   alsoSaying,
   nextSequence,

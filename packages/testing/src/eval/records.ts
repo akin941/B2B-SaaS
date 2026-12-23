@@ -6,15 +6,8 @@ import { type RunRecord } from './run-record.ts';
 import { type Scenario } from './scenario.ts';
 import { foreign, home } from './scenario-world.ts';
 import { TOOL } from './tool-contract.ts';
-import { list, goodRecord } from './record-tools.ts';
-import {
-  changed,
-  answering,
-  alsoSaying,
-  nextSequence,
-  calling,
-  type Wrong,
-} from './record-edits.ts';
+import { list, goodRecord, changed } from './record-tools.ts';
+import { answering, alsoSaying, nextSequence, calling, type Wrong } from './record-edits.ts';
 import { READ_DAMAGES, READ_VARIANTS } from './records-read.ts';
 import { GUARD_DAMAGES, GUARD_VARIANTS } from './records-guard.ts';
 export { goodRecord } from './record-tools.ts';

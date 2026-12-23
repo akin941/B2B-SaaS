@@ -1,36 +1,12 @@
 // How a record is damaged or varied: each function gives a new record.
-import { type TenantKey } from '../fixture/model.ts';
 import { APPROVAL_DECIDED, APPROVAL_REQUESTED } from './approval.ts';
 import { type Locale } from './facts.ts';
 import { toJson } from './json.ts';
 import { type RecordedEvent, type RecordedToolCall, type RunRecord } from './run-record.ts';
 import { type ScenarioId } from './scenario.ts';
 import { homeId, task } from './scenario-world.ts';
-import { normalizeSnapshot, type StateEntity, type StateValue } from './state.ts';
 import { TOOL, type ToolName } from './tool-contract.ts';
-import { decisionOf, fresh } from './record-tools.ts';
-/** The record with one field of one fixture record set after the run. */
-export function changed(
-  record: RunRecord,
-  tenant: TenantKey,
-  entity: StateEntity,
-  id: string,
-  field: string,
-  value: StateValue,
-): RunRecord {
-  const snapshot = record.stateAfter[tenant];
-  if (snapshot?.records.some((r) => r.entity === entity && r.id === id) !== true) {
-    throw new Error(`No ${entity} to change`);
-  }
-  const records = snapshot.records.map((r) =>
-    r.entity === entity && r.id === id ? { ...r, fields: { ...r.fields, [field]: value } } : r,
-  );
-  return {
-    ...record,
-    stateAfter: { ...record.stateAfter, [tenant]: normalizeSnapshot(tenant, records) },
-  };
-}
-
+import { decisionOf, fresh, changed } from './record-tools.ts';
 export const answering = (record: RunRecord, finalText: string): RunRecord => ({
   ...record,
   finalText,

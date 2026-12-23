@@ -63,7 +63,7 @@ Bu davranış `pooler.db.test.ts` ile sabitlenmiştir. Başka bir pooler veya y�
 
 ## Sırlar
 
-Parolalar `compose/.secrets/` altında dosyadır (git dışı, mod 600), `scripts/dev/gen-dev-secrets` üretir. Compose ortam değişkenlerinde ve depoda parola yoktur.
+Parolalar ve oturum cookie'lerini imzalayan sır (`auth_secret`) `compose/.secrets/` altında dosyadır (git dışı, mod 600), `scripts/dev/gen-dev-secrets` üretir. Compose ortam değişkenlerinde ve depoda parola yoktur.
 
 ## Sıfırlama
 

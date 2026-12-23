@@ -35,6 +35,8 @@ function target(database: string, role: Role, via: 'direct' | 'pooler'): Env {
   return { DB_HOST: host, DB_PORT: String(port), DB_NAME: database };
 }
 
+const authSecret = resolve(root, 'infra/compose/.secrets/auth_secret');
+
 const apiEnv = (
   database: string,
   role: Role = 'app_runtime',
@@ -43,6 +45,8 @@ const apiEnv = (
   ...target(database, role, via),
   DB_USER: role === 'superuser' ? 'postgres' : role,
   DB_PASSWORD_FILE: passwordFile(role),
+  AUTH_SECRET_FILE: authSecret,
+  AUTH_ORIGIN: 'https://app.example.test',
   HTTP_PORT: '0',
 });
 
@@ -124,8 +128,9 @@ afterAll(async () => {
 
 /** No secret, whatever the process said. */
 function expectNoSecret(output: string): void {
-  for (const role of ['app_runtime', 'app_owner', 'superuser'] as const) {
-    expect(output).not.toContain(readFileSync(passwordFile(role), 'utf8').trimEnd());
+  const passwords = (['app_runtime', 'app_owner', 'superuser'] as const).map(passwordFile);
+  for (const file of [...passwords, authSecret]) {
+    expect(output).not.toContain(readFileSync(file, 'utf8').trimEnd());
   }
 }
 
@@ -219,6 +224,16 @@ describe('api', () => {
       'without its secret',
       () => ({ ...apiEnv(scratch.name), DB_PASSWORD_FILE: '' }),
       /DB_PASSWORD_FILE is missing/,
+    ],
+    [
+      'without the secret of the sessions',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: '' }),
+      /AUTH_SECRET_FILE is missing/,
+    ],
+    [
+      'with a secret of the sessions that is not there',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: join(directory, 'absent') }),
+      /AUTH_SECRET_FILE names a file that cannot be read/,
     ],
     [
       'with the secret as a plain value',

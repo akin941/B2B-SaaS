@@ -87,23 +87,37 @@ Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compo
 `scripts/ci/leak-shards.ts` her parçayı adlandırır; matrix bu adların tamamıdır. İki düzeyde bölünür:
 
 - **Dosya:** her dosya adıyla yazılır, kalıp yoktur. Parça koşmadan önce listeler, filtresiz `pnpm test:leak`'in Vitest'e göre topladığı dosyalarla karşılaştırılır; eksik, fazla, tekrarlı veya bilinmeyen dosya her parçayı kırmızı yapar (çıkış 2). Yeni bir sızıntı kapısı testi bir listeye yazılmadan hiçbir PR yeşil olmaz.
-- **Durum (yalnız mutation):** `LEAK_MUTATION_SHARD=i/n` durumları (tablo, grup, ad) anahtarına göre sırayla dağıtır (`packages/testing/test/leak-gate/shard.ts`), koşum sırasına göre değil. Değişken **yoksa her şey koşar** (yereldeki varsayılan); boş, bozuk veya aralık dışı değer hatadır. `gate.sh` değişkeni ortamdan devralmaz. Dosyanın son testi ("her kontrol bir kırıkla kırmızıya döndü") değişmeden **1. parçada** koşar: her kontrolü birlikte bildiren birkaç durum, durumların beklentilerinden seçilip 1. parçaya verilir. Seçim yetmezse 1. parça kırmızıdır.
+- **Durum (yalnız mutation):** `LEAK_MUTATION_SHARD=i/n` durumları (tablo, grup, ad) anahtarına göre sırayla dağıtır (`packages/testing/test/leak-gate/shard.ts`), koşum sırasına göre değil. Değişken **yoksa her şey koşar** (yereldeki varsayılan); boş, bozuk, aralık dışı veya `n`'si 4'ten farklı (`MUTATION_PARTS`, `shard.ts`) değer hatadır. Bütün paketi koşması gereken her giriş değişkeni kendisi siler: kök `test:leak` betiği (`env -u`), `run-tests.ts` (gecelik `stability`) ve `gate.sh`; bu yüzden shard işi Vitest'i aynı yapılandırmayla doğrudan çağırır (`leak-shards.ts`). Yapı testi değişkenin adını hiçbir iş akışı dosyasında kabul etmez. Parçalı koşumun son satırı `PARTIAL: mutation shard i of n, K of N cases` olur (`partial-reporter.ts`). Dosyanın son testi ("her kontrol bir kırıkla kırmızıya döndü") değişmeden **1. parçada** koşar: her kontrolü birlikte bildiren birkaç durum, durumların beklentilerinden seçilip 1. parçaya verilir. Seçim yetmezse 1. parça kırmızıdır.
 - **Tamlık testi** (`scripts/ci/__tests__/leak-mutation-shards.test.ts`, veritabanısız): gerçek mutation dosyasının durumlarını Vitest'e listeletir (yalnız veritabanını açan modül yerine `test/leak-gate/listing/` konur) ve dört parçanın birleşiminin tam listeye eşit olduğunu, hiçbir durumun iki kez olmadığını doğrular. Dosya listesi için aynısı `leak-shards.test.ts`'tedir; matrix'ten eksilen parça `workflow.test.ts`'te kırmızıdır.
 
-**Parça sayısını değiştirmek:** `leak-shards.ts` içindeki `MUTATION_SHARDS` ve üç iş akışındaki matrix birlikte değişir.
+**Parça sayısını değiştirmek:** `leak-shards.ts` içindeki `MUTATION_SHARDS`, `shard.ts` içindeki `MUTATION_PARTS` ve üç iş akışındaki matrix birlikte değişir.
+
+**Parçalar commit'ler arasında karşılaştırılamaz:** dağıtım, sabit bir anahtar sırası üzerinde konuma göredir; bir durum eklemek başkalarını parçalar arasında kaydırır. Bölünme yine tamdır, ama bir parçanın süresi başka bir commit'inkiyle karşılaştırılmaz. Sonraki bölme kuralı tek parçanın geçmişine değil, **işin bütün süresine** (`db-leak`: en uzun parça) bakar.
 
 ### Durum başına zaman sınırı
 
-Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.ts`); diğer sızıntı testleri 60 s'de kalır (`vitest.leak.config.ts`). Sınır bir zaman bütçesidir, hiçbir doğrulamayı değiştirmez; takılan durum yine kırmızıdır. Dayanağı: dört parçanın yerel koşumunda (dört çekirdek, başka paketlerle yüklü, yük ortalaması 13–26; tek koşum) en yavaş meşru durum **79,5 s** (`app.membership`); sınır bunun **3 katı**, yukarı yuvarlanmış. 60 s'lik eski sınır yüklü makinede 11–13 durumu doğrulama hatası olmadan düşürüyordu. Bir parçada durumlar yine sekizli koşar: parça sayısı tek bir durumun süresini kısaltmaz.
+Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.ts`); diğer sızıntı testleri 60 s'de kalır (`vitest.leak.config.ts`). Sınır bir zaman bütçesidir, hiçbir doğrulamayı değiştirmez; takılan durum yine kırmızıdır. Bu **elle doğrulandı** (veritabanı kopyası hiç açılmayan bir stub ile: `Test timed out in 240000ms`, çıkış 1, 242 s); otomatik testi **yoktur**, çünkü her koşuma dört dakika eklerdi. Dayanağı: dört parçanın yerel koşumunda (dört çekirdek, başka paketlerle yüklü, yük ortalaması 13–26; tek koşum) en yavaş meşru durum **79,5 s** (`app.membership`); sınır bunun **3 katı**, yukarı yuvarlanmış. 60 s'lik eski sınır yüklü makinede 11–13 durumu doğrulama hatası olmadan düşürüyordu. Bir parçada durumlar yine sekizli koşar: parça sayısı tek bir durumun süresini kısaltmaz.
 
 ### Sonraki bölme ve sınır artışı
 
 | Gözlem (GitHub koşumundan; `gate` işinin süre tablosu ve `verbose` log) | Yapılacak |
 |---|---|
-| bir `db-leak (mutation-i)` parçası **8 dakikayı** geçer | `MUTATION_SHARDS` artırılır |
+| `db-leak` mutation parçalarının en uzunu **8 dakikayı** geçer | `MUTATION_SHARDS` artırılır |
 | `db-leak (catalog-and-behaviour)` 8 dakikayı geçer | en uzun dosya (`gate.db.test.ts`) ayrı parça olur |
 | `db-tests` 8 dakikayı geçer | paket bazında parçalanır, aynı tamlık testiyle |
 | en yavaş mutation durumu **80 s**'yi (sınırın üçte biri) geçer veya bir durum zaman aşımına uğrar | `CASE_TIMEOUT` = ölçülen en yavaşın 3 katı; ölçüm buraya yazılır |
+
+**Gecelik `stability`:** veritabanı paketlerini art arda üç kez koşar ve büyük olasılıkla 45 dakikalık sınırını aşar. Yeşil değil **kırmızı** biter. Gecelik zamanlama açılmadan önce kendi görevini alır (varsayılan dal henüz `main` olmadığı için bugün koşmaz).
+
+**Bu değişikliğin PR koşumunda ölçülen süreler** (birleştirmeden önce koordinatör doldurur):
+
+| İş | Süre |
+|---|---|
+| `db-tests` | _doldurulacak_ |
+| `db-leak (mutation-1)` … `(mutation-4)` | _doldurulacak_ |
+| `db-leak (catalog-and-behaviour)` | _doldurulacak_ |
+| `db-check` | _doldurulacak_ |
+| en yavaş mutation durumu | _doldurulacak_ |
 
 İş sınırları (20, 25, 10 dk) yukarıdaki 8 dakikalık eşiğin en az 1,25–3 katıdır ve yerelde yüklü makinede ölçülen iş sürelerinin (`db-tests` 632 s, mutation parçaları 256–405 s, `catalog-and-behaviour` 501 s, `db-check` 18 s; tek koşum) en az 1,9 katıdır. GitHub'daki gerçek süreler yalnız PR koşumundan okunur. Bölmeden önce tek iş 12–16,5 dakikaydı (sınır 20).
 

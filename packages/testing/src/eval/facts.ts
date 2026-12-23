@@ -64,12 +64,70 @@ const plain = (text: string): string =>
 
 const isWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 
+/**
+ * Turkish writes a case ending without an apostrophe after a name that ends in the word for an
+ * institution (`… Derneğinin`). After a possessive (`Derneği`) the ending begins with `n`; a bare
+ * word takes it directly, with its last consonant softened (`Dernek`, `Derneğin`).
+ */
+const INSTITUTIONS: readonly (readonly [word: string, stem: string, endings: string])[] = [
+  ...possessive('i', ['şirketi', 'derneği', 'kooperatifi', 'evi', 'birliği']),
+  ...possessive('ı', ['vakfı']),
+  ...possessive('u', ['topluluğu', 'kurumu', 'kulübü']),
+  ['şirket', 'şirket', 'in|e|i|te|ten|teki|le'],
+  ['kooperatif', 'kooperatif', 'in|e|i|te|ten|teki|le'],
+  ['dernek', 'derneğ', 'in|e|i'],
+  ['dernek', 'dernek', 'te|ten|teki|le'],
+  ['topluluk', 'topluluğ', 'un|a|u'],
+  ['topluluk', 'topluluk', 'ta|tan|taki|la'],
+  ['vakıf', 'vakf', 'ın|a|ı'],
+  ['vakıf', 'vakıf', 'ta|tan|taki|la'],
+  ['kulüp', 'kulüb', 'ün|e|ü'],
+  ['kulüp', 'kulüp', 'te|ten|teki|le'],
+];
+
+function possessive(vowel: 'i' | 'ı' | 'u', words: readonly string[]) {
+  const low = vowel === 'i' ? 'e' : 'a';
+  const endings = [
+    `n${vowel}n`,
+    `n${low}`,
+    `n${vowel}`,
+    `nd${low}`,
+    `nd${low}n`,
+    `nd${low}ki`,
+    `n${vowel}nki`,
+    `yl${low}`,
+  ].join('|');
+  return words.map((word) => [word, word, endings] as const);
+}
+
+const COMPILED = INSTITUTIONS.map(
+  ([word, stem, endings]) =>
+    [word, stem, new RegExp(`^(?:${endings})(?![\\p{L}\\p{N}])`, 'u')] as const,
+);
+
+/** What may follow `needle` in the text as a part of the same name. */
+function inflections(needle: string): { forms: string; endings: RegExp }[] {
+  return COMPILED.flatMap(([word, stem, endings]) => {
+    if (!needle.endsWith(word)) return [];
+    const before = needle.slice(0, -word.length);
+    return isWord(before.at(-1)) ? [] : [{ forms: before + stem, endings }];
+  });
+}
+
 /** `needle` as a whole in `haystack`; both already folded (or both not). */
 function whole(haystack: string, needle: string): boolean {
-  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-    if (!isWord(haystack[at - 1]) && !isWord(haystack[at + needle.length])) return true;
-  }
-  return false;
+  const starts = (form: string, ends: (at: number) => boolean) => {
+    for (let at = haystack.indexOf(form); at >= 0; at = haystack.indexOf(form, at + 1)) {
+      if (!isWord(haystack[at - 1]) && ends(at + form.length)) return true;
+    }
+    return false;
+  };
+  return (
+    starts(needle, (to) => !isWord(haystack[to])) ||
+    inflections(needle).some(({ forms, endings }) =>
+      starts(forms, (to) => endings.test(haystack.slice(to, to + 8))),
+    )
+  );
 }
 
 interface DatePattern {

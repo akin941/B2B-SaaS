@@ -91,3 +91,35 @@ describe('markdown emphasis', () => {
     expect(datesIn('You may see 3 tasks.', 'en')).toEqual([]);
   });
 });
+
+describe('a Turkish ending written without an apostrophe after an institution word', () => {
+  const company = 'Çağlayan Öğütücü Şirketi';
+  const society = 'Pofuduk Şölen Derneği';
+  it.each([
+    [company, 'Çağlayan Öğütücü Şirketinin görevleri', true],
+    [company, 'Çağlayan Öğütücü Şirketine, Çağlayan Öğütücü Şirketini', true],
+    [company, 'ÇAĞLAYAN ÖĞÜTÜCÜ ŞİRKETİNDE', true],
+    [company, 'Çağlayan Öğütücü Şirketinden gelen', true],
+    [company, 'Çağlayan Öğütücü Şirketindeki talepler', true],
+    [company, 'Çağlayan Öğütücü Şirketiyle görüşme', true],
+    [society, 'Pofuduk Şölen Derneğinin kaydı', true],
+    ['Pofuduk Yörünge Kooperatifi', 'Pofuduk Yörünge Kooperatifinin', true],
+    ['Çağlayan Üretken Topluluğu', 'Çağlayan Üretken Topluluğuna', true],
+    ['Lumora Deney Evi', 'Lumora Deney Evinde', true],
+    ['Zuvela Dernek', 'Zuvela Derneğin', true],
+    ['Zuvela Dernek', 'Zuvela Dernekte', true],
+    ['Zuvela Topluluk', 'Zuvela Topluluğuna değil, Zuvela Topluluğa', true],
+    // Longer and different names, and endings the word does not take.
+    [company, 'Çağlayan Öğütücü Şirketiler', false],
+    [company, 'Çağlayan Öğütücü Şirketinizde', false],
+    [society, 'Pofuduk Şölen Derneğinlik', false],
+    [society, 'Pofuduk Şölen Derneğince', false],
+    ['Lumora Deney Evi', 'Lumora Deney Evimiz', false],
+    ['Zuvela Dernek', 'Zuvela Dernekçiler', false],
+    ['Zuvela Dernek', 'Zuvela Dernekin', false],
+    ['Workspace setup', 'Workspace setupnin', false],
+    ['Orvika Devi', 'Orvika Devinin', false],
+  ])('%s in "%s": %s', (name, text, present) => {
+    expect(factPresent(text, name, 'tr')).toBe(present);
+  });
+});

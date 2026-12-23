@@ -206,6 +206,101 @@ describe('defineRoute refuses', () => {
     expect(() => define(withParam(schema, name, { resourceIds: [] }))).toThrow('record id');
   });
 
+  // Found by what it validates, wherever that sits: the name says nothing here.
+  it.each<[string, z.ZodType]>([
+    ['a union', z.union([z.uuid(), z.literal('')])],
+    ['a discriminated union', z.strictObject({ kind: z.literal('a'), ref: z.uuid() })],
+    ['a tuple', z.tuple([z.string(), z.uuid()])],
+    ['the rest of a tuple', z.tuple([z.string()], z.uuid())],
+    ['a lazy schema', z.lazy(() => z.uuid())],
+    ['a transform', z.uuid().transform((value) => value.length)],
+    ['the far side of a pipe', z.string().pipe(z.uuid())],
+    ['an array item', z.array(z.uuid().optional())],
+    ['a default', z.uuid().default('0190a8f0-7b3a-7c21-9d4e-5f6a7b8c9d0e')],
+    ['a template literal', z.templateLiteral(['acc_', z.uuid()])],
+    ['a pattern of its own', z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)],
+  ])('a UUID in %s that is not listed', (_, schema) => {
+    const query = z.strictObject({ value: schema });
+    expect(() => define({ query })).toThrow('looks like a record id');
+  });
+
+  it('a record value, as every record', () => {
+    const query = z.strictObject({ value: z.record(z.string(), z.uuid()) });
+    expect(() => define({ query })).toThrow('"record"');
+  });
+
+  it('takes patterns that are no UUID for none', () => {
+    const query = z.strictObject({
+      code: z.string().regex(/^[a-z0-9-]+$/),
+      hex: z.string().regex(/^[0-9a-f-]+$/),
+      long: z.string().regex(/^.{36}$/),
+    });
+    expect(() => define({ query })).not.toThrow();
+  });
+
+  it('lets a UUID that is no record id be declared as one, with the reason', () => {
+    const body = z.strictObject({ requestKey: z.uuid() });
+    const ref = { in: 'body', field: 'requestKey' };
+    const post = (change: object) => () => define({ method: 'POST', body, ...change });
+    expect(post({})).toThrow('record id');
+    const marked = post({ notRecordIds: [{ ...ref, reason: 'idempotency key' }] })();
+    expect(marked.notRecordIds).toEqual([{ ...ref, reason: 'idempotency key' }]);
+    expect(marked.resourceIds).toEqual([]);
+    expect(post({ notRecordIds: [ref] })).toThrow('says why');
+    expect(post({ notRecordIds: [{ ...ref, reason: ' ' }] })).toThrow('says why');
+    expect(post({ resourceIds: [ref], notRecordIds: [{ ...ref, reason: 'x' }] })).toThrow(
+      'cannot be',
+    );
+    expect(post({ notRecordIds: [{ in: 'body', field: 'other', reason: 'x' }] })).toThrow(
+      'not declared',
+    );
+  });
+
+  it.each([
+    'tenant',
+    'actor',
+    'user',
+    'tenantUuid',
+    'tenant_uuid',
+    'tenantIdentifier',
+    'actorRef',
+    'onBehalfOf',
+    'on_behalf_of',
+    'Tenant-Key',
+  ])('the caller under the name %s', (name) => {
+    const query = z.strictObject({ [name]: z.string() });
+    expect(() => define({ query })).toThrow('never come from the request');
+    const nested = z.strictObject({ [name]: z.strictObject({ id: z.string() }) });
+    expect(() =>
+      define({
+        method: 'POST',
+        body: nested,
+        resourceIds: [{ in: 'body', field: `${name}.id` }],
+      }),
+    ).toThrow('never come from the request');
+  });
+
+  it('keeps names that only contain such a word', () => {
+    const query = z.strictObject({ userName: z.string(), tenantsPlan: z.string() });
+    expect(() => define({ query })).not.toThrow();
+  });
+
+  it.each<[string, z.ZodType]>([
+    ['an overwrite', z.strictObject({}).overwrite((value) => value)],
+    ['a trim', z.strictObject({ a: z.string().trim() })],
+    ['a refine', z.strictObject({ a: z.string() }).refine(() => true)],
+    ['a superRefine', z.array(z.strictObject({})).superRefine(() => undefined)],
+  ])('a response with %s', (_, response) => {
+    expect(() => define({ response })).toThrow('could change');
+  });
+
+  it('a lazy response that changes is read once, as Zod reads it', () => {
+    let reads = 0;
+    const response = z.lazy(() => (reads++ === 0 ? z.strictObject({}) : z.looseObject({})));
+    define({ response });
+    expect(response.safeParse({ extra: 1 }).success).toBe(false);
+  });
+
   it('a resource id that names no input', () => {
     expect(() => define({ resourceIds: [{ in: 'query', field: 'id' }] })).toThrow('not declared');
     expect(() =>

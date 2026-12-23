@@ -4,6 +4,7 @@ export {
   isRouteDefinition,
   type HandlerArgs,
   type InputLocation,
+  type NotRecordIdRef,
   type ResourceIdRef,
   type RouteAccess,
   type RouteDefinition,

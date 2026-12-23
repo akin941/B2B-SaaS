@@ -7,7 +7,7 @@ import type { RequestId, TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import type { ResolvedSession } from '@aibos/identity';
 import type { z } from 'zod';
-import { definitionOf, fieldsOf, type SchemaField } from './schema.ts';
+import { definitionOf, walkSchema, type Walked } from './schema.ts';
 
 export type RouteAccess =
   /** Anyone, signed in or not: sign-in, health. */
@@ -25,6 +25,11 @@ export interface ResourceIdRef {
   readonly in: InputLocation;
   /** Dotted path, for example `lines.accountId`; arrays are passed through. */
   readonly field: string;
+}
+
+/** An input that looks like a record id and is none, with the reason, for the reviewer. */
+export interface NotRecordIdRef extends ResourceIdRef {
+  readonly reason: string;
 }
 
 export interface RouteInput<P = unknown, Q = unknown, B = unknown> {
@@ -59,6 +64,7 @@ export interface RouteDefinition {
   readonly body?: z.ZodType;
   readonly response: z.ZodType;
   readonly resourceIds: readonly ResourceIdRef[];
+  readonly notRecordIds: readonly NotRecordIdRef[];
   readonly handler: RouteHandler;
 }
 
@@ -81,6 +87,7 @@ export interface RouteSpec<
   readonly body?: B;
   readonly response: R;
   readonly resourceIds?: readonly ResourceIdRef[];
+  readonly notRecordIds?: readonly NotRecordIdRef[];
   readonly handler: (
     args: HandlerArgs<A, RouteInput<Parsed<P>, Parsed<Q>, Parsed<B>>>,
   ) => z.input<R> | Promise<z.input<R>>;
@@ -89,13 +96,17 @@ export interface RouteSpec<
 const METHODS: readonly string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const LOCATIONS = ['params', 'query', 'body'] as const;
 const KEYS = new Set([
-  ...['id', 'method', 'path', 'access', 'response', 'resourceIds', 'handler'],
+  ...['id', 'method', 'path', 'access', 'response', 'resourceIds', 'notRecordIds', 'handler'],
   ...LOCATIONS,
 ]);
 const ID = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
 const PATH = /^\/api\/v1(\/(:[A-Za-z][A-Za-z0-9_]*|[a-z0-9]+([._-][a-z0-9]+)*))+$/;
-/** Who is calling and for which tenant is never an input: it comes from the session. */
-const CALLER = /^(tenant|actor|user)ids?$/;
+/**
+ * Who is calling and for which tenant is never an input: it comes from the session. A guard against
+ * a route author's mistake only: isolation does not depend on the name of a field, because the
+ * database takes the tenant from the context that the server issued.
+ */
+const CALLER = /^(tenant|actor|user|onbehalfof)(id|uuid|guid|identifier|ref|key)?s?$/;
 const ID_NAME = /^ids?$|(Id|ID|_id|-id)s?$/;
 
 const defined = new WeakSet<object>();
@@ -140,7 +151,7 @@ export function defineRoute<
 >(spec: RouteSpec<A, R, P, Q, B>): RouteDefinition {
   // Read as unknown: a caller without types must be refused here, not later.
   const given = spec as unknown as Record<string, unknown>;
-  const { id, method, path, response, handler, resourceIds = [] } = given;
+  const { id, method, path, response, handler, resourceIds = [], notRecordIds = [] } = given;
   const fail = (what: string): never => {
     throw new TypeError(`Route ${String(id)}: ${what}`);
   };
@@ -165,9 +176,9 @@ export function defineRoute<
       return fail(error instanceof Error ? error.message : 'a schema cannot be read');
     }
   };
-  checked(() => fieldsOf(response as z.ZodType, 'response'));
+  checked(() => walkSchema(response as z.ZodType, 'response'));
 
-  const inputs = new Map<InputLocation, SchemaField[]>();
+  const inputs = new Map<InputLocation, Walked>();
   const schemas: Partial<Record<InputLocation, z.ZodType>> = {};
   for (const location of LOCATIONS) {
     const schema = given[location];
@@ -178,7 +189,7 @@ export function defineRoute<
     schemas[location] = schema as z.ZodType;
     inputs.set(
       location,
-      checked(() => fieldsOf(schema as z.ZodType, 'request')),
+      checked(() => walkSchema(schema as z.ZodType, 'request')),
     );
   }
 
@@ -192,25 +203,39 @@ export function defineRoute<
     fail('the params schema names exactly the parameters of the path');
   }
 
-  if (!Array.isArray(resourceIds)) fail('resourceIds is a list');
-  const refs = (resourceIds as unknown[]).map((ref): ResourceIdRef => {
-    const { in: location, field } = (ref ?? {}) as Partial<ResourceIdRef>;
-    const found = location && inputs.get(location)?.some(({ path: p }) => p === field);
-    if (!location || typeof field !== 'string' || found !== true) {
-      return fail(`resourceIds names an input that is not declared: ${String(field)}`);
+  /** Each names a declared input. */
+  const referencesIn = <T extends ResourceIdRef>(list: unknown, name: string): T[] => {
+    if (!Array.isArray(list)) return fail(`${name} is a list`);
+    return list.map((ref): T => {
+      const { in: location, field, ...rest } = (ref ?? {}) as Partial<NotRecordIdRef>;
+      const found = location && inputs.get(location)?.fields.some(({ path: p }) => p === field);
+      if (!location || typeof field !== 'string' || found !== true) {
+        return fail(`${name} names an input that is not declared: ${String(field)}`);
+      }
+      return Object.freeze({ in: location, field, ...rest }) as unknown as T;
+    });
+  };
+  const refs = referencesIn<ResourceIdRef>(resourceIds, 'resourceIds');
+  const others = referencesIn<NotRecordIdRef>(notRecordIds, 'notRecordIds');
+  for (const { in: location, field, reason } of others) {
+    if (typeof reason !== 'string' || reason.trim() === '') {
+      fail(`${location}.${field}: notRecordIds says why it is no record id`);
     }
-    return Object.freeze({ in: location, field });
-  });
+    if (refs.some((ref) => ref.in === location && ref.field === field)) {
+      fail(`${location}.${field} cannot be a record id and not one`);
+    }
+  }
 
-  for (const [location, fields] of inputs) {
-    for (const { name, path: field, uuid } of fields) {
-      if (CALLER.test(name.toLowerCase().replaceAll(/[_-]/g, ''))) {
+  for (const [location, { fields, uuids }] of inputs) {
+    const named = fields.flatMap(({ name, path: field }) => (ID_NAME.test(name) ? [field] : []));
+    for (const { name, path: field } of fields) {
+      if (CALLER.test(name.toLowerCase().replaceAll(/[^a-z0-9]/g, ''))) {
         fail(`${location}.${field}: the tenant and the actor never come from the request`);
       }
-      const listed = refs.some((ref) => ref.in === location && ref.field === field);
-      if ((uuid || ID_NAME.test(name)) && !listed) {
-        fail(`${location}.${field} looks like a record id: list it in resourceIds`);
-      }
+    }
+    for (const field of new Set([...named, ...uuids])) {
+      const listed = [...refs, ...others].some((ref) => ref.in === location && ref.field === field);
+      if (!listed) fail(`${location}.${field} looks like a record id: list it in resourceIds`);
     }
   }
 
@@ -222,6 +247,7 @@ export function defineRoute<
     ...schemas,
     response: response as z.ZodType,
     resourceIds: Object.freeze(refs),
+    notRecordIds: Object.freeze(others),
     handler: handler as RouteHandler,
   });
   defined.add(route);

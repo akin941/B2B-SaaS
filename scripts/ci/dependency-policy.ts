@@ -41,12 +41,14 @@ const FILE_ONLY: Json = { verifyDepsBeforeRun: 'error' };
 /**
  * The only edges an override may remove (`parent>child: '-'`), each with its reason. pnpm links an
  * optional peer that a package names as soon as the workspace has it somewhere, and what is linked
- * counts as shipped. Nothing but an optional peer may be here: the registry is asked.
+ * counts as shipped. Nothing but an optional peer may be here: the registry is asked. It makes the
+ * list of what ships true and is no barrier at run time: the package still finds both through the
+ * node_modules/.pnpm/node_modules that all packages share.
  */
 const REMOVED_PEERS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'better-auth': {
     vitest: 'Only its test utilities import it, which auth-library-entries forbids',
-    pg: 'It gets its database from our adapter and must not be able to load a driver',
+    pg: 'It gets its database from our adapter: the driver ships with packages/db, not with it',
   },
 };
 
@@ -190,6 +192,11 @@ function checkOverrides(overrides: Json): void {
     Object.keys(children).map((child) => `${parent}>${child}`),
   );
   for (const [name, specifier] of Object.entries(overrides)) {
+    // pnpm trims a name before it applies it, so it would not be the one that is judged below.
+    if (/\s/.test(name)) {
+      fail('specifiers', `overrides ${JSON.stringify(name)}: white space in the name`);
+      continue;
+    }
     if (specifier === '-') {
       if (!removals.includes(name)) fail('specifiers', `overrides ${name}: may not be removed`);
     } else if (typeof specifier !== 'string' || !EXACT.test(specifier)) {

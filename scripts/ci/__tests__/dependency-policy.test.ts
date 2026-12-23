@@ -652,6 +652,22 @@ describe('dependency policy: a removed peer', () => {
     red(policy(beside(line)), 'only the listed removals may name this package');
   });
 
+  it.each([
+    ["' better-auth': 1.7.30", ' better-auth'],
+    ["'better-auth ': 1.7.30", 'better-auth '],
+    ["'left > better-auth': 1.7.30", 'left > better-auth'],
+    ['"better-auth\\t": 1.7.30', 'better-auth\t'],
+    ['"\\u00a0better-auth": 1.7.30', '\u00a0better-auth'],
+    ["' better-auth>jose': '-'", ' better-auth>jose'],
+    ["' left': 1.0.0", ' left'],
+  ])('is refused with white space in a name beside it: %s', (line, name) => {
+    red(policy(beside(line)), `overrides ${JSON.stringify(name)}: white space in the name`);
+  });
+
+  it('accepts an exact version of another package beside it', () => {
+    expect(policy(beside('left: 1.0.0')).status).toBe(0);
+  });
+
   it('is refused with a range beside it, as before', () => {
     red(policy(beside('left: ^1.0.0')), 'overrides left: the specifier is not an exact version');
   });

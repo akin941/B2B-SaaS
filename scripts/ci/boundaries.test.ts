@@ -12,7 +12,6 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -28,7 +27,11 @@ const { scripts } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const scratch = mkdtempSync(join(tmpdir(), 'boundaries-'));
 
 /** Packages that do not exist yet but already have (or must be caught without) a rule. */
-const FUTURE_PACKAGES = ['packages/runtime-fixture', 'packages/unlisted-fixture'];
+const FUTURE_PACKAGES = [
+  'packages/runtime-fixture',
+  'packages/unlisted-fixture',
+  'poc/second-fixture',
+];
 
 function nameOf(dir: string): string {
   const [top, name] = dir.split('/') as [string, string];
@@ -428,6 +431,36 @@ const violations: Violation[] = [
       'poc/common/src/violation.ts': imports('../../../scripts/helper.ts'),
     },
   },
+  // A file directly under poc/ is held to the same list as a package.
+  ...['apps/server', 'modules/work'].map((to): Violation => ({
+    title: `a loose file in poc/ -> ${to}`,
+    rule: 'poc-allowed-deps',
+    files: { 'poc/loose.ts': imports(`../${to}/src/index.ts`) },
+  })),
+  {
+    title: 'poc/common -> a loose file in poc/ that re-exports product code',
+    rule: 'poc-allowed-deps',
+    files: {
+      'poc/loose.ts': reexports('../apps/server/src/index.ts'),
+      'poc/common/src/violation.ts': imports('../../loose.ts'),
+    },
+  },
+  {
+    title: 'a loose file in poc/ -> a file inside the database gate',
+    rule: 'no-deep-import',
+    files: { 'poc/loose.ts': imports('../packages/db/src/gate/db.ts') },
+  },
+  {
+    title: 'a loose file in poc/ -> a package by relative path',
+    rule: 'no-relative-cross-package',
+    files: { 'poc/loose.ts': imports('../packages/contracts/src/index.ts') },
+  },
+  ...direction(
+    'a second poc package -> apps/server',
+    'poc-allowed-deps',
+    'poc/second-fixture',
+    'apps/server',
+  ),
   ...['src/violation.ts', 'test/violation.db.test.ts'].map((file): Violation => ({
     title: `poc/common/${file} -> the catalog audit`,
     rule: 'leak-gate-restricted',
@@ -502,6 +535,7 @@ const allowed: [from: string, to: string][] = [
   ['packages/runtime-fixture', 'packages/ai-ports'],
   ['packages/identity', 'packages/db'],
   ['packages/testing', 'modules/crm'],
+  ['poc/second-fixture', 'poc/common'],
 ];
 
 const pristine = mkdtempSync(join(tmpdir(), 'boundaries-pristine-'));
@@ -573,10 +607,7 @@ describe('boundary check', () => {
       packages: string[];
     };
     const entries = packages.flatMap((glob) => {
-      // Directories: poc/ also holds its README.
-      const found = globSync(glob, { cwd: root }).filter((path) =>
-        statSync(join(root, path)).isDirectory(),
-      );
+      const found = globSync(glob, { cwd: root }).filter((path) => path !== 'poc/README.md');
       expect(found, glob).not.toEqual([]);
       return found.map((dir) => `${dir}/src/index.ts`);
     });
@@ -622,7 +653,14 @@ describe('boundary check', () => {
 
   it('ignores generated output at the repository root and under a package root', () => {
     reset();
-    for (const dir of ['coverage', '.turbo', 'packages/db/coverage', 'modules/crm/.turbo']) {
+    for (const dir of [
+      'coverage',
+      '.turbo',
+      'packages/db/coverage',
+      'modules/crm/.turbo',
+      'poc/common/coverage',
+      'poc/common/.turbo',
+    ]) {
       write(`${dir}/generated.js`, imports('not-a-real-package'));
     }
     const { status, output } = boundaries();

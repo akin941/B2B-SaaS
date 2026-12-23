@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,12 +51,49 @@ function problems(dir: string, manifest: Manifest, hasTsconfig: boolean): string
   return found;
 }
 
-// Directories only: poc/ also holds its README.
-const directories = ['apps', 'packages', 'modules', 'poc'].flatMap((top) =>
-  readdirSync(join(root, top), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => `${top}/${entry.name}`),
-);
+const TOPS = ['apps', 'packages', 'modules', 'poc'];
+
+/**
+ * Everything directly under the workspace folders of `base`, files included: a stray one must be
+ * noticed. poc/README.md is the one file that belongs there.
+ */
+const entriesOf = (base: string): string[] =>
+  TOPS.flatMap((top) => readdirSync(join(base, top)).map((name) => `${top}/${name}`)).filter(
+    (entry) => entry !== 'poc/README.md',
+  );
+
+const directories = entriesOf(root);
+
+/** What is wrong with one entry: it must be a complete package. */
+function entryProblems(base: string, dir: string): string[] {
+  if (!statSync(join(base, dir)).isDirectory()) return ['not a package directory'];
+  const manifest = JSON.parse(readFileSync(join(base, dir, 'package.json'), 'utf8')) as Manifest;
+  return problems(dir, manifest, existsSync(join(base, dir, 'tsconfig.json')));
+}
+
+const DEPENDENCY_FIELDS = [
+  'dependencies',
+  'devDependencies',
+  'optionalDependencies',
+  'peerDependencies',
+  'bundleDependencies',
+  'bundledDependencies',
+];
+// By its name, or by a path or an alias that leads into poc/.
+const POC_DEPENDENCY = /@aibos\/poc-|(^|[:/.])poc\//;
+
+/** The dependencies on a proof-of-concept package, as "field name". */
+function pocDependencies(manifest: object): string[] {
+  return DEPENDENCY_FIELDS.flatMap((field) => {
+    const block = (manifest as Record<string, unknown>)[field] ?? {};
+    const entries: [string, string][] = Array.isArray(block)
+      ? (block as string[]).map((name) => [name, ''])
+      : Object.entries(block as Record<string, string>);
+    return entries
+      .filter(([name, version]) => POC_DEPENDENCY.test(name) || POC_DEPENDENCY.test(version))
+      .map(([name]) => `${field} ${name}`);
+  });
+}
 
 /**
  * A package's own Turborepo configuration can take it out of a task, and its tests with it,
@@ -149,8 +187,63 @@ describe('workspace layout', () => {
   });
 
   it.each(directories)('%s is complete', (dir) => {
-    const manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')) as Manifest;
-    expect(problems(dir, manifest, existsSync(join(root, dir, 'tsconfig.json')))).toEqual([]);
+    expect(entryProblems(root, dir)).toEqual([]);
+  });
+
+  it('notices a stray file in a workspace folder, and skips the README of poc/ alone', () => {
+    const copy = mkdtempSync(join(tmpdir(), 'entries-'));
+    try {
+      for (const top of TOPS) {
+        mkdirSync(join(copy, top));
+        writeFileSync(join(copy, top, 'x.ts'), 'export {};\n');
+        writeFileSync(join(copy, top, 'README.md'), '');
+      }
+      const found = entriesOf(copy);
+      expect(found.toSorted()).toEqual(
+        [
+          'apps/README.md',
+          'apps/x.ts',
+          'modules/README.md',
+          'modules/x.ts',
+          'packages/README.md',
+          'packages/x.ts',
+          'poc/x.ts',
+        ].toSorted(),
+      );
+      for (const entry of found) {
+        expect(entryProblems(copy, entry)).toEqual(['not a package directory']);
+      }
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  });
+
+  it('has no manifest outside poc/ that depends on a proof-of-concept package', () => {
+    const manifests = ['.', ...directories.filter((dir) => !dir.startsWith('poc/'))];
+    const found = manifests.flatMap((dir) => {
+      const text = readFileSync(join(root, dir, 'package.json'), 'utf8');
+      return pocDependencies(JSON.parse(text) as object).map((entry) => `${dir}: ${entry}`);
+    });
+    expect(found).toEqual([]);
+  });
+
+  it.each(DEPENDENCY_FIELDS.slice(0, 4))('refuses a proof-of-concept package in %s', (field) => {
+    expect(pocDependencies({ [field]: { '@aibos/poc-common': 'workspace:*' } })).toEqual([
+      `${field} @aibos/poc-common`,
+    ]);
+  });
+
+  it.each<[string, object]>([
+    ['a bundled name', { bundleDependencies: ['@aibos/poc-second'] }],
+    ['an alias', { dependencies: { helper: 'workspace:@aibos/poc-common@*' } }],
+    ['a path', { devDependencies: { helper: 'link:../../poc/common' } }],
+  ])('refuses a proof-of-concept package behind %s', (_, manifest) => {
+    expect(pocDependencies(manifest)).toHaveLength(1);
+  });
+
+  it('accepts other dependencies', () => {
+    const manifest = { dependencies: { '@aibos/db': 'workspace:*', epoch: '1.0.0' } };
+    expect(pocDependencies(manifest)).toEqual([]);
   });
 
   it('has no Turborepo configuration outside the root', () => {

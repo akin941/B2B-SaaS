@@ -62,7 +62,8 @@ module.exports = {
       'poc-allowed-deps',
       // config: createDb takes its password as a Secret.
       'poc/ may use testing, contracts, ai-ports, db, config and its own packages.',
-      '^(poc/[^/]+)/',
+      // No trailing slash: a file directly under poc/ is held to the list as well.
+      '^(poc/[^/]+)',
       [...packages('contracts', 'ai-ports', 'db', 'config'), '^poc/', '^@aibos/poc-'],
     ),
     rule(
@@ -260,7 +261,7 @@ module.exports = {
     rule(
       'no-deep-import',
       "Only another package's public entry (src/index.ts) or a declared subpath may be imported.",
-      { path: '^((apps|packages|modules|poc)/[^/]+)/', pathNot: POC_AUDIT },
+      { path: '^((apps|packages|modules|poc)/[^/]+)', pathNot: POC_AUDIT },
       {
         path: ['^(apps|packages|modules)/[^/]+/', '^@aibos/[^/]+/'],
         pathNot: ['^$1/', '^(apps|packages|modules)/[^/]+/src/index\\.ts$', ...SUBPATH_ENTRIES],
@@ -269,7 +270,7 @@ module.exports = {
     rule(
       'no-relative-cross-package',
       'Import other packages by name, never by relative path.',
-      { path: '^((apps|packages|modules|poc)/[^/]+)/', pathNot: POC_AUDIT },
+      { path: '^((apps|packages|modules|poc)/[^/]+)', pathNot: POC_AUDIT },
       { path: '^(apps|packages|modules)/', pathNot: '^$1/', dependencyTypes: ['local'] },
     ),
     rule('no-circular', 'Circular dependencies are not allowed.', {}, { circular: true }),

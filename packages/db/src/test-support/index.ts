@@ -78,7 +78,14 @@ export async function disposedAfter<T>(
 }
 
 const STALE_AFTER_SECONDS = 60 * 60;
+/**
+ * A template waits for its copies with nothing connected to it, for as long as its run goes on: a
+ * watch session can be that all day.
+ */
+const TEMPLATE_STALE_AFTER_SECONDS = 24 * 60 * 60;
+/** The two forms of a generated name. Nothing else may be swept or copied. */
 const SCRATCH_NAME = /^scratch_(\d{10})_[0-9a-f]{16}$/;
+const TEMPLATE_NAME = /^scratch_template_(\d{10})_[0-9a-f]{16}$/;
 
 /** Drops what an interrupted run left behind. One still in use refuses, and stays. */
 async function sweep(admin: pg.ClientConfig): Promise<void> {
@@ -89,8 +96,10 @@ async function sweep(admin: pg.ClientConfig): Promise<void> {
     );
     const now = Date.now() / 1000;
     for (const { datname } of rows) {
-      const created = SCRATCH_NAME.exec(datname)?.[1];
-      if (created === undefined || now - Number(created) < STALE_AFTER_SECONDS) continue;
+      const template = TEMPLATE_NAME.exec(datname)?.[1];
+      const created = template ?? SCRATCH_NAME.exec(datname)?.[1];
+      const limit = template === undefined ? STALE_AFTER_SECONDS : TEMPLATE_STALE_AFTER_SECONDS;
+      if (created === undefined || now - Number(created) < limit) continue;
       // Another run may be sweeping the same one.
       await client.query(`DROP DATABASE IF EXISTS ${datname}`).catch(() => undefined);
     }
@@ -109,12 +118,20 @@ export async function createScratchDatabase(
     migrationRoots?: string[];
     /** Copy this scratch database instead, as it is; nothing may be connected to it. */
     template?: Pick<ScratchDb, 'name'>;
+    /** Made to be copied: the sweep leaves it for a day instead of an hour. */
+    asTemplate?: boolean;
   } = {},
 ): Promise<ScratchDb> {
+  const { template, asTemplate = false } = options;
+  // It becomes part of a superuser's statement, and may come from the environment.
+  if (template && !SCRATCH_NAME.test(template.name) && !TEMPLATE_NAME.test(template.name)) {
+    throw new ScratchRefusedError('Only a generated scratch database can be a template');
+  }
   const env = localEnv();
   assertScratchAllowed(env);
   const seconds = String(Math.floor(Date.now() / 1000));
-  const name = `scratch_${seconds}_${randomBytes(8).toString('hex')}`;
+  const prefix = asTemplate ? 'scratch_template' : 'scratch';
+  const name = `${prefix}_${seconds}_${randomBytes(8).toString('hex')}`;
   const admin = localConnection({ role: 'superuser', database: 'postgres' }, env);
   const scratch: ScratchDb = {
     name,
@@ -124,8 +141,8 @@ export async function createScratchDatabase(
   };
 
   await sweep(admin);
-  const { template } = options;
-  await run(admin, `CREATE DATABASE ${name}${template ? ` TEMPLATE ${template.name}` : ''}`);
+  const source = template ? ` TEMPLATE ${pg.escapeIdentifier(template.name)}` : '';
+  await run(admin, `CREATE DATABASE ${name}${source}`);
   try {
     if (template) {
       await run(admin, databasePrivileges(name));

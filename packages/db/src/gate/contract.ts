@@ -26,6 +26,13 @@ export interface Db {
    */
   withTenantTx<T>(ctx: TenantContext, fn: (tx: TenantTx) => Promise<T>): Promise<T>;
   /**
+   * Readiness: a connection whose role check is current answers one fixed statement. No tenant, no
+   * input, no data. Rejects with `DbCheckError` when there is no such connection or it does not
+   * answer (also after `close()`), and inside an open tenant transaction with
+   * `TenantTxRefusedError`.
+   */
+  ping(): Promise<void>;
+  /**
    * Takes no new transaction, and resolves when the running ones are done. Inside one of them it
    * rejects with `TenantTxRefusedError`.
    */

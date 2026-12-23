@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Secret } from '@aibos/config';
 import { newId, type TenantContext } from '@aibos/contracts';
 import type pg from 'pg';
-import { DbCheckError } from './checks.ts';
+import { connectionFailure, DbCheckError } from './checks.ts';
 import { Connections } from './connections.ts';
 import { actorId, assertIssued, registerDb } from './context.ts';
 import type { Db } from './contract.ts';
@@ -102,6 +102,7 @@ function checkedConfig(config: DbConfig) {
 
 type Limits = ReturnType<typeof checkedConfig>['limits'];
 
+const PING_TIMEOUT_MS = 5_000;
 const SEARCH_PATH = 'pg_catalog, app, pg_temp';
 
 /**
@@ -243,6 +244,29 @@ class TenantDb implements Db {
       if (command !== 'COMMIT') throw new TenantTxAbortedError('Nothing was committed');
       session.committed();
       return result;
+    } finally {
+      this.#connections.release(client, reusable);
+    }
+  }
+
+  async ping(): Promise<void> {
+    // A second connection while one is held: the pool could wait for itself.
+    if (openTransaction()) {
+      throw new TenantTxRefusedError('ping() inside an open tenant transaction');
+    }
+    // The same way as a transaction, so a failed role check shows here too.
+    const client = await this.#connections.acquire();
+    let reusable = false;
+    try {
+      // The driver's own limit: a connection that has gone silent would never answer at all.
+      const query: pg.QueryConfig & { query_timeout: number } = {
+        text: 'SELECT 1',
+        query_timeout: PING_TIMEOUT_MS,
+      };
+      await client.query(query).catch((error: unknown) => {
+        throw connectionFailure(error);
+      });
+      reusable = true;
     } finally {
       this.#connections.release(client, reusable);
     }

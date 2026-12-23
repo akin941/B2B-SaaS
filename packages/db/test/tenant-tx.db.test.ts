@@ -141,7 +141,7 @@ describe('the context', () => {
         new TenantContextError(`Invalid tenant context: ${fields}`),
       );
     }
-    const fake = { withTenantTx: vi.fn(), close: vi.fn() };
+    const fake = { withTenantTx: vi.fn(), ping: vi.fn(), close: vi.fn() };
     expect(() => issueTenantContext(fake, input())).toThrow(TenantContextError);
   });
 

@@ -18,18 +18,21 @@ import {
   createUser,
   findUserByEmail,
   findUserByIdentity,
-  linkIdentity,
   listMembershipsForUser,
   setMembershipStatus,
   setUserStatus,
+  type Accounts,
+  type AuthPort,
   type Membership,
   type User,
 } from '../src/index.ts';
+import { linkIdentity } from '../src/users.ts';
 
 let scratch: ScratchDb;
 let superuser: Awaited<ReturnType<ScratchDb['connect']>>;
 let db: Db;
 let auth: AuthDb;
+let accounts: Accounts;
 
 const configFor = (role: 'app_runtime' | 'app_auth') => {
   const target = { role, database: scratch.name, via: 'pooler' } as const;
@@ -47,6 +50,8 @@ beforeAll(async () => {
   superuser = await scratch.connect('superuser');
   db = await createDb(configFor('app_runtime'));
   auth = await createAuthDb(configFor('app_auth'));
+  // Nobody here has a way to sign in, so the port is never asked: accounts.db.test.ts.
+  accounts = { db: auth, auth: {} as AuthPort };
 });
 
 afterAll(async () => {
@@ -133,8 +138,9 @@ describe('a person', () => {
     const identity = { issuer: 'https://issuer.example.test', subject: newId() };
     const find = (issuer: string, subject: string) =>
       auth.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
+    const emails = new Map([user, other].map(({ id, email }) => [id, email]));
     const link = (id: UserId, change: Partial<typeof identity> = {}) =>
-      linkIdentity(auth, id, { ...identity, ...change });
+      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change });
 
     expect(await find(identity.issuer, identity.subject)).toBe(undefined);
     const linked = await link(user.id);
@@ -162,7 +168,7 @@ describe('a person', () => {
 
   it('changes status only from the version the caller has seen', async () => {
     const user = await newUser();
-    const set = (id: UserId, version: number) => setUserStatus(auth, id, version, 'disabled');
+    const set = (id: UserId, version: number) => setUserStatus(accounts, id, version, 'disabled');
     expect(await set(user.id, 1)).toEqual({ ...user, status: 'disabled', version: 2 });
     await expect(set(user.id, 1)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
     await expect(set(UserId.parse(newId()), 1)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -232,8 +238,8 @@ describe('a membership', () => {
       ],
       [
         'a disabled person',
-        () => setUserStatus(auth, user.id, 1, 'disabled'),
-        () => setUserStatus(auth, user.id, 2, 'active'),
+        () => setUserStatus(accounts, user.id, 1, 'disabled'),
+        () => setUserStatus(accounts, user.id, 2, 'active'),
       ],
       ...(
         [

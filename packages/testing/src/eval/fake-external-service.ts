@@ -10,8 +10,8 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Gate } from './gate.js';
-import { isObject } from './json.js';
+import type { Gate } from './gate.ts';
+import { isObject } from './json.ts';
 
 export type ExternalEndpoint = 'idempotent' | 'queryable' | 'unsafe';
 

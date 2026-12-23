@@ -2,6 +2,8 @@
 
 const APP_SCHEMA = 'app';
 const OWNER = 'app_owner';
+/** Password hashes and sessions, for app_auth alone (ADR-0026). It need not exist. */
+const AUTH_SCHEMA = 'auth';
 
 /** Opens a tenant transaction, for app_runtime (infra/compose/initdb/per-database/database.sql). */
 export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
@@ -69,6 +71,7 @@ export type RoleViolationProperty =
   | 'rls-disabled'
   | 'rls-not-forced'
   | 'open-policy'
+  | 'auth-schema-privilege'
   | 'predefined-role'
   | 'assumed-role'
   | 'schema-missing';
@@ -83,7 +86,8 @@ export interface RoleViolation {
   /**
    * The name of the stored setting (never its value) or of the function, with ` to <role>` where
    * another role than `role` holds it; for `schema-owner`, the owner; the table for `rls-…`, and
-   * `<policy> on <table> for <command>` for `open-policy`.
+   * `<policy> on <table> for <command>` for `open-policy`; the schema, table or sequence for
+   * `auth-schema-privilege`.
    */
   detail?: string;
 }
@@ -343,11 +347,34 @@ drift(property, detail) AS (
   SELECT 'open-policy', name FROM open_policies
   WHERE name OPERATOR(pg_catalog.<>) ALL ($6::pg_catalog.text[])
 ),
+-- $7: the schemas this role has no business in, not even to look at what is there. Functions are
+-- judged above, wherever they are. Effective privileges, so PUBLIC and memberships count.
+closed(property, role, detail) AS (
+  SELECT 'auth-schema-privilege', roles.rolname, pg_catalog.quote_ident(n.nspname)
+  FROM roles CROSS JOIN pg_catalog.pg_namespace n
+  WHERE n.nspname OPERATOR(pg_catalog.=) ANY ($7::pg_catalog.text[])
+    AND pg_catalog.has_schema_privilege(roles.oid, n.oid, 'USAGE, CREATE')
+  UNION ALL
+  SELECT 'auth-schema-privilege', roles.rolname,
+         pg_catalog.format('%I.%I', n.nspname, c.relname)
+  FROM roles CROSS JOIN pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+  WHERE n.nspname OPERATOR(pg_catalog.=) ANY ($7::pg_catalog.text[])
+    AND CASE
+          WHEN c.relkind OPERATOR(pg_catalog.=) 'S'
+            THEN pg_catalog.has_sequence_privilege(roles.oid, c.oid, 'USAGE, SELECT, UPDATE')
+          WHEN c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_catalog."char"[])
+            THEN pg_catalog.has_table_privilege(roles.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+              OR pg_catalog.has_any_column_privilege(roles.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+          ELSE false
+        END
+),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
   UNION ALL SELECT property, role, detail FROM settings
   UNION ALL SELECT property, role::pg_catalog.text, detail::pg_catalog.text FROM calls
   UNION ALL SELECT property, current_user::pg_catalog.text, detail FROM drift
+  UNION ALL SELECT property, role::pg_catalog.text, detail FROM closed
 )
 SELECT current_user AS current_role, f.property, f.role, f.detail
 FROM (SELECT) AS one LEFT JOIN failed f ON true
@@ -415,6 +442,8 @@ interface Row {
  * On every table of the application schema that the role holds any privilege on, row-level security
  * is enabled and forced, and no permissive policy that applies to it is just `true`, except the
  * `openPolicies`, each as `policy on schema.table for COMMAND`.
+ *
+ * A role that is not given the user opener holds no privilege on schema `auth` or anything in it.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
@@ -430,6 +459,7 @@ export async function assertRuntimeRole(
     [...SQL_TEXT_FUNCTIONS],
     OWNER,
     [...openPolicies],
+    functions.includes(USER_OPENER) ? [] : [AUTH_SCHEMA],
   ]);
   const rows = result as Row[];
   const [first] = rows;

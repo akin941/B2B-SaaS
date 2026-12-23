@@ -114,6 +114,15 @@ export interface AllowlistEntry {
   isolation?: string;
 }
 
+/** One table of a library's schema, reviewed by itself. */
+export interface LibraryTable {
+  name: string;
+  /** As in `AllowlistEntry`: also for single columns. */
+  privileges: RolePrivileges;
+  /** Exactly these. None: no role but a superuser sees a row. */
+  policies: readonly ReplacementPolicy[];
+}
+
 /**
  * A schema whose tables a library creates and names (partitions by date, for one). Its tables
  * carry no tenant rules; in exchange the privileges on all of them are exact, there is no
@@ -126,8 +135,12 @@ export interface LibrarySchemaEntry {
   /** One exact schema name. */
   schema: string;
   reason: string;
-  /** On every table and view of the schema. A partition may also hold nothing. */
-  tables: RolePrivileges;
+  /**
+   * On every table and view of the schema; a partition may also hold nothing. Or, where the tables
+   * are known, the closed list of them: each is there, with row-level security enabled and forced,
+   * and nothing else is.
+   */
+  tables: RolePrivileges | readonly LibraryTable[];
   /** On every sequence of the schema: `USAGE` or nothing. */
   sequences: RolePrivileges;
 }
@@ -324,6 +337,38 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
   },
 ];
 
+/** Of every row: what is looked up here is what says who the person is. */
+const PRE_LOGIN_ROWS: ReplacementPolicy = {
+  name: 'pre_login',
+  roles: ['app_auth'],
+  command: 'ALL',
+  permissive: true,
+  using: 'true',
+  check: 'true',
+};
+const libraryTable = (name: string, app_auth: readonly string[]): LibraryTable => ({
+  name,
+  privileges: { app_runtime: [], app_auth },
+  policies: app_auth.length > 0 ? [PRE_LOGIN_ROWS] : [],
+});
+
+/** The tables of the authentication library: credentials and sessions (ADR-0026). */
+const AUTH_LIBRARY: LibrarySchemaEntry = {
+  kind: 'library-schema',
+  schema: 'auth',
+  reason:
+    'Password hashes and sessions, kept by the authentication library: the pre-login role alone ' +
+    'reaches them, with what the adapter of packages/identity does and no more. No business data',
+  tables: [
+    libraryTable('user', ['SELECT', 'INSERT', 'DELETE']),
+    libraryTable('account', ['SELECT', 'INSERT']),
+    libraryTable('session', ['SELECT', 'INSERT', 'UPDATE("updatedAt")', 'DELETE']),
+    // The library expects the table; nothing that is switched on uses it.
+    libraryTable('verification', []),
+  ],
+  sequences: { app_runtime: [], app_auth: [] },
+};
+
 /**
  * A tenant table with the tenant policy, listed for its privileges: the gate judges those exactly
  * only where an entry says them.
@@ -346,6 +391,7 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
   ...PRE_LOGIN,
+  AUTH_LIBRARY,
   ORG_NODE,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),

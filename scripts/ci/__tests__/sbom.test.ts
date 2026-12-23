@@ -122,7 +122,13 @@ describe('sbom', () => {
     const result = run('node', [join(ci, 'sbom.ts')]);
     expect(result.stdout).toContain('sbom: PASSED');
     expect(result.status).toBe(0);
-    const written = JSON.parse(readFileSync(join(root, OUT), 'utf8')) as { components: unknown[] };
+    const written = JSON.parse(readFileSync(join(root, OUT), 'utf8')) as {
+      components: { name: string; scope?: string }[];
+    };
     expect(written.components.length).toBeGreaterThan(0);
+    const shipped = written.components.filter((c) => c.scope !== 'excluded').map((c) => c.name);
+    // The authentication library names it as a peer; it must not bring it along.
+    expect(shipped).toContain('better-auth');
+    expect(shipped).not.toContain('vitest');
   });
 });

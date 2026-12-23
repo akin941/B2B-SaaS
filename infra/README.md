@@ -35,10 +35,10 @@ Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt �
 
 ```sh
 pnpm db:migrate
-pnpm db:seed    # iki örnek tenant: organizasyon ağacı, kişiler, üyelikler
+pnpm db:seed    # iki örnek tenant: organizasyon ağacı, kişiler, üyelikler, parolalar
 ```
 
-`db:seed` uygulamanın iki kapısından yazar (`app_runtime`, `app_auth`; owner veya superuser yok) ve yalnız tenant kısa adlarını ve sentetik e-posta adreslerini yazdırır. Host loopback değilse veya Compose proje adı `-dev` ya da `-ci` ile bitmiyorsa bağlanmadan reddeder; veritabanında **herhangi bir kişi** veya örnek tenant'ın kimliği/kısa adı varsa da reddeder. **Ya tamamı ya sıfırlama:** doldurma birkaç transaction'dır ve kaldığı yerden sürmez; yarıda kalırsa `pnpm db:reset`, ardından `db:up`, `db:migrate`, `db:seed`. Görülmeyen boşluk: yalnız kişisi olmayan, başka kimlik ve kısa adlı tenant'lar taşıyan bir veritabanı fark edilmez (hiçbir uygulama rolü başkasının tenant'ını göremez).
+`db:seed` uygulamanın iki kapısından yazar (`app_runtime`, `app_auth`; owner veya superuser yok) ve yalnız tenant kısa adlarını, sentetik e-posta adreslerini ve parola dosyasının yolunu yazdırır. Her kişiye rastgele bir parola verir ve bunları `compose/.secrets/fixture-users.json` dosyasına yazar (git dışı, mod 600); parola yazdırılmaz. Kişi başına bir parola özeti hesaplanır, bu yüzden 10–20 saniye sürer. Komut `scripts/dev/seed.ts`'tir: test paketini ve giriş bağdaştırıcısını birlikte içe aktarabilen tek dosyadır ve onu hiçbir dosya içe aktaramaz. Host loopback değilse veya Compose proje adı `-dev` ya da `-ci` ile bitmiyorsa bağlanmadan reddeder; veritabanında **herhangi bir kişi** veya örnek tenant'ın kimliği/kısa adı varsa da reddeder. **Ya tamamı ya sıfırlama:** doldurma birkaç transaction'dır ve kaldığı yerden sürmez; yarıda kalırsa `pnpm db:reset`, ardından `db:up`, `db:migrate`, `db:seed`. Görülmeyen boşluk: yalnız kişisi olmayan, başka kimlik ve kısa adlı tenant'lar taşıyan bir veritabanı fark edilmez (hiçbir uygulama rolü başkasının tenant'ını göremez).
 
 Testler için `@aibos/testing` içindeki `withSeededDatabase()` bütün migration'ları ve aynı veriyi taşıyan geçici bir veritabanı verir; Vitest yapılandırmasına `globalSetup: ['../testing/src/database/seeded-setup.ts']` eklenince koşu başına bir şablon kurulur ve her dosya onu kopyalar.
 
@@ -74,7 +74,7 @@ Bu davranış `pooler.db.test.ts` ile sabitlenmiştir. Başka bir pooler veya y�
 
 ## Sırlar
 
-Parolalar `compose/.secrets/` altında dosyadır (git dışı, mod 600), `scripts/dev/gen-dev-secrets` üretir. Compose ortam değişkenlerinde ve depoda parola yoktur.
+Parolalar ve oturum cookie'lerini imzalayan sır (`auth_secret`) `compose/.secrets/` altında dosyadır (git dışı, mod 600), `scripts/dev/gen-dev-secrets` üretir. Compose ortam değişkenlerinde ve depoda parola yoktur.
 
 ## Sıfırlama
 

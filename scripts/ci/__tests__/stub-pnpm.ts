@@ -16,6 +16,8 @@ export interface Answers {
   installOutput?: string;
   /** name@version -> licence that `pnpm view` answers; a missing name fails. */
   view?: Record<string, string>;
+  /** name@version -> manifest fields that `pnpm view` answers; a missing name fails. */
+  peers?: Record<string, unknown>;
   /** name@version that the registry answers not to have. */
   notFound?: string[];
   /** The SBOM `pnpm sbom --out` writes; undefined writes nothing. */
@@ -38,6 +40,9 @@ else if (args[0] === 'licenses') {
 } else if (args[0] === 'audit') print(answers.audit, answers.auditStatus ?? 0);
 else if (args[0] === 'install') {
   print(answers.installOutput ?? '', answers.installStatus ?? 0);
+} else if (args[0] === 'view' && args.includes('peerDependenciesMeta')) {
+  const manifest = answers.peers?.[args[1]];
+  print(manifest ?? '', manifest === undefined ? 1 : 0);
 } else if (args[0] === 'view') {
   const license = answers.view?.[args[1]];
   if (answers.notFound?.includes(args[1])) {

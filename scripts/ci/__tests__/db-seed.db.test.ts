@@ -5,12 +5,13 @@ import { expect, it } from 'vitest';
 
 const repository = resolve(import.meta.dirname, '../../..');
 
-// Nothing is connected to: the refusal comes first. Seeding itself is tested in packages/testing.
+// Nothing is connected to: the refusal comes first. Seeding itself is tested in packages/testing,
+// and the passwords in scripts/dev/seed.db.test.ts.
 it.each([
   ['a host that is not loopback', { AIBOS_DB_HOST: 'db.internal.example' }],
   ['a project that is not for development or CI', { COMPOSE_PROJECT_NAME: 'aibos-prod' }],
 ])('exits with a failure for %s', (_, override) => {
-  const run = spawnSync(process.execPath, ['packages/testing/src/seed-cli.ts'], {
+  const run = spawnSync(process.execPath, ['scripts/dev/seed.ts'], {
     cwd: repository,
     env: { ...process.env, ...override },
     encoding: 'utf8',

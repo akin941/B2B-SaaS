@@ -1,9 +1,9 @@
 // State probes. Scenarios assert on these neutral entity and field names, never on tables: the
 // proof of concept implements `WorldState` for its throwaway tables, the M1 modules for theirs.
-import type { DocumentSet } from '../fixture/documents.js';
-import type { TwoTenantFixture } from '../fixture/model.js';
-import { DOCUMENT_ENTITIES, type DocumentEntity } from '../fixture/seed-documents.js';
-import { FIXTURE_ENTITIES, type FixtureEntity } from '../fixture/seed.js';
+import type { DocumentSet } from '../fixture/documents.ts';
+import type { TwoTenantFixture } from '../fixture/model.ts';
+import { DOCUMENT_ENTITIES, type DocumentEntity } from '../fixture/seed-documents.ts';
+import { FIXTURE_ENTITIES, type FixtureEntity } from '../fixture/seed.ts';
 
 /** Entity and field names are those of the fixture. */
 export type StateEntity = FixtureEntity | DocumentEntity;

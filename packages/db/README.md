@@ -118,7 +118,7 @@ auth.withUserTx(userId, (tx) => …);  // bu kişi değiştirilebilir (durum, gi
 - `withUserTx`, `app.user_id`'yi `app.open_user_transaction(uuid)` ile kurar ve geri okur; UUID olmayan değer bağlantı alınmadan `TenantContextError` verir. `withAuthTx` açıcı çağırmaz ve kimsenin adlandırılmadığını doğrular.
 - Tenant açıcısı **askıya alınmış** tenant'ı da açar: durumu her istekte oturum katmanı denetler.
 - `userId` doğrulanmış bir oturumdan ya da o anda yapılan aramadan gelir; istek gövdesinden asla.
-- `search_path` transaction başına kurulur; değer `src/gate/auth-db.ts` içindeki `SEARCH_PATH` sabitidir (A1-03 `auth` şemasını oraya ekler).
+- `search_path` transaction başına kurulur; değer `src/gate/auth-db.ts` içindeki `SEARCH_PATH` sabitidir; giriş kütüphanesinin tablolarını tutan `auth` şemasını da içerir ([ADR-0026](../../docs/decisions/adr/0026-auth-trial-result.md)).
 - Açılış denetimleri `createDb` ile aynıdır. Beklenen fonksiyon listesi rolün kendi açıcısıdır; iki liste ayrık olduğu için **aynı rol iki havuza verilemez**.
 
 ## Açılış
@@ -145,6 +145,8 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları
 | `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
+
+**Şema `auth`** (parola özetleri ve oturumlar): tenant havuzunun rolü bu şemada veya içindeki tablo, view ya da sequence'larda herhangi bir yetki taşıyorsa (`PUBLIC` üzerinden de) açılış `auth-schema-privilege` ile reddedilir. Şemanın hiç olmaması sorun değildir. `app_auth`'un oradaki yetkileri ve tabloların RLS'i açılışta denetlenmez; bunlar sızıntı kapısınındır.
 
 **Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 

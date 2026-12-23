@@ -29,6 +29,10 @@ const SETTINGS = [
   'trustPolicy: no-downgrade',
   'verifyDepsBeforeRun: error',
   'allowBuilds: {}',
+  // What the gate has on its closed list of removals.
+  'overrides:',
+  "  'better-auth>vitest': '-'",
+  "  'better-auth>pg': '-'",
   '',
 ].join('\n');
 const CONFIG = {
@@ -63,11 +67,13 @@ const LOCK = [
   `    resolution: {integrity: ${INTEGRITY}}`,
   '  lightning@1.0.0:',
   `    resolution: {integrity: ${INTEGRITY}}`,
+  '  better-auth@1.0.0:',
+  `    resolution: {integrity: ${INTEGRITY}}`,
   '',
 ].join('\n');
 /** What `pnpm licenses list` reports: `name` under `license`, the other locked packages as MIT. */
 const list = (license: string, name: string) => {
-  const others = ['left', 'lightning'].filter((other) => other !== name);
+  const others = ['left', 'lightning', 'better-auth'].filter((other) => other !== name);
   const listed: Record<string, { name: string; versions: string[] }[]> = {
     MIT: others.map((other) => ({ name: other, versions: ['1.0.0'] })),
   };
@@ -79,7 +85,19 @@ const SECRET = ['s3cr', 'etValue'].join('');
 const credentialUrl = ['git+https', '://user:', SECRET, '@example.invalid/left.git'].join('');
 const soon = (days: number): string =>
   new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
-const GOOD: Answers = { config: CONFIG, licenses: list('MIT', 'left'), audit: CLEAN };
+/** What the registry says of the package whose optional peers are removed. */
+const LIBRARY = {
+  name: 'better-auth',
+  dependencies: { left: '^1.0.0' },
+  peerDependencies: { vitest: '^5.0.0', pg: '^8.0.0', react: '^19.0.0' },
+  peerDependenciesMeta: { vitest: { optional: true }, pg: { optional: true } },
+};
+const GOOD: Answers = {
+  config: CONFIG,
+  licenses: list('MIT', 'left'),
+  audit: CLEAN,
+  peers: { 'better-auth@1.0.0': LIBRARY },
+};
 
 const ROOT_MANIFEST = { name: 'root', private: true, devDependencies: { left: '1.0.0' } };
 const manifest = (content: object): string => JSON.stringify(content);
@@ -535,7 +553,7 @@ describe('dependency policy: locked packages that are not installed here', () =>
   it('stops at the first registry failure and stays red', () => {
     const result = policy(files([musl, family]), { view: {} }, ['--audit']);
     red(result, 'no licence from the registry; 1 further lookups not tried');
-    expect(stub.calls().filter((call) => call.startsWith('view '))).toHaveLength(1);
+    expect(stub.calls().filter((call) => call.endsWith(' license --json'))).toHaveLength(1);
   });
 
   it('goes on after a version the registry does not have, and stays red for it', () => {
@@ -543,7 +561,7 @@ describe('dependency policy: locked packages that are not installed here', () =>
     const result = policy(files([musl, family]), answers, ['--audit']);
     red(result, 'lightningcss-linux-arm64-musl@1.0.0: no licence from the registry');
     expect(result.output).not.toContain('not tried');
-    expect(stub.calls().filter((call) => call.startsWith('view '))).toHaveLength(2);
+    expect(stub.calls().filter((call) => call.endsWith(' license --json'))).toHaveLength(2);
   });
 
   it('rejects a development-only family that a workspace package ships', () => {
@@ -597,6 +615,95 @@ describe('dependency policy: the workspace file is a closed list', () => {
   });
 });
 
+describe('dependency policy: a removed peer', () => {
+  const REMOVAL = "  'better-auth>vitest': '-'\n";
+  const settings = (change: (text: string) => string): Record<string, string> => {
+    const changed = change(SETTINGS);
+    expect(changed).not.toBe(SETTINGS);
+    return { 'pnpm-workspace.yaml': changed };
+  };
+  const beside = (line: string) => settings((text) => `${text}  ${line}\n`);
+
+  it('passes for the optional peers on the list, which the registry confirms', () => {
+    const { status, output } = policy({}, {}, ['--audit']);
+    expect(output).toContain('dependency-policy: PASSED');
+    expect(status).toBe(0);
+    expect(stub.calls().filter((call) => call.startsWith('view better-auth@1.0.0'))).toHaveLength(
+      1,
+    );
+  });
+
+  it.each([
+    ['a pair that is not on the list', "'better-auth>jose': '-'", 'better-auth>jose'],
+    ['another parent', "'left>vitest': '-'", 'left>vitest'],
+    ['a pattern without a parent', "vitest: '-'", 'vitest'],
+    ['a parent with a version', "'better-auth@1>vitest': '-'", 'better-auth@1>vitest'],
+    ['a longer path', "'left>better-auth>vitest': '-'", 'left>better-auth>vitest'],
+  ])('is refused for %s', (_, line, name) => {
+    red(policy(beside(line)), `overrides ${name}: may not be removed`);
+  });
+
+  it.each([
+    ['of another dependency', "'better-auth>left': 1.0.0"],
+    ['of the package itself', 'better-auth: 1.0.1'],
+    ['of it below another package', "'left>better-auth': 1.0.1"],
+    ['of some versions of it', "'better-auth@1': 1.0.1"],
+  ])('is refused with a version override beside it: %s', (_, line) => {
+    red(policy(beside(line)), 'only the listed removals may name this package');
+  });
+
+  it.each([
+    ["' better-auth': 1.7.30", ' better-auth'],
+    ["'better-auth ': 1.7.30", 'better-auth '],
+    ["'left > better-auth': 1.7.30", 'left > better-auth'],
+    ['"better-auth\\t": 1.7.30', 'better-auth\t'],
+    ['"\\u00a0better-auth": 1.7.30', '\u00a0better-auth'],
+    ["' better-auth>jose': '-'", ' better-auth>jose'],
+    ["' left': 1.0.0", ' left'],
+  ])('is refused with white space in a name beside it: %s', (line, name) => {
+    red(policy(beside(line)), `overrides ${JSON.stringify(name)}: white space in the name`);
+  });
+
+  it('accepts an exact version of another package beside it', () => {
+    expect(policy(beside('left: 1.0.0')).status).toBe(0);
+  });
+
+  it('is refused with a range beside it, as before', () => {
+    red(policy(beside('left: ^1.0.0')), 'overrides left: the specifier is not an exact version');
+  });
+
+  it.each([
+    ['missing', ''],
+    ['turned into a version', "  'better-auth>vitest': 5.1.2\n"],
+  ])('is stale on the list when the override is %s', (_, line) => {
+    const files = settings((text) => text.replace(REMOVAL, line));
+    red(policy(files), 'stale removal: better-auth>vitest is listed in the gate');
+  });
+
+  it('is stale when the package is gone', () => {
+    const lock = LOCK.replace('  better-auth@1.0.0:', '  other@1.0.0:');
+    red(policy({ 'pnpm-lock.yaml': lock }), 'stale removal: better-auth is not in the lockfile');
+  });
+
+  it.each<[string, object]>([
+    ['a dependency', { dependencies: { vitest: '^5.0.0' }, peerDependencies: { pg: '^8.0.0' } }],
+    ['a dependency as well', { dependencies: { vitest: '^5.0.0' } }],
+    ['an optional dependency as well', { optionalDependencies: { vitest: '^5.0.0' } }],
+    ['a peer that is required', { peerDependenciesMeta: { pg: { optional: true } } }],
+    ['no peer at all', { peerDependencies: { pg: '^8.0.0' } }],
+  ])('is refused for %s of the locked version', (_, change) => {
+    const peers = { 'better-auth@1.0.0': { ...LIBRARY, ...change } };
+    red(policy({}, { peers }, ['--audit']), 'vitest is not an optional peer of better-auth@1.0.0');
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['is silent', {}],
+    ['answers for another package', { 'better-auth@1.0.0': { ...LIBRARY, name: 'other' } }],
+  ])('is refused when the registry %s', (_, peers) => {
+    red(policy({}, { peers }, ['--audit']), 'the registry does not say what it depends on');
+  });
+});
+
 describe('dependency policy: nothing printed carries a credential', () => {
   const clean = (result: { output: string }): void => {
     expect(result.output).not.toContain(SECRET);
@@ -610,7 +717,7 @@ describe('dependency policy: nothing printed carries a credential', () => {
   });
 
   it('in an override', () => {
-    const settings = `${SETTINGS}overrides:\n  left: ${credentialUrl}\n`;
+    const settings = `${SETTINGS}  left: ${credentialUrl}\n`;
     const result = policy({ 'pnpm-workspace.yaml': settings });
     red(result, 'overrides left');
     clean(result);

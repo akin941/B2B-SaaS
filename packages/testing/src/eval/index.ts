@@ -186,5 +186,22 @@ export {
   type SuiteParameters,
   type Suites,
 } from './suites.ts';
-export { runConcurrently, scoreLoad, type LoadResult } from './load.ts';
+export {
+  loadFindings,
+  runConcurrently,
+  scoreLoad,
+  type LoadFindings,
+  type LoadResult,
+} from './load.ts';
+export {
+  memoryStore,
+  memoryWorld,
+  runInTestSystem,
+  type Flaws,
+  type MemoryWorld,
+  type Proposal,
+  type ProposalStore,
+  type SystemOptions,
+} from './in-test-system.ts';
 export { trialInputOf } from './run-scenario.ts';
+export { fileStore, type WorkerInput } from './killed-run.ts';

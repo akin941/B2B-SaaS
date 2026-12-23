@@ -1,7 +1,7 @@
 /** Which person belongs to which tenant: `app.membership`. */
 import { AppError, MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
-import type { AuthDb } from '@aibos/db/bootstrap';
+import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
 import { sql } from 'kysely';
 import { brokenReference } from './errors.ts';
 
@@ -29,6 +29,14 @@ type Tables = {
 type PreLoginTables = Tables & {
   'app.tenant': { id: string; slug: string; name: string; status: 'active' | 'suspended' };
   'app.app_user': { id: string; status: 'active' | 'disabled' };
+  /** Written by active-tenant.ts. */
+  'app.active_tenant': {
+    session_ref: string;
+    user_id: string;
+    tenant_id: string;
+    membership_id: string;
+    expires_at: Date;
+  };
 };
 
 export interface Membership {
@@ -62,26 +70,29 @@ const toMembership = ({ id, tenant_id, user_id, status, version }: Row): Members
  * The tenants a person has access to now: their active memberships of active tenants, and none if
  * the person is disabled. A membership of type `external` gives no access yet.
  */
-export async function listMembershipsForUser(
-  db: AuthDb,
-  userId: UserId,
-): Promise<AvailableTenant[]> {
-  const rows = await db.withUserTx(userId, (tx) =>
-    tx
-      .$extendTables<PreLoginTables>()
-      .selectFrom('app.membership as m')
-      .innerJoin('app.tenant as t', 't.id', 'm.tenant_id')
-      .innerJoin('app.app_user as u', 'u.id', 'm.user_id')
-      .select(['m.id as membership_id', 't.id as tenant_id', 't.slug', 't.name'])
-      // The policy says the same. This is what the query means, that is what protects it.
-      .where('m.user_id', '=', userId)
-      .where('m.type', '=', 'internal')
-      .where('m.status', '=', 'active')
-      .where('t.status', '=', 'active')
-      .where('u.status', '=', 'active')
-      .orderBy('t.slug')
-      .execute(),
-  );
+export const listMembershipsForUser = (db: AuthDb, userId: UserId): Promise<AvailableTenant[]> =>
+  db.withUserTx(userId, (tx) => availableTenants(tx, userId));
+
+/** What "has access now" means, in one place: every question about it begins here. */
+export const accessOf = (tx: AuthTx, userId: UserId) =>
+  tx
+    .$extendTables<PreLoginTables>()
+    .selectFrom('app.membership as m')
+    .innerJoin('app.tenant as t', 't.id', 'm.tenant_id')
+    .innerJoin('app.app_user as u', 'u.id', 'm.user_id')
+    // The policy says the same. This is what the query means, that is what protects it.
+    .where('m.user_id', '=', userId)
+    .where('m.type', '=', 'internal')
+    .where('m.status', '=', 'active')
+    .where('t.status', '=', 'active')
+    .where('u.status', '=', 'active');
+
+/** The same in a transaction for this very person. */
+export async function availableTenants(tx: AuthTx, userId: UserId): Promise<AvailableTenant[]> {
+  const rows = await accessOf(tx, userId)
+    .select(['m.id as membership_id', 't.id as tenant_id', 't.slug', 't.name'])
+    .orderBy('t.slug')
+    .execute();
   return rows.map(({ membership_id, tenant_id, slug, name }) => ({
     membershipId: MembershipId.parse(membership_id),
     tenantId: TenantId.parse(tenant_id),

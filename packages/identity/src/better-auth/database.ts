@@ -230,6 +230,41 @@ export function gateOperations(db: AuthDb) {
   };
 }
 
+/**
+ * Keeps `keep` living sessions of a person, `current` among them, and ends the rest, the oldest
+ * first; whatever is over goes as well. Our own statement, not the library's: it must be one, so
+ * that two sign-ins at once cannot leave more. Returns the ids of the rows that are gone.
+ */
+export async function endOldestSessions(
+  db: AuthDb,
+  current: { readonly id: string; readonly userId: string },
+  keep: number,
+  livingSince: { readonly now: Date; readonly lastUsed: Date },
+): Promise<string[]> {
+  const rows = await db.withAuthTx((tx) => {
+    const others = () =>
+      tables(tx)
+        .selectFrom('auth.session')
+        .select('id')
+        .where('userId', '=', current.userId)
+        // By name, and not because it is the newest: another process may have a clock that is ahead.
+        .where('id', '<>', current.id)
+        .where('expiresAt', '>', livingSince.now)
+        .where('updatedAt', '>', livingSince.lastUsed)
+        .orderBy('createdAt', 'desc')
+        .orderBy('id', 'desc')
+        .limit(keep - 1);
+    return tables(tx)
+      .deleteFrom('auth.session')
+      .where('userId', '=', current.userId)
+      .where('id', '<>', current.id)
+      .where('id', 'not in', others())
+      .returning('id')
+      .execute();
+  });
+  return rows.map(({ id }) => String(id));
+}
+
 export const gateAdapter = (db: AuthDb) =>
   createAdapterFactory({
     config: {

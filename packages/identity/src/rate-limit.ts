@@ -1,11 +1,12 @@
 /**
- * How often signing in may fail, per client address and per e-mail address. In memory, so per
- * process and gone with it (ADR-0026).
+ * How often signing in may fail and how often it may succeed, per client address and per e-mail
+ * address, and how many attempts of one client may be under way. In memory, so per process and gone
+ * with it (ADR-0026).
  */
 import { BlockList, isIP } from 'node:net';
 
 export interface RateLimit {
-  /** Failures allowed in a window. */
+  /** How many are allowed in a window. */
   readonly max: number;
   readonly windowMs: number;
 }
@@ -27,12 +28,44 @@ export const DEFAULT_SIGN_IN_LIMITS: SignInLimits = {
   perIp: { max: 50, windowMs: WINDOW_MS },
 };
 
+/** Signing in with the right password has a price too: a hash each time, and a session. */
+export interface SuccessLimits {
+  /** Of one address, whoever its clients are. */
+  readonly perPerson: RateLimit;
+  /** Of one client, for all addresses. */
+  readonly perClient: RateLimit;
+  /** Attempts of one client that run or wait for their turn at the same time. */
+  readonly attemptsPerClient: number;
+  /** Living sessions; a new one beyond that ends the oldest. */
+  readonly sessionsPerPerson: number;
+}
+
+/**
+ * Twice as often as a person can have sessions; and an office of a hundred that comes in behind one
+ * address in the same quarter of an hour. With the failures above, one client then takes at most
+ * 150 hashes in a window, of some 4500 that two slots make.
+ */
+export const DEFAULT_SUCCESS_LIMITS: SuccessLimits = {
+  perPerson: { max: 20, windowMs: WINDOW_MS },
+  perClient: { max: 100, windowMs: WINDOW_MS },
+  attemptsPerClient: 2,
+  sessionsPerPerson: 10,
+};
+
 /** Keys kept at most, of each kind. */
 const MAX_KEYS = 100_000;
 
 interface Window {
   count: number;
   readonly until: number;
+  /** Somebody was refused in it already. */
+  refused: boolean;
+}
+
+export interface Refused {
+  /** Of its key in its window: worth an event, where the rest would only repeat it. */
+  readonly first: boolean;
+  readonly retryAfterMs: number;
 }
 
 /**
@@ -68,16 +101,29 @@ export class Counter {
     if (!counted) {
       const old = this.#windows.size < this.#maxKeys ? undefined : this.#oldestOpen();
       if (old !== undefined) this.#windows.delete(old);
-      counted = { count: 0, until: Date.now() + this.#limit.windowMs };
+      counted = { count: 0, until: Date.now() + this.#limit.windowMs, refused: false };
       this.#windows.set(key, counted);
     }
     const mine = counted;
     mine.count += 1;
+    let taken = true;
     return () => {
+      if (!taken) return;
+      taken = false;
       mine.count -= 1;
       // Not another window that has begun under the same key meanwhile.
       if (mine.count === 0 && this.#windows.get(key) === mine) this.#windows.delete(key);
     };
+  }
+
+  /** For a key that `allows` has just refused. */
+  refuse(key: string): Refused {
+    const window = this.#windows.get(key);
+    // Without one of its own it was refused because everything that is kept is at its limit.
+    if (!window) return { first: false, retryAfterMs: this.#limit.windowMs };
+    const first = !window.refused;
+    window.refused = true;
+    return { first, retryAfterMs: Math.max(0, window.until - Date.now()) };
   }
 
   /** In the order they began, which is the order they end. */
@@ -131,6 +177,80 @@ function groupsOf(address: string): number[] {
   return [...head, ...Array<number>(8 - head.length - tail.length).fill(0), ...tail];
 }
 
+type Counted = readonly (readonly [Counter, string])[];
+
+/** All of them or none; what is returned takes them back. */
+function takeAll(counted: Counted): (() => void) | undefined {
+  if (!counted.every(([counter, key]) => counter.allows(key))) return undefined;
+  const takeBack = counted.map(([counter, key]) => counter.take(key));
+  return () => {
+    for (const undo of takeBack) undo();
+  };
+}
+
+/** Whether any limit that is reached refuses for the first time in its window. */
+const firstRefusal = (counted: Counted): boolean =>
+  counted
+    .filter(([counter, key]) => !counter.allows(key))
+    .map(([counter, key]) => counter.refuse(key).first)
+    .includes(true);
+
+/** Attempts under way, by client. It holds a client only while one is. */
+export class InFlight {
+  readonly #max: number;
+  readonly #running = new Map<string, number>();
+
+  constructor(max: number) {
+    this.#max = max;
+  }
+
+  get size(): number {
+    return this.#running.size;
+  }
+
+  /** `undefined` when there are too many; otherwise what to call when this one is over. */
+  enter(ip: string): (() => void) | undefined {
+    const client = clientKey(ip);
+    const running = this.#running.get(client) ?? 0;
+    if (running >= this.#max) return undefined;
+    this.#running.set(client, running + 1);
+    return () => {
+      const left = (this.#running.get(client) ?? 1) - 1;
+      if (left > 0) this.#running.set(client, left);
+      else this.#running.delete(client);
+    };
+  }
+}
+
+export class SuccessLimiter {
+  readonly #persons: Counter;
+  readonly #clients: Counter;
+
+  constructor({ perPerson, perClient }: Pick<SuccessLimits, 'perPerson' | 'perClient'>) {
+    this.#persons = new Counter(perPerson);
+    this.#clients = new Counter(perClient);
+  }
+
+  #counted(ip: string, email: string | undefined): Counted {
+    const client = [this.#clients, clientKey(ip)] as const;
+    return email === undefined ? [client] : [client, [this.#persons, email]];
+  }
+
+  /** Before a password is looked at. It takes nothing: a wrong one must not use up a success. */
+  allows(ip: string, email: string | undefined): boolean {
+    return this.#counted(ip, email).every(([counter, key]) => counter.allows(key));
+  }
+
+  /** Once the password was right: `undefined` where others at the same time were faster. */
+  take(ip: string, email: string): (() => void) | undefined {
+    return takeAll(this.#counted(ip, email));
+  }
+
+  firstRefusal(ip: string, email: string | undefined): boolean {
+    return firstRefusal(this.#counted(ip, email));
+  }
+}
+
 export class SignInLimiter {
   readonly #pairs: Counter;
   readonly #emails: Counter;
@@ -149,15 +269,21 @@ export class SignInLimiter {
    * failures count.
    */
   attempt(ip: string, email: string | undefined): (() => void) | undefined {
+    return takeAll(this.#counted(ip, email));
+  }
+
+  /** For an attempt that was refused. */
+  firstRefusal(ip: string, email: string | undefined): boolean {
+    return firstRefusal(this.#counted(ip, email));
+  }
+
+  #counted(ip: string, email: string | undefined): Counted {
     const client = clientKey(ip);
-    const counters: [Counter, string][] = [[this.#ips, client]];
-    if (email !== undefined) {
-      counters.push([this.#emails, email], [this.#pairs, `${client} ${email}`]);
-    }
-    if (!counters.every(([counter, key]) => counter.allows(key))) return undefined;
-    const takeBack = counters.map(([counter, key]) => counter.take(key));
-    return () => {
-      for (const undo of takeBack) undo();
-    };
+    if (email === undefined) return [[this.#ips, client]];
+    return [
+      [this.#ips, client],
+      [this.#emails, email],
+      [this.#pairs, `${client} ${email}`],
+    ];
   }
 }

@@ -208,6 +208,15 @@ export async function linkIdentity(
   });
 }
 
+export async function findUserById(tx: AuthTx, id: UserId): Promise<User | undefined> {
+  const row = await users(tx)
+    .selectFrom('app.app_user')
+    .select(COLUMNS)
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return row && toUser(row);
+}
+
 /** How a person signs in, and whether they may. */
 export async function findSignIn(
   tx: AuthTx,

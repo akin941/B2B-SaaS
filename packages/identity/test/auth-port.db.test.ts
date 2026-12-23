@@ -18,10 +18,12 @@ import {
   setUserStatus,
   type Accounts,
   type AuthSettings,
+  type SignInRefusal,
 } from '../src/index.ts';
 import { createBetterAuthPort } from '../src/better-auth/index.ts';
 import { createLibrary } from '../src/better-auth/library.ts';
 import type { Hashing } from '../src/password-hash.ts';
+import { DEFAULT_SUCCESS_LIMITS, type SuccessLimits } from '../src/rate-limit.ts';
 import { cookieHeader, describeAuthPort } from './support/auth-port-contract.ts';
 import {
   openTestDatabase,
@@ -324,7 +326,7 @@ describe('Better Auth behind the port', () => {
   const STRICT = { max: 1, windowMs: HOUR };
   const strict = { perPair: STRICT, perEmail: STRICT, perIp: STRICT };
 
-  it('makes seven transactions for a sign-in, and an outage in any of them is held against nobody', async () => {
+  it('makes eight transactions for a sign-in, and an outage in any of them is held against nobody', async () => {
     const { email, password } = await person();
     const { session } = await signedIn(email, password);
     await accounts.auth.revokeAllSessions(session.subject);
@@ -346,11 +348,11 @@ describe('Better Auth behind the port', () => {
     };
     const own = { db: accounts.db, auth: await openPort(faulty, {}, { limits: strict }) };
     expect((await signIn(email, password, own)).ok).toBe(true);
-    expect(calls).toBe(7);
+    expect(calls).toBe(8);
     await accounts.auth.revokeAllSessions(session.subject);
 
     for (when of ['before', 'after'] as const) {
-      for (nth = 1; nth <= 7; nth++) {
+      for (nth = 1; nth <= 8; nth++) {
         calls = 0;
         const step = `${when} the end of transaction ${String(nth)}`;
         await expect(signIn(email, password, own), step).rejects.toBe(failure);
@@ -358,7 +360,7 @@ describe('Better Auth behind the port', () => {
         expect(await rowsOf('session', 'userId', session.subject), step).toEqual([]);
       }
     }
-    // Fourteen outages, and the limit is one failure.
+    // Sixteen outages, and the limit is one failure.
     calls = 0;
     nth = 0;
     expect((await signIn(email, password, own)).ok).toBe(true);
@@ -390,7 +392,9 @@ describe('Better Auth behind the port', () => {
       { limits, hashing },
     );
     const own = { ...accounts, auth };
-    const calls = Array.from({ length: 6 }, () => signIn(email, password, own));
+    // Each from a place of its own: one client has no more than two at a time.
+    const from = (n: number) => `10.0.1.${String(n)}`;
+    const calls = Array.from({ length: 6 }, (_, i) => signIn(email, password, own, from(i)));
     const results = calls.map((call) => call.catch((error: unknown) => error));
     // Two hold the slots until the others have given up.
     const busy = await firstFour(results);
@@ -408,11 +412,229 @@ describe('Better Auth behind the port', () => {
     // Six failures are allowed, and there have been none: six at once pass, given time.
     gate = Promise.withResolvers();
     gate.resolve(undefined);
-    const again = Array.from({ length: 6 }, () => signIn(email, password, own));
+    const again = Array.from({ length: 6 }, (_, i) => signIn(email, password, own, from(i)));
     expect(
       (await Promise.allSettled(again)).filter((r) => r.status === 'fulfilled' && r.value.ok),
     ).toHaveLength(6);
     expect(peak).toBe(2);
+  });
+
+  describe('the limits of right passwords', () => {
+    const many = { max: 1_000, windowMs: HOUR };
+    const NONE: SuccessLimits = {
+      ...{ perPerson: many, perClient: many },
+      ...{ attemptsPerClient: 1_000, sessionsPerPerson: 1_000 },
+    };
+    /** Passwords looked at, and why somebody was refused. */
+    const opened = async (change: Partial<SuccessLimits>, hashing: Hashing = QUICK_HASHING) => {
+      const seen = { hashed: 0, reasons: [] as SignInRefusal[] };
+      const counting: Hashing = {
+        hash: (password) => ((seen.hashed += 1), hashing.hash(password)),
+        verify: (input) => ((seen.hashed += 1), hashing.verify(input)),
+      };
+      const auth = await openPort(
+        accounts.db,
+        {},
+        { successes: { ...NONE, ...change }, hashing: counting },
+      );
+      const own: Accounts = { ...accounts, auth };
+      const attempt = (email: string, password: Secret, clientIp: string) =>
+        auth.signIn({ email, password: password.reveal(), clientIp }, (why) =>
+          seen.reasons.push(why),
+        );
+      return { own, seen, attempt };
+    };
+
+    it('are these', () => {
+      expect(DEFAULT_SUCCESS_LIMITS).toEqual({
+        perPerson: { max: 20, windowMs: HOUR / 4 },
+        perClient: { max: 100, windowMs: HOUR / 4 },
+        ...{ attemptsPerClient: 2, sessionsPerPerson: 10 },
+      });
+    });
+
+    it.each<[string, Partial<SuccessLimits>, boolean]>([
+      ['three of a person', { perPerson: { max: 3, windowMs: HOUR } }, true],
+      ['no limit, the same calls', {}, false],
+    ])('refuse a person after %s, from wherever, without a hash', async (_, change, limited) => {
+      const { own, seen, attempt } = await opened(change);
+      const [one, other] = [await person(own), await person(own)];
+      for (let i = 0; i < 3; i++) {
+        expect((await attempt(one.email, one.password, `10.2.0.${String(i)}`)).ok).toBe(true);
+      }
+      seen.hashed = 0;
+      for (const ip of ['10.2.0.0', '10.2.0.9']) {
+        expect((await attempt(one.email, one.password, ip)).ok).toBe(!limited);
+      }
+      expect(seen.hashed).toBe(limited ? 0 : 2);
+      // One event is worth writing, of however many refusals.
+      expect(seen.reasons).toEqual(
+        limited ? [true, false].map((first) => ({ reason: 'rate_limited', first })) : [],
+      );
+      expect((await attempt(other.email, other.password, '10.2.0.0')).ok).toBe(true);
+      expect((await later(HOUR + 1, () => attempt(one.email, one.password, '10.2.0.0'))).ok).toBe(
+        true,
+      );
+    });
+
+    it.each<[string, Partial<SuccessLimits>, boolean]>([
+      ['three of a client', { perClient: { max: 3, windowMs: HOUR } }, true],
+      ['no limit, the same calls', {}, false],
+    ])('refuse a client after %s, for whomever, without a hash', async (_, change, limited) => {
+      const { own, seen, attempt } = await opened(change);
+      const people = [await person(own), await person(own), await person(own), await person(own)];
+      // One subscriber of IPv6 has as many addresses as it likes.
+      const ip = (n: number) => `2001:db8:7:7::${String(n + 1)}`;
+      for (const [i, { email, password }] of people.slice(0, 3).entries()) {
+        expect((await attempt(email, password, ip(i))).ok).toBe(true);
+      }
+      seen.hashed = 0;
+      const [, , , last] = people;
+      if (!last) throw new Error('nobody');
+      expect((await attempt(last.email, last.password, ip(9))).ok).toBe(!limited);
+      expect(seen.hashed).toBe(limited ? 0 : 1);
+      expect((await attempt(last.email, last.password, '2001:db8:7:8::1')).ok).toBe(true);
+    });
+
+    it('are not used up by wrong passwords, nor passed by many at once', async () => {
+      const { own, attempt } = await opened({ perPerson: { max: 3, windowMs: HOUR } });
+      const { email, password } = await person(own);
+      for (let i = 0; i < 5; i++) await attempt(email, randomPassword(), `10.3.0.${String(i)}`);
+      const all = await Promise.all(
+        Array.from({ length: 9 }, (_, i) => attempt(email, password, `10.3.1.${String(i)}`)),
+      );
+      expect(all.filter(({ ok }) => ok)).toHaveLength(3);
+      const { session } = await signedIn(email, password);
+      expect(await rowsOf('session', 'userId', session.subject)).toHaveLength(3 + 1);
+    });
+
+    it('do not count a sign-in that was taken back', async () => {
+      const { own, attempt } = await opened({ perPerson: { max: 1, windowMs: HOUR } });
+      const { email, password } = await person(own);
+      for (let i = 0; i < 3; i++) {
+        const result = await attempt(email, password, '10.4.0.1');
+        if (!result.ok) throw new Error('refused');
+        await result.takeBack();
+      }
+      expect((await attempt(email, password, '10.4.0.1')).ok).toBe(true);
+      expect((await attempt(email, password, '10.4.0.1')).ok).toBe(false);
+    });
+
+    it.each<[string, Partial<SuccessLimits>, number]>([
+      ['the third at once', { attemptsPerClient: 2 }, 2],
+      ['no limit, the same calls: all wait', {}, 5],
+    ])('take two attempts of a client at a time: %s', async (_, change, taken) => {
+      const gate = Promise.withResolvers<undefined>();
+      const slow: Hashing = {
+        hash: async (password) => (await gate.promise, QUICK_HASHING.hash(password)),
+        verify: async (input) => (await gate.promise, QUICK_HASHING.verify(input)),
+      };
+      const { seen, attempt } = await opened(change, slow);
+      const { email, password } = await person();
+      const started = performance.now();
+      const calls = Array.from({ length: 5 }, () => attempt(email, password, '10.5.0.1'));
+      const settled = calls.map((call) =>
+        call.then(
+          () => ({ busy: false, after: performance.now() - started }),
+          (error: unknown) => ({
+            busy: error instanceof AuthBusyError,
+            after: performance.now() - started,
+          }),
+        ),
+      );
+      // Another client still has its place in the queue.
+      const elsewhere = attempt(email, password, '10.5.0.2');
+      await new Promise((done) => setTimeout(done, 300));
+      gate.resolve(undefined);
+      const all = await Promise.all(settled);
+      expect(all.filter(({ busy }) => !busy)).toHaveLength(taken);
+      // At once, long before anybody's turn in the queue, and held against nobody.
+      for (const { busy, after } of all) if (busy) expect(after).toBeLessThan(250);
+      expect(seen.reasons).toEqual([]);
+      expect((await elsewhere).ok).toBe(true);
+      expect((await attempt(email, password, '10.5.0.1')).ok).toBe(true);
+    });
+
+    it('end the oldest session, or, without the limit, none', async () => {
+      for (const [keep, living] of [
+        [2, 2],
+        [1_000, 5],
+      ] as const) {
+        const { own, attempt } = await opened({ sessionsPerPerson: keep });
+        const { email, password } = await person(own);
+        let subject = '';
+        for (let i = 0; i < 5; i++) {
+          const result = await attempt(email, password, '10.6.0.1');
+          if (result.ok) subject = result.session.subject;
+        }
+        expect(await rowsOf('session', 'userId', subject)).toHaveLength(living);
+      }
+    });
+
+    it('keep the number also when many sign in at once, and never end the newest', async () => {
+      const { own, attempt } = await opened({ sessionsPerPerson: 3 });
+      const { email, password } = await person(own);
+      const all = await Promise.all(
+        Array.from({ length: 8 }, (_, i) => attempt(email, password, `10.7.0.${String(i)}`)),
+      );
+      const [first] = all;
+      if (!first?.ok) throw new Error('refused');
+      const living = await rowsOf('session', 'userId', first.session.subject);
+      // Each of them keeps itself and the newest others, so fewer may be left, never more.
+      expect(living.length).toBeGreaterThan(0);
+      expect(living.length).toBeLessThanOrEqual(3);
+      // Made by a process whose clock is an hour ahead: still older than the one that is new.
+      await database.superuser.query(
+        `UPDATE auth."session" SET "createdAt" = now() + interval '1 hour' WHERE "userId" = $1`,
+        [first.session.subject],
+      );
+      const { cookie, session } = await signedIn(email, password, own);
+      expect(await own.auth.verifySession(cookie)).toEqual(session);
+    });
+
+    it('do not count sessions that are over as living ones', async () => {
+      const { own, attempt } = await opened({ sessionsPerPerson: 2 });
+      const { email, password } = await person(own);
+      const kept = await attempt(email, password, '10.8.0.1');
+      const unused = await attempt(email, password, '10.8.0.1');
+      if (!kept.ok || !unused.ok) throw new Error('refused');
+      await database.superuser.query(
+        `UPDATE auth."session" SET "updatedAt" = now() - interval '13 hours' WHERE "id" = $1`,
+        [unused.session.sessionRef],
+      );
+      const next = await attempt(email, password, '10.8.0.1');
+      expect(next.ok && next.endedSessions).toEqual([unused.session.sessionRef]);
+      expect(await rowsOf('session', 'id', kept.session.sessionRef)).toHaveLength(1);
+    });
+  });
+
+  it('tells the audit why, and the answer nothing', async () => {
+    const [known, disabled] = [await person(), await person()];
+    await setUserStatus(accounts, disabled.user.id, 1, 'disabled');
+    const reasons: SignInRefusal[] = [];
+    const attempt = async (email: string, password: string) => {
+      const input = { email, password, clientIp: '10.9.0.1' };
+      expect(await accounts.auth.signIn(input, (why) => reasons.push(why))).toStrictEqual({
+        ok: false,
+      });
+    };
+    await attempt(randomEmail(), 'x');
+    await attempt(known.email, 'x');
+    await attempt('no address', 'x');
+    await attempt(disabled.email, disabled.password.reveal());
+    // Nothing was tried, so there is nothing to tell.
+    await attempt(known.email, 'x'.repeat(129));
+    expect(reasons.map(({ reason }) => reason)).toEqual([
+      ...['bad_credentials', 'bad_credentials', 'bad_credentials', 'user_disabled'],
+    ]);
+    // The tenth failure of the pair is the last that costs a hash; what follows is told once.
+    for (let i = 0; i < 12; i++) await attempt(known.email, 'x');
+    expect(reasons.slice(4).filter(({ reason }) => reason === 'bad_credentials')).toHaveLength(9);
+    expect(reasons.slice(13)).toEqual([
+      { reason: 'rate_limited', first: true },
+      { reason: 'rate_limited', first: false },
+      { reason: 'rate_limited', first: false },
+    ]);
   });
 
   it('never hashes inside a transaction, which would hold a connection for as long', async () => {

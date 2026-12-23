@@ -20,6 +20,7 @@ let scratch: ScratchDb;
 let superuser: Awaited<ReturnType<ScratchDb['connect']>>;
 const tenantId = newId();
 const userId = newId();
+const membershipId = newId();
 
 beforeAll(async () => {
   scratch = await createScratchDatabase({
@@ -53,7 +54,7 @@ async function serving(change: Partial<GuardPorts> = {}, limits: Partial<DbConfi
   const contextOf = (requestId: string) =>
     issueTenantContext(db, {
       tenantId,
-      actor: { type: 'human', userId, membershipId: newId() },
+      actor: { type: 'human', userId, membershipId },
       requestId,
     });
   const app = buildServer({
@@ -117,7 +118,8 @@ const events = async (requestId: string) =>
   ).rows;
 
 const DENIED = {
-  ...{ tenant_id: tenantId, actor_type: 'human', actor_id: userId },
+  // The audit names the member, the log line of the same request the user.
+  ...{ tenant_id: tenantId, actor_type: 'human', actor_id: membershipId },
   ...{ action_key: 'test.thing.read', action_version: 1, resource_type: 'route' },
   ...{ outcome: 'denied', reason: 'test.thing.read' },
 };

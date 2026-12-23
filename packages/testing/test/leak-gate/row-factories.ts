@@ -134,7 +134,8 @@ registerRowFactory('app.audit_event', {
     await ownTenant(tx, tenantId);
     return {
       values: {
-        ...{ id: randomUUID(), actor_type: 'system', actor_id: 'leak-gate' },
+        // Who acted is the database's to say: the actor of the transaction, a job of the suite.
+        ...{ id: randomUUID(), actor_type: 'system' },
         ...{ action_key: 'sample.thing.update', action_version: 1, resource_type: 'thing' },
         ...{ outcome: 'succeeded', reason: 'before', request_id: randomUUID() },
       },

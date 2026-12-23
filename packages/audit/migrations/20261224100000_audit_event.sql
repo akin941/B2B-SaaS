@@ -17,8 +17,9 @@ CREATE TABLE app.audit_event (
   id uuid NOT NULL,
   occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   actor_type text NOT NULL,
-  -- The person, the service identity or the name of our own job.
-  actor_id text NOT NULL,
+  -- What the gate's opener set for the transaction, and so never the writer's word: the membership
+  -- of a person, the service identity of an agent, `system:<name>` of our own job.
+  actor_id text NOT NULL DEFAULT nullif(current_setting('app.actor_id', true), ''),
   on_behalf_of uuid,
   action_key text NOT NULL,
   action_version integer NOT NULL,
@@ -34,7 +35,13 @@ CREATE TABLE app.audit_event (
   CONSTRAINT audit_event_tenant_fkey FOREIGN KEY (tenant_id) REFERENCES app.tenant (id),
   CONSTRAINT audit_event_actor_type_check
     CHECK (actor_type IN ('human', 'agent', 'system', 'support')),
-  CONSTRAINT audit_event_actor_id_check CHECK (actor_id <> ''),
+  -- `system` exactly where the id says so; every other type has an id.
+  CONSTRAINT audit_event_actor_check CHECK (
+    CASE
+      WHEN actor_type = 'system' THEN starts_with(actor_id, 'system:')
+      ELSE actor_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    END
+  ),
   CONSTRAINT audit_event_action_key_check CHECK (action_key <> ''),
   CONSTRAINT audit_event_action_version_check CHECK (action_version > 0),
   CONSTRAINT audit_event_resource_type_check CHECK (resource_type <> ''),
@@ -50,11 +57,12 @@ CREATE POLICY tenant_isolation ON app.audit_event FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
 -- Stated, not inherited: events are added and read, never changed or removed. app_auth has nothing.
--- INSERT column by column, without occurred_at: the time of an event is the database's.
+-- INSERT column by column, without occurred_at and actor_id: the time of an event and who acted
+-- are the database's.
 REVOKE ALL ON app.audit_event FROM app_runtime, app_auth;
 GRANT SELECT,
-      INSERT (tenant_id, id, actor_type, actor_id, on_behalf_of, action_key, action_version,
-              resource_type, resource_id, outcome, reason, field_changes, content_refs, request_id,
+      INSERT (tenant_id, id, actor_type, on_behalf_of, action_key, action_version, resource_type,
+              resource_id, outcome, reason, field_changes, content_refs, request_id,
               idempotency_key)
   ON app.audit_event TO app_runtime;
 -- Append-only for every role, the owner included: privileges alone do not hold the owner.

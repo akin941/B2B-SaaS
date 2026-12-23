@@ -147,7 +147,7 @@ describe('the audit of provisionTenant', () => {
     expect(succeeded?.request_id).toBe(requested?.request_id);
     expect(await tenantEvents(requested?.request_id ?? '')).toEqual([
       {
-        ...{ tenant_id: id, actor_type: 'system', actor_id: 'tenant-provisioning' },
+        ...{ tenant_id: id, actor_type: 'system', actor_id: 'system:tenant-provisioning' },
         ...{ action_key: 'tenant.provision', resource_type: 'tenant', resource_id: id },
         outcome: 'succeeded',
       },

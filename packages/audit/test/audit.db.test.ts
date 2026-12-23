@@ -223,7 +223,7 @@ describe('the time of an event', () => {
           .$extendTables<{ 'app.audit_event': Record<string, unknown> }>()
           .insertInto('app.audit_event')
           .values({
-            ...{ tenant_id: tenant.id, id: newId(), actor_type: 'system', actor_id: 'x' },
+            ...{ tenant_id: tenant.id, id: newId(), actor_type: 'system' },
             ...{ action_key: 'a', action_version: 1, resource_type: 'r', outcome: 'succeeded' },
             ...{ request_id: newId(), occurred_at: when },
           })
@@ -273,6 +273,10 @@ describe('the shape of the tables', () => {
 
   it('has exactly these defaults', async () => {
     expect(await defaults()).toEqual([
+      {
+        column: 'audit_event.actor_id',
+        value: "NULLIF(current_setting('app.actor_id'::text, true), ''::text)",
+      },
       { column: 'audit_event.content_refs', value: "'[]'::jsonb" },
       { column: 'audit_event.field_changes', value: "'[]'::jsonb" },
       { column: 'audit_event.occurred_at', value: 'clock_timestamp()' },
@@ -287,7 +291,11 @@ describe('the shape of the tables', () => {
       [
         "audit_event_action_key_check CHECK ((action_key <> ''::text))",
         "audit_event_action_version_check CHECK ((action_version > 0))",
-        "audit_event_actor_id_check CHECK ((actor_id <> ''::text))",
+        "audit_event_actor_check CHECK (
+      CASE
+          WHEN (actor_type = 'system'::text) THEN starts_with(actor_id, 'system:'::text)
+          ELSE (actor_id ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text)
+      END)",
         "audit_event_actor_type_check CHECK ((actor_type = ANY (ARRAY['human'::text, 'agent'::text, 'system'::text, 'support'::text])))",
         "audit_event_content_refs_check CHECK ((jsonb_typeof(content_refs) = 'array'::text))",
         "audit_event_field_changes_check CHECK ((jsonb_typeof(field_changes) = 'array'::text))",
@@ -305,6 +313,20 @@ describe('the shape of the tables', () => {
     `);
   });
 
+  it.each(['DROP DEFAULT', "SET DEFAULT 'system:somebody'"])(
+    'would see the default of the actor after %s',
+    async (change) => {
+      const before = await defaults();
+      await superuser.query('BEGIN');
+      try {
+        await superuser.query(`ALTER TABLE app.audit_event ALTER actor_id ${change}`);
+        expect(await defaults()).not.toEqual(before);
+      } finally {
+        await superuser.query('ROLLBACK');
+      }
+    },
+  );
+
   // Red control: each of the three readings changes with what it is there to notice.
   it('would see an unlogged table, a lost default and a lost constraint', async () => {
     const before = [await persistence(), await defaults(), await checks()];
@@ -320,6 +342,76 @@ describe('the shape of the tables', () => {
     } finally {
       await superuser.query('ROLLBACK');
     }
+  });
+});
+
+describe('who acted', () => {
+  /** What code in a transaction could write by itself, past `recordAudit`. */
+  const insert = (tenant: Tenant, ctx: TenantContext, columns: Record<string, unknown>) =>
+    db.withTenantTx(ctx, (tx) =>
+      tx
+        .$extendTables<{ 'app.audit_event': Record<string, unknown> }>()
+        .insertInto('app.audit_event')
+        .values({
+          ...{ tenant_id: tenant.id, id: newId(), action_key: 'a', action_version: 1 },
+          ...{ resource_type: 'r', outcome: 'succeeded', request_id: newId() },
+          ...columns,
+        })
+        .execute(),
+    );
+  const person = (tenant: Tenant) =>
+    issueTenantContext(db, {
+      tenantId: tenant.id,
+      actor: { type: 'human', userId: newId(), membershipId: newId() },
+      requestId: newId(),
+    });
+
+  it('cannot be named by app_runtime', async () => {
+    const tenant = await newTenant();
+    const call = insert(tenant, tenant.ctx, { actor_type: 'system', actor_id: 'system:other' });
+    await expect(call).rejects.toMatchObject({ code: '42501' });
+    expect(await events(tenant.id)).toEqual([]);
+  });
+
+  it('cannot be a type that the id does not fit, either way', async () => {
+    const tenant = await newTenant();
+    const mismatches = [
+      // A job's name under the type of a person, and a person's id under the type of a job.
+      insert(tenant, tenant.ctx, { actor_type: 'human' }),
+      insert(tenant, person(tenant), { actor_type: 'system' }),
+    ];
+    for (const call of mismatches) {
+      await expect(call).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'audit_event_actor_check',
+      });
+    }
+    await insert(tenant, tenant.ctx, { actor_type: 'system' });
+    await insert(tenant, person(tenant), { actor_type: 'human' });
+    expect(await events(tenant.id)).toHaveLength(2);
+  });
+
+  it.each(['human', 'agent', 'support'])('is an id for %s', async (type) => {
+    const tenant = await newTenant();
+    const call = superuser.query(
+      `INSERT INTO app.audit_event (tenant_id, id, actor_type, actor_id, action_key,
+         action_version, resource_type, outcome, request_id)
+       VALUES ($1, $2, $3, 'somebody', 'a', 1, 'r', 'succeeded', $2)`,
+      [tenant.id, newId(), type],
+    );
+    await expect(call).rejects.toMatchObject({ constraint: 'audit_event_actor_check' });
+  });
+
+  // Nobody set the actor: the default is null and not an empty text.
+  it('is refused where no transaction was opened for anybody', async () => {
+    const tenant = await newTenant();
+    const call = superuser.query(
+      `INSERT INTO app.audit_event (tenant_id, id, actor_type, action_key, action_version,
+         resource_type, outcome, request_id)
+       VALUES ($1, $2, 'system', 'a', 1, 'r', 'succeeded', $2)`,
+      [tenant.id, newId()],
+    );
+    await expect(call).rejects.toMatchObject({ code: '23502', column: 'actor_id' });
   });
 });
 
@@ -342,7 +434,7 @@ describe('the grants', () => {
     );
     const columns = 'columns client_ip_prefix,event_key,id,outcome,reason_code,request_id,user_id';
     const written =
-      'columns action_key,action_version,actor_id,actor_type,content_refs,field_changes,id,' +
+      'columns action_key,action_version,actor_type,content_refs,field_changes,id,' +
       'idempotency_key,on_behalf_of,outcome,reason,request_id,resource_id,resource_type,tenant_id';
     expect(rows).toEqual([
       { table: 'audit_event', role: 'app_runtime', privilege: 'INSERT', level: written },
@@ -393,11 +485,12 @@ describe('recordAudit', () => {
       await db.withTenantTx(ctx, (tx) => recordAudit(tx, ctx, written));
     }
     const rows = await events(tenant.id);
+    // `actor_id` is what the gate's opener set: the membership of a person, not the user.
     expect(rows.map((row) => [row['actor_type'], row['actor_id'], row['on_behalf_of']])).toEqual([
-      ['human', userId, null],
+      ['human', membershipId, null],
       ['agent', serviceIdentityId, userId],
       ['agent', serviceIdentityId, null],
-      ['system', 'audit-test', null],
+      ['system', 'system:audit-test', null],
     ]);
     expect(rows[0]).toMatchObject({ tenant_id: tenant.id, idempotency_key: 'key-1' });
     expect(new Set(rows.map((row) => row['request_id'])).size).toBe(4);

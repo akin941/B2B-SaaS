@@ -1498,6 +1498,11 @@ describe('the audit tables', () => {
       only('exact-privileges', EVENTS),
     ],
     [
+      'INSERT of the actor granted again',
+      `GRANT INSERT (actor_id) ON ${EVENTS} TO app_runtime`,
+      only('exact-privileges', EVENTS),
+    ],
+    [
       'INSERT on the whole table',
       `GRANT INSERT ON ${EVENTS} TO app_runtime`,
       only('exact-privileges', EVENTS),

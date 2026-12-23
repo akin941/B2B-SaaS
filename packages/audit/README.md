@@ -20,7 +20,17 @@ Değiştirilemez iz. İki tablo, ikisi de append-only:
 
 `app_runtime` ve `app_auth`'un `UPDATE`, `DELETE`, `TRUNCATE` yetkisi yoktur. Arkasında her rol için trigger durur (`app.refuse_audit_change`): satıra ulaşan `UPDATE`/`DELETE` ve her `TRUNCATE` hata verir. `FORCE` RLS altında `app_owner` hiçbir satıra ulaşamaz (0 satır değişir).
 
-**Veritabanının zorladığı / zorlamadığı:** `occurred_at` veritabanınındır: `app_runtime`'ın o sütunda `INSERT` yetkisi yoktur. `actor_type`, `actor_id`, `on_behalf_of` ve `request_id`'yi veritabanı **zorlamaz**; onları `recordAudit` context'ten yazar (yukarıdaki kontrol). Transaction içinde kendi `INSERT`'ünü yazan kod kendi tenant'ında uydurma bir aktörle satır ekleyebilir.
+**Veritabanının zorladığı / zorlamadığı:** `occurred_at` ve `actor_id` veritabanınındır: `app_runtime`'ın bu iki sütunda `INSERT` yetkisi yoktur; `actor_id`, gate'in açıcısının kurduğu `app.actor_id` değerini sütun varsayılanı olarak alır (boşsa satır reddedilir) ve bir check `actor_type` ile biçimini bağlar (`system` ⇔ `system:` ile başlar; diğerleri id). `actor_type`, `on_behalf_of` ve `request_id`'yi veritabanı **zorlamaz**; onları `recordAudit` context'ten yazar (yukarıdaki kontrol). Transaction içinde kendi `INSERT`'ünü yazan kod, açan aktörün id'siyle, uydurma bir `on_behalf_of` veya `request_id` ile satır ekleyebilir.
+
+## Hangi id nerede
+
+| Yer | İnsan | Ajan | Kendi işimiz |
+|---|---|---|---|
+| `audit_event.actor_id` | **membership id** | service identity id | `system:<ad>` |
+| `audit_event.on_behalf_of` | boş | **user id** (adına hareket edilen) | boş |
+| Günlük satırı `actorId` | **user id** | service identity id | `<ad>` |
+
+Tenant içinde özne üyedir; kişiye membership üzerinden gidilir. Günlük ile audit'i birbirine **`request_id` / `requestId`** bağlar.
 
 **Durdurmadıkları:**
 

@@ -1,6 +1,7 @@
 /**
  * Writing the audit of a tenant. Who acted, for which tenant and in which request comes from the
- * tenant context alone: an entry has no such field.
+ * tenant context alone: an entry has no such field. `actor_id` is not even passed: the database
+ * writes what the transaction was opened with.
  */
 import { newId, type Actor, type TenantContext } from '@aibos/contracts';
 import { isOpenedWith, type Db, type TenantTx } from '@aibos/db';
@@ -71,7 +72,6 @@ type Tables = {
     tenant_id: string;
     id: string;
     actor_type: Actor['type'];
-    actor_id: string;
     on_behalf_of: string | null;
     action_key: string;
     action_version: number;
@@ -86,15 +86,9 @@ type Tables = {
   };
 };
 
-function actorColumns(actor: Actor) {
-  const who =
-    actor.type === 'human'
-      ? { actor_id: actor.userId, on_behalf_of: null }
-      : actor.type === 'agent'
-        ? { actor_id: actor.serviceIdentityId, on_behalf_of: actor.onBehalfOf?.userId ?? null }
-        : { actor_id: actor.name, on_behalf_of: null };
-  return { actor_type: actor.type, ...who };
-}
+/** For whom an agent acted: a user. Who acted, `actor_id`, the database writes itself. */
+const onBehalfOf = (actor: Actor) =>
+  actor.type === 'agent' ? (actor.onBehalfOf?.userId ?? null) : null;
 
 function checked(entry: AuditEntry) {
   const parsed = Entry.safeParse(entry);
@@ -156,7 +150,8 @@ export async function recordAudit(
     .values({
       tenant_id: ctx.tenantId,
       id: newId(),
-      ...actorColumns(ctx.actor),
+      actor_type: ctx.actor.type,
+      on_behalf_of: onBehalfOf(ctx.actor),
       action_key: row.actionKey,
       action_version: row.actionVersion,
       resource_type: row.resourceType,

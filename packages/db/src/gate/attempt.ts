@@ -14,6 +14,10 @@ const CLOSING_MESSAGES = 2;
 /**
  * For how long one `withTenantTx` can take at most, in milliseconds: a connection, its role check,
  * the opening, the transaction, and the answers that the gate still waits for behind its limit.
+ *
+ * Not in it: `idleInTransactionTimeoutMs`. A callback that hangs when the transaction ends is given up
+ * that long after its last statement. With the default of 5 seconds the two answers cover it; whoever
+ * raises it above them has to add it here.
  */
 export const longestAttemptMs = ({ transactionTimeoutMs, answerTimeoutMs }: AttemptLimits) =>
   TIMEOUT_MS +

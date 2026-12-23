@@ -965,6 +965,25 @@ const RED: Red[] = [
     ...{ name, owner },
     expected: only('policy-exact', JOBS).concat(only('runtime-role', 'app_runtime')),
   })),
+  ...[
+    ['the length of a job not limited any more', '(octet_length((data)::text) <= 16384)', 'true'],
+    ['a longer job allowed', '16384', '16385'],
+    [
+      'the length of a job measured as it is stored',
+      'octet_length((data)::text)',
+      'pg_column_size(data)',
+    ],
+  ].map(([name = '', before = '', after = '']): Red => ({
+    name,
+    owner: `DO $$ DECLARE expression text; changed text; BEGIN
+              SELECT pg_get_expr(polwithcheck, polrelid) INTO expression
+                FROM pg_policy WHERE polname = 'publish_as_queue';
+              changed := replace(expression, '${before}', '${after}');
+              ASSERT changed <> expression;
+              EXECUTE format('ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (%s)', changed);
+            END $$`,
+    expected: only('policy-exact', JOBS),
+  })),
   {
     name: 'one setting of a job not compared any more',
     owner: `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (EXISTS (

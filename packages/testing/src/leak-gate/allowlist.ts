@@ -413,14 +413,17 @@ CASE (data #>> '{actor,type}'::text[])
     ELSE NULL::text
 END = ( SELECT NULLIF(current_setting('app.actor_id'::text, true), ''::text) AS "nullif")))`,
 };
-/** And only with the settings of a queue that has subscribed to the event: every other one could stop it. */
+/**
+ * And only with the settings of a queue that has subscribed to the event, and no longer as text than a
+ * worker can read: every other job could stop the queue for all tenants.
+ */
 const PUBLISH_AS_QUEUE: ReplacementPolicy = {
   ...{ name: 'publish_as_queue', roles: ['app_runtime'], command: 'INSERT', permissive: false },
   using: null,
-  check: `(EXISTS ( SELECT
+  check: `((octet_length((data)::text) <= 16384) AND (EXISTS ( SELECT
    FROM (pgboss.queue q
      JOIN pgboss.subscription s ON ((s.name = q.name)))
-  WHERE ((q.name = job_common.name) AND (s.event = (job_common.data ->> 'type'::text)) AND (NOT (q.policy IS DISTINCT FROM job_common.policy)) AND (NOT (q.retry_limit IS DISTINCT FROM job_common.retry_limit)) AND (NOT (q.retry_delay IS DISTINCT FROM job_common.retry_delay)) AND (NOT (q.retry_backoff IS DISTINCT FROM job_common.retry_backoff)) AND (NOT (q.retry_delay_max IS DISTINCT FROM job_common.retry_delay_max)) AND (NOT (q.expire_seconds IS DISTINCT FROM job_common.expire_seconds)) AND (NOT (q.deletion_seconds IS DISTINCT FROM job_common.deletion_seconds)) AND (NOT (q.dead_letter IS DISTINCT FROM job_common.dead_letter)) AND (NOT (q.heartbeat_seconds IS DISTINCT FROM job_common.heartbeat_seconds)) AND (job_common.keep_until = (now() + ((q.retention_seconds)::double precision * '00:00:01'::interval))))))`,
+  WHERE ((q.name = job_common.name) AND (s.event = (job_common.data ->> 'type'::text)) AND (NOT (q.policy IS DISTINCT FROM job_common.policy)) AND (NOT (q.retry_limit IS DISTINCT FROM job_common.retry_limit)) AND (NOT (q.retry_delay IS DISTINCT FROM job_common.retry_delay)) AND (NOT (q.retry_backoff IS DISTINCT FROM job_common.retry_backoff)) AND (NOT (q.retry_delay_max IS DISTINCT FROM job_common.retry_delay_max)) AND (NOT (q.expire_seconds IS DISTINCT FROM job_common.expire_seconds)) AND (NOT (q.deletion_seconds IS DISTINCT FROM job_common.deletion_seconds)) AND (NOT (q.dead_letter IS DISTINCT FROM job_common.dead_letter)) AND (NOT (q.heartbeat_seconds IS DISTINCT FROM job_common.heartbeat_seconds)) AND (job_common.keep_until = (now() + ((q.retention_seconds)::double precision * '00:00:01'::interval)))))))`,
 };
 const queueTable = (
   name: string,
@@ -445,7 +448,8 @@ const QUEUE_LIBRARY: LibrarySchemaEntry = {
   schema: 'pgboss',
   reason:
     'Jobs of all tenants, kept by the job library. app_runtime adds a job for the tenant and actor ' +
-    'of its transaction, with the settings of its queue, and reads none. app_queue runs the library ' +
+    'of its transaction, with the settings of its queue and at most 16 KiB long as text, and reads ' +
+    'none. app_queue runs the library ' +
     'and reaches nothing else; but whoever holds its credential reads the ids in every job, can add ' +
     'one for any tenant whose id is in a job, and can delete them all: the worker refuses only ' +
     'claims that are untrue. The credential is guarded like that of app_runtime. Payloads carry ids',

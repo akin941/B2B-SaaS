@@ -191,44 +191,49 @@ const pocMigrateTest = {
   },
 };
 /** The loaders, and the modules that can listen: one rule, so one list of both. */
+const serverRestrictions = (allowed = []) => [
+  'error',
+  {
+    paths: [
+      ...LOADER_NAMES.map((name) => ({ name, message: UNSEEN })),
+      ...['fastify', 'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2']
+        .filter((name) => !allowed.includes(name))
+        .map((name) => ({ name, message: SERVER })),
+      // What only tells addresses apart and connects stays.
+      ...['net', 'node:net'].map((name) => ({
+        name,
+        allowImportNames: ['isIP', 'BlockList', 'Socket', 'connect', 'AddressInfo'],
+        message: SERVER,
+      })),
+      ...['tls', 'node:tls'].map((name) => ({
+        name,
+        allowImportNames: ['connect', 'TLSSocket', 'rootCertificates'],
+        message: SERVER,
+      })),
+    ],
+    // A file of the package is the package.
+    patterns: [{ regex: '^fastify/', message: SERVER }],
+  },
+];
 const serverImports = {
   files: ['{apps/server,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   // Tests make servers to test with: the `test` directory of a package, not any directory of that
   // name, which production code could import.
   ignores: [
     'apps/server/src/http/server.ts',
-    // The two fakes of the eval harness: loopback only, in the test-only package.
-    'packages/testing/src/eval/fake-model.ts',
-    'packages/testing/src/eval/fake-external-service.ts',
     '{apps/*,packages/*,modules/*}/test/**',
     '**/*.test.ts',
   ],
-  rules: {
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: [
-          ...LOADER_NAMES.map((name) => ({ name, message: UNSEEN })),
-          ...['fastify', 'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2'].map(
-            (name) => ({ name, message: SERVER }),
-          ),
-          // What only tells addresses apart and connects stays.
-          ...['net', 'node:net'].map((name) => ({
-            name,
-            allowImportNames: ['isIP', 'BlockList', 'Socket', 'connect', 'AddressInfo'],
-            message: SERVER,
-          })),
-          ...['tls', 'node:tls'].map((name) => ({
-            name,
-            allowImportNames: ['connect', 'TLSSocket', 'rootCertificates'],
-            message: SERVER,
-          })),
-        ],
-        // A file of the package is the package.
-        patterns: [{ regex: '^fastify/', message: SERVER }],
-      },
-    ],
-  },
+  rules: { 'no-restricted-imports': serverRestrictions() },
+};
+// The two fakes of the eval harness (loopback only, in the test-only package): `node:http` and
+// nothing else of the list above.
+const fakeServers = {
+  files: [
+    'packages/testing/src/eval/fake-model.ts',
+    'packages/testing/src/eval/fake-external-service.ts',
+  ],
+  rules: { 'no-restricted-imports': serverRestrictions(['node:http']) },
 };
 export default defineConfig(
   globalIgnores([
@@ -264,6 +269,7 @@ export default defineConfig(
   pocMigrateTest,
   driverImports,
   serverImports,
+  fakeServers,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

@@ -119,6 +119,7 @@ async function serving(workMs: number, requestTimeoutMs: number) {
       const socket = connect(listening, '127.0.0.1', () => {
         socket.write(
           'POST /api/v1/samples HTTP/1.1\r\nHost: x\r\nConnection: close\r\n' +
+            'Origin: https://app.example.test\r\n' +
             `Content-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n`,
         );
         setTimeout(() => {

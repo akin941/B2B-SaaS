@@ -7,13 +7,24 @@ import {
 } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 
-export interface ConsumerDefinition<E extends EventDefinition = EventDefinition> {
+type OneOrMore = EventDefinition | readonly [EventDefinition, ...EventDefinition[]];
+type PayloadFor<E extends OneOrMore> = E extends EventDefinition
+  ? PayloadOf<E>
+  : E extends readonly (infer Each extends EventDefinition)[]
+    ? PayloadOf<Each>
+    : never;
+
+export interface ConsumerDefinition<E extends OneOrMore = OneOrMore> {
   /**
    * `module.purpose`: the name of its queue, which a migration makes with
    * `app.create_event_consumer`, and of its rows in `app.processed_event`. It never changes: under a
    * new name every event would be new.
    */
   readonly name: string;
+  /**
+   * The event, or the versions of it that are accepted: any other one is refused. A consumer accepts
+   * the new version before anybody publishes it (README.md).
+   */
   readonly event: E;
   /**
    * Acts on one event, in a transaction of the tenant it belongs to. The tenant, the membership and
@@ -27,32 +38,43 @@ export interface ConsumerDefinition<E extends EventDefinition = EventDefinition>
    * - Nobody has checked yet whether the actor MAY do this: permissions come with the policy engine
    *   (A2). Until then a consumer does only what the publisher was already allowed to cause.
    */
-  handle(tx: TenantTx, ctx: TenantContext, payload: PayloadOf<E>): Promise<void>;
+  handle(tx: TenantTx, ctx: TenantContext, payload: PayloadFor<E>): Promise<void>;
 }
 
 /** A consumer of whatever event: what the worker holds. */
 export interface Consumer {
   readonly name: string;
-  readonly event: EventDefinition;
+  readonly type: string;
+  /** Of one type, each version once. */
+  readonly events: readonly EventDefinition[];
   handle(tx: TenantTx, ctx: TenantContext, payload: object): Promise<void>;
 }
 
 /** app.create_event_consumer has the same pattern. */
 const NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
 
-export function defineConsumer<E extends EventDefinition>(
+const isOne = (event: OneOrMore): event is EventDefinition => 'payload' in event;
+
+export function defineConsumer<const E extends OneOrMore>(
   definition: ConsumerDefinition<E>,
 ): Consumer {
   const { name, event } = definition;
+  const events: readonly EventDefinition[] = isOne(event) ? [event] : event;
+  const type = events[0]?.type ?? '';
   if (!NAME.test(name) || name.length > 100) {
     throw new TypeError('The name of a consumer is module.purpose');
   }
-  if (!isDefinedEvent(event)) throw new TypeError('The event of a consumer is one of defineEvent');
+  if (!events.every(isDefinedEvent)) {
+    throw new TypeError('The event of a consumer is one of defineEvent');
+  }
+  const versions = new Set(events.map(({ version }) => version));
+  if (versions.size < events.length || events.some((other) => other.type !== type)) {
+    throw new TypeError('A consumer has one event, and each version of it once');
+  }
   return Object.freeze({
-    name,
-    event,
-    // The worker has parsed the payload with the schema of this very event.
+    ...{ name, type, events: Object.freeze([...events]) },
+    // The worker has parsed the payload with the schema of the version it came with.
     handle: (tx: TenantTx, ctx: TenantContext, payload: object) =>
-      definition.handle(tx, ctx, payload as PayloadOf<E>),
+      definition.handle(tx, ctx, payload as PayloadFor<E>),
   });
 }

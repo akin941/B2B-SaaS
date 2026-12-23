@@ -3,13 +3,14 @@
  * exactly as far as it needs.
  */
 import { createQueueDatabase, type QueueDatabase } from '@aibos/db/bootstrap';
+import { createScratchDatabase } from '@aibos/db/test-support';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PgBoss, type JobWithMetadata } from 'pg-boss';
+import { getConstructionPlans, PgBoss, type JobWithMetadata } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LIBRARY } from '../src/worker/library.ts';
 import { constructionPlan } from './construction-plan.ts';
-import { configFor, openDatabase, until, type TestDatabase } from './support/world.ts';
+import { configFor, openDatabase, until, type Client, type TestDatabase } from './support/world.ts';
 
 let database: TestDatabase;
 let queue: QueueDatabase;
@@ -44,10 +45,87 @@ describe('the tables', () => {
     const { pgboss } = JSON.parse(readFileSync(manifest, 'utf8')) as { pgboss: { schema: number } };
     expect(await boss.schemaVersion()).toBe(pgboss.schema);
     expect((await boss.detectSchemaDrift()).ok).toBe(true);
-    // The check can fail.
-    await database.admin.query('BEGIN; DROP INDEX pgboss.job_common_i11');
-    expect((await boss.detectSchemaDrift()).ok).toBe(false);
-    await database.admin.query('ROLLBACK');
+  });
+
+  /**
+   * Every column with its type and default, constraint, index, function and enumeration. The check
+   * of the library leaves the defaults of the job tables out.
+   */
+  const SHAPE = `
+    WITH tables AS (
+      SELECT oid, oid::regclass::text AS name FROM pg_class
+      WHERE relnamespace = 'pgboss'::regnamespace AND relkind IN ('r', 'p')
+        -- Partitions by day, which the library makes for a feature that is off.
+        AND relname !~ '^queue_stats_[0-9]{8}$'
+    )
+    SELECT format('%s.%s %s%s default %s', t.name, a.attname, format_type(a.atttypid, a.atttypmod),
+                  CASE WHEN a.attnotnull THEN ' not null' END,
+                  coalesce(pg_get_expr(d.adbin, d.adrelid), 'none')) AS fact
+    FROM tables t JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+    LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    UNION ALL SELECT format('%s %s %s', t.name, c.conname, pg_get_constraintdef(c.oid))
+      FROM tables t JOIN pg_constraint c ON c.conrelid = t.oid
+    UNION ALL SELECT format('%s valid %s', pg_get_indexdef(i.indexrelid), i.indisvalid)
+      FROM tables t JOIN pg_index i ON i.indrelid = t.oid
+    UNION ALL SELECT format('%s part of %s %s', t.name, i.inhparent::regclass,
+                            pg_get_expr(c.relpartbound, c.oid))
+      FROM tables t JOIN pg_inherits i ON i.inhrelid = t.oid JOIN pg_class c ON c.oid = t.oid
+    UNION ALL SELECT pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = 'pgboss'::regnamespace
+    UNION ALL SELECT format('%s %s %s', enumtypid::regtype, enumsortorder, enumlabel)
+      FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typnamespace = 'pgboss'::regnamespace
+    ORDER BY 1`;
+  const shape = async (client: Client) =>
+    (await client.query<{ fact: string }>(SHAPE)).rows.map(({ fact }) =>
+      // The migration has no blanks at the end of a line.
+      fact.replace(/[ \t]+$/gm, ''),
+    );
+  let expected: string[];
+  beforeAll(async () => {
+    const fresh = await createScratchDatabase();
+    try {
+      const owner = await fresh.connect('app_owner');
+      await owner.query(getConstructionPlans('pgboss'));
+      expected = await shape(owner);
+      await owner.end();
+    } finally {
+      await fresh.drop();
+    }
+  });
+
+  it('are in every column, default, constraint, index and function what the library makes', async () => {
+    expect(expected.length).toBeGreaterThan(200);
+    expect(await shape(database.admin)).toEqual(expected);
+  });
+
+  // Each can stop or reorder the queue without a grant or a policy having changed.
+  it.each([
+    ['a missing index', 'DROP INDEX pgboss.job_common_i11'],
+    ['another priority by default', 'ALTER TABLE pgboss.job_common ALTER priority SET DEFAULT 5'],
+    ['no priority by default', 'ALTER TABLE pgboss.job_common ALTER priority DROP DEFAULT'],
+    [
+      'a later start by default',
+      "ALTER TABLE pgboss.job_common ALTER start_after SET DEFAULT now() + interval '1 day'",
+    ],
+    [
+      'another state by default',
+      "ALTER TABLE pgboss.job_common ALTER state SET DEFAULT 'completed'",
+    ],
+    ['jobs that wait by default', 'ALTER TABLE pgboss.job_common ALTER blocked SET DEFAULT true'],
+    ['another default in the parent', 'ALTER TABLE ONLY pgboss.job ALTER priority SET DEFAULT 5'],
+    [
+      'a default where there is none',
+      "ALTER TABLE pgboss.job_common ALTER singleton_key SET DEFAULT 'x'",
+    ],
+    ['a constraint gone', 'ALTER TABLE pgboss.job_common DROP CONSTRAINT dlq_fkey'],
+  ])('and would not be with %s', async (_, change) => {
+    await database.admin.query('BEGIN');
+    try {
+      await database.admin.query(change);
+      expect(await shape(database.admin)).not.toEqual(expected);
+    } finally {
+      await database.admin.query('ROLLBACK');
+    }
+    expect(await shape(database.admin)).toEqual(expected);
   });
 
   it('have no partition named after a day', async () => {

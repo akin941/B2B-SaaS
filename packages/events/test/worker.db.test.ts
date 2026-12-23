@@ -1,14 +1,15 @@
 /** A real worker on a real queue: what is done once, what is tried again and what is given up. */
-import { newId, type TenantContext } from '@aibos/contracts';
+import { defineEvent, newId, type TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
-import { createDb } from '@aibos/db/bootstrap';
+import { createDb, longestAttemptMs } from '@aibos/db/bootstrap';
 import { buildTwoTenantFixture } from '@aibos/testing';
 import { sql } from 'kysely';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { defineConsumer, publishEvent, type Consumer } from '../src/index.ts';
-import { attemptLimitMs, startWorker } from '../src/worker/index.ts';
+import { startWorker } from '../src/worker/index.ts';
 import { cuttingProxy } from './support/cutting-proxy.ts';
 import {
   addEffect,
@@ -275,7 +276,39 @@ describe('a job that fails', () => {
     expect([await effects(nodeId), await markers(eventId)]).toEqual([1, 1]);
   });
 
-  it('waits longer each time, and not a fixed time', async () => {
+  it('waits for a time of its own, so that many do not come back at once', async () => {
+    /** Between the attempt and the next one, in seconds, for eight jobs that fail. */
+    const pauses = async () => {
+      await database.admin.query('DELETE FROM pgboss.job');
+      for (let i = 0; i < 8; i++) await publish(acme);
+      const rows = async () =>
+        (
+          await database.admin.query<{ pause: number }>(
+            `SELECT extract(epoch FROM start_after - started_on)::float8 AS pause
+             FROM pgboss.job WHERE state = 'retry'`,
+          )
+        ).rows;
+      await until('all have failed', async () => (await rows()).length === 8);
+      return (await rows()).map(({ pause }) => pause);
+    };
+    const spread = (all: number[]) => Math.max(...all) - Math.min(...all);
+    await run(() => Promise.reject(new Error('no')));
+    // By chance from 5 to 10 seconds; that eight of them fall within half a second does not happen.
+    expect(spread(await pauses())).toBeGreaterThan(0.5);
+    // With a fixed pause they do: the measure can tell the two apart.
+    await database.admin.query(
+      `UPDATE pgboss.queue SET retry_backoff = false WHERE name = '${NAME}'`,
+    );
+    try {
+      expect(spread(await pauses())).toBeLessThan(0.5);
+    } finally {
+      await database.admin.query(
+        `UPDATE pgboss.queue SET retry_backoff = true WHERE name = '${NAME}'`,
+      );
+    }
+  });
+
+  it('waits longer each time', async () => {
     const { eventId } = await publish(acme);
     await run(() => Promise.reject(new Error('no')));
     await until('it failed once', inState(eventId, 'retry'));
@@ -417,6 +450,7 @@ describe('starting', () => {
   it('refuses a queue that nothing would ever reach, or that loses what fails', async () => {
     await makeQueue(database, 'sample.elsewhere', { ...Noted, type: 'sample.node.other' });
     await expect(start([named('sample.elsewhere')])).rejects.toThrow('not subscribed to');
+    await database.owner.query(`DELETE FROM pgboss.subscription WHERE name = 'sample.elsewhere'`);
     await makeQueue(database, 'sample.careless');
     await database.owner.query(
       `UPDATE pgboss.queue SET dead_letter = NULL WHERE name = 'sample.careless'`,
@@ -428,24 +462,118 @@ describe('starting', () => {
   it('refuses a lease that one attempt can outlast', async () => {
     const consumer = [named(NAME)];
     // The lease of the migration: 120 seconds. As long as an attempt is not long enough.
-    const enough = { transactionTimeoutMs: 74_999, answerTimeoutMs: 5_000 };
-    expect(attemptLimitMs(enough)).toBe(119_999);
+    const enough = { transactionTimeoutMs: 69_999, answerTimeoutMs: 5_000 };
+    expect(longestAttemptMs(enough)).toBe(119_999);
     const worker = await start(consumer, enough);
     await worker.stop();
-    const refused = start(consumer, { ...enough, transactionTimeoutMs: 75_000 });
+    const refused = start(consumer, { ...enough, transactionTimeoutMs: 70_000 });
     await expect(refused).rejects.toThrow('leased for 120000 ms, and one attempt can take 120000');
   });
 
-  it('has room for the default limits of the gate', () => {
-    const limitMs = attemptLimitMs({ transactionTimeoutMs: 60_000, answerTimeoutMs: 5_000 });
-    // Pool 10, role check 20, BEGIN and opener 10, transaction 60, the answer to COMMIT 5.
-    expect(limitMs).toBe(105_000);
+  it('has room for the default limits of the gate', async () => {
+    const { rows } = await database.admin.query<{ lease: number }>(
+      `SELECT expire_seconds * 1000 AS lease FROM pgboss.queue WHERE name = '${NAME}'`,
+    );
+    const limitMs = longestAttemptMs({ transactionTimeoutMs: 60_000, answerTimeoutMs: 5_000 });
+    expect(rows[0]?.lease).toBeGreaterThan(limitMs);
   });
 
   it('refuses tables that are older than the library, and leaves nothing running', async () => {
     await database.admin.query('UPDATE pgboss.version SET version = version - 1');
     await expect(start([])).rejects.toThrow('missing or too old: migrate first');
     await database.admin.query('UPDATE pgboss.version SET version = version + 1');
+  });
+});
+
+describe('an event that nobody takes', () => {
+  it('is said at start, one line for each queue without a consumer, and only for those', async () => {
+    await makeQueue(database, 'sample.nobody');
+    try {
+      const worker = await run(effectOnce);
+      expect(worker.entries).toEqual([
+        { event: 'queue-without-consumer', queue: 'sample.nobody', type: Noted.type },
+      ]);
+    } finally {
+      await database.owner.query(`DELETE FROM pgboss.subscription WHERE name = 'sample.nobody'`);
+    }
+  });
+
+  it('is a warning once more than a hundred wait, with the queue and the number', async () => {
+    const fill = (count: number) =>
+      database.admin.query(
+        `INSERT INTO pgboss.job (name, start_after)
+         SELECT 'dead_letter', now() FROM generate_series(1, $1)`,
+        [count],
+      );
+    await fill(100);
+    const worker = await run(effectOnce);
+    // Two rounds of the monitor, and nothing.
+    await new Promise((done) => setTimeout(done, 3_000));
+    expect(worker.entries).toEqual([]);
+    await fill(1);
+    await until('the warning', () => Promise.resolve(worker.entries.length > 0));
+    expect(worker.entries[0]).toEqual({
+      ...{ event: 'queue-warning', type: 'queue_backlog', queue: 'dead_letter', waiting: 101 },
+    });
+  });
+});
+
+describe('a new version of an event', () => {
+  const Next = defineEvent({
+    ...{ type: Noted.type, version: 2 },
+    payload: z.strictObject({ nodeId: z.uuid(), reason: z.enum(['moved', 'closed']) }),
+  });
+  const publishNext = async (nodeId: string) => {
+    const ctx = contextOf(pools.db, acme, member);
+    return pools.db.withTenantTx(ctx, (tx) =>
+      publishEvent(tx, ctx, Next, { nodeId, reason: 'moved' }),
+    );
+  };
+
+  it('is refused by a consumer that knows the old one, and taken by one that accepts both', async () => {
+    const old = await run(effectOnce);
+    const refused = await publishNext(newId());
+    await until('it is refused', inState(refused, 'failed'));
+    expect(old.entries).toMatchObject([{ event: 'job-rejected', reason: 'unknown-version' }]);
+    await Promise.all(running.splice(0).map((worker) => worker.stop()));
+
+    const seen: unknown[] = [];
+    const both = defineConsumer({
+      name: NAME,
+      event: [Noted, Next],
+      handle: async (tx, ctx, payload) => {
+        seen.push('reason' in payload ? payload.reason : 'old');
+        await addEffect(tx, ctx, payload.nodeId);
+      },
+    });
+    running.push(await runWorker(pools, [both]));
+    const first = await publish(acme);
+    await until('the old one is done', inState(first.eventId, 'completed'));
+    const second = await publishNext(newId());
+    await until('the new one is done', inState(second, 'completed'));
+    expect(seen).toEqual(['old', 'moved']);
+  });
+
+  it('is judged by its own payload, and belongs to the same event', async () => {
+    const other = defineEvent({ ...Noted, type: 'sample.node.other' });
+    const consumer = (event: Parameters<typeof defineConsumer>[0]['event']) => () =>
+      defineConsumer({ name: NAME, event, handle: () => Promise.resolve() });
+    expect(consumer([Noted, Next])).not.toThrow();
+    expect(consumer([Noted, other])).toThrow('A consumer has one event');
+    expect(consumer([Noted, defineEvent({ ...Next, version: 1 })])).toThrow(
+      'each version of it once',
+    );
+    expect(consumer([Noted, { ...Next }])).toThrow('one of defineEvent');
+
+    // The new payload under the old version.
+    const eventId = await publishNext(newId());
+    await database.admin.query(
+      `UPDATE pgboss.job SET data = jsonb_set(data, '{version}', '1') WHERE id = $1`,
+      [eventId],
+    );
+    const worker = await run(effectOnce);
+    await until('it is refused', inState(eventId, 'failed'));
+    expect(worker.entries).toMatchObject([{ reason: 'invalid-payload' }]);
   });
 });
 

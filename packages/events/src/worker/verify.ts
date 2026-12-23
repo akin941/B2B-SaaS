@@ -16,13 +16,14 @@ function envelopeProblem(data: unknown): RejectReason {
 /** @throws JobRejectedError */
 export function parseJob(
   data: unknown,
-  { event }: Consumer,
+  { type, events }: Consumer,
 ): { envelope: EventEnvelope; payload: object } {
   const parsed = EventEnvelope.safeParse(data);
   if (!parsed.success) throw new JobRejectedError(envelopeProblem(data));
   const envelope = parsed.data;
-  if (envelope.type !== event.type) throw new JobRejectedError('unknown-event');
-  if (envelope.version !== event.version) throw new JobRejectedError('unknown-version');
+  if (envelope.type !== type) throw new JobRejectedError('unknown-event');
+  const event = events.find(({ version }) => version === envelope.version);
+  if (!event) throw new JobRejectedError('unknown-version');
   const payload = event.payload.safeParse(envelope.payload);
   if (!payload.success) throw new JobRejectedError('invalid-payload');
   const problem = actorProblem(envelope.actor);

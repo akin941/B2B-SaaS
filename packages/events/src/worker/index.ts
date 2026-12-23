@@ -4,7 +4,7 @@
  */
 import { EventId, RequestId, TenantId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
-import { POOL_WAIT_MS, type DbConfig, type QueueDatabase } from '@aibos/db/bootstrap';
+import { longestAttemptMs, type AttemptLimits, type QueueDatabase } from '@aibos/db/bootstrap';
 import { PgBoss, type JobResult, type JobWithMetadata } from 'pg-boss';
 import type { Consumer } from '../consumer.ts';
 import { LIBRARY } from './library.ts';
@@ -25,8 +25,13 @@ export interface WorkerPorts {
 
 export interface WorkerOptions extends WorkerPorts {
   readonly consumers: readonly Consumer[];
-  /** The limits that `db` was made with: the lease of a job has to be longer. */
-  readonly limits: GateLimits;
+  /**
+   * What `createDb` was given: the same object, so that the two cannot differ. The lease of a job
+   * has to be longer than one attempt can take. While that may still commit, the queue must not hand
+   * the job to somebody else: harmless, since the row in `app.processed_event` decides, but work for
+   * nothing.
+   */
+  readonly limits: AttemptLimits;
   /** For tests: how often a queue is asked for jobs, and how often it is tidied up. */
   readonly intervals?: { readonly pollSeconds: number; readonly superviseSeconds: number };
 }
@@ -43,21 +48,6 @@ export class WorkerStartError extends Error {
   override readonly name = 'WorkerStartError';
 }
 
-/** What `createDb` was given: the same object, so that the two cannot differ. */
-export type GateLimits = Required<Pick<DbConfig, 'transactionTimeoutMs' | 'answerTimeoutMs'>>;
-
-/** The four messages of the role check, each with 5 seconds (packages/db/src/gate/connections.ts). */
-const ROLE_CHECK_MS = 4 * 5_000;
-
-/**
- * For how long one attempt can take at most: a connection, its check, BEGIN and the opener, the
- * transaction, the answer to COMMIT. While it may still commit, the queue must not hand the job to
- * somebody else. That would be harmless, since the row in `app.processed_event` decides, but work
- * for nothing.
- */
-export const attemptLimitMs = ({ transactionTimeoutMs, answerTimeoutMs }: GateLimits): number =>
-  POOL_WAIT_MS + ROLE_CHECK_MS + 2 * answerTimeoutMs + transactionTimeoutMs + answerTimeoutMs;
-
 /** What a job says about itself, as far as it has the form of an id: anything else may be a text. */
 function idsOf(data: unknown): Record<string, string> {
   const { eventId, tenantId, requestId } = (data ?? {}) as Record<string, unknown>;
@@ -73,17 +63,37 @@ function idsOf(data: unknown): Record<string, string> {
 const word = (value: unknown): string | undefined =>
   typeof value === 'string' && /^[a-z_]{1,64}$/.test(value) ? value : undefined;
 
+/** A name that a migration gave, or nothing. */
+const queueName = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^[a-z0-9_.]{1,100}$/.test(value) ? value : undefined;
+
+/**
+ * An event that is published to a queue nobody works on waits there for a year and is then deleted.
+ * Another process may have its consumer; whoever reads the log can tell.
+ */
+async function reportUnattended(
+  boss: PgBoss,
+  consumers: readonly Consumer[],
+  log: WorkerPorts['log'],
+): Promise<void> {
+  const attended = new Set(consumers.map(({ name }) => name));
+  for (const { event: type, name } of await boss.getSubscriptions(undefined, { limit: 10_000 })) {
+    if (attended.has(name)) continue;
+    log({ event: 'queue-without-consumer', queue: queueName(name), type: queueName(type) });
+  }
+}
+
 /** The queue of a consumer is made by a migration; here it is only looked at. */
 async function assertQueue(boss: PgBoss, consumer: Consumer, limitMs: number): Promise<void> {
-  const { name, event } = consumer;
+  const { name, type } = consumer;
   const refuse = (why: string): never => {
     throw new WorkerStartError(`Consumer ${name}: ${why}`);
   };
   const queue = await boss.getQueue(name);
   if (!queue) return refuse('no queue. Its migration calls app.create_event_consumer');
-  const subscribers = await boss.getSubscriptions(event.type);
+  const subscribers = await boss.getSubscriptions(type);
   if (!subscribers.some((subscription) => subscription.name === name)) {
-    refuse(`its queue is not subscribed to ${event.type}`);
+    refuse(`its queue is not subscribed to ${type}`);
   }
   if (!queue.deadLetter) refuse('its queue has no dead letter queue');
   const leaseMs = (queue.expireInSeconds ?? 0) * 1000;
@@ -109,7 +119,7 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
     pollSeconds: 2,
     superviseSeconds: 60,
   };
-  const limitMs = attemptLimitMs(options.limits);
+  const limitMs = longestAttemptMs(options.limits);
   const names = consumers.map(({ name }) => name);
   const twice = names.find((name, index) => names.indexOf(name) !== index);
   if (twice !== undefined) throw new WorkerStartError(`Consumer ${twice} is there twice`);
@@ -124,10 +134,13 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
   boss.on('error', (error) => {
     log({ event: 'queue-error', ...describeError(error) });
   });
-  // The rest of a warning can quote a statement with its values.
+  // Of a backlog the queue and the number. The rest of a warning can quote a statement with values.
   boss.on('warning', (warning) => {
-    const { type } = warning.data as { type?: unknown };
-    log({ event: 'queue-warning', type: word(type) });
+    const { type, name, queuedCount } = warning.data as Record<string, unknown>;
+    const backlog = Number.isInteger(queuedCount)
+      ? { type: 'queue_backlog', queue: queueName(name), waiting: queuedCount }
+      : { type: word(type) };
+    log({ event: 'queue-warning', ...backlog });
   });
 
   /** What the queue is told. `output` is stored with the job, so it is a reason code and no more. */
@@ -167,6 +180,7 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
       throw error;
     });
     for (const consumer of consumers) await assertQueue(boss, consumer, limitMs);
+    await reportUnattended(boss, consumers, log);
     for (const consumer of consumers) {
       await boss.work(
         consumer.name,

@@ -13,7 +13,9 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-integration` (veritabanı testleri ve migration denetimi) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test`, `ci-selftest` (CI betiklerinin kendi testleri), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests`, `db-leak` (her parçası) ve `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
+
+**Zorunlu kontrol yalnız `gate`'tir** (`main`'de ayrıca `promotion-guard`). İş ve parça adları (`db-leak (mutation-1)` …) zorunlu kontrol yapılmaz: parça sayısı değişir.
 
 `push` koşumlarında bu iş `gate (push)` adıyla görünür: birleşme sonucunu değil dalı sınadığı için PR'ın `gate` kontrolünün yerine geçmemelidir.
 
@@ -22,12 +24,12 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 | Katman | İş akışı | Ne zaman | Ne koşar |
 |---|---|---|---|
 | PR kapısı | `ci.yml` | her PR ve push | tam paket (`gate`), ayrıca gölge `select-targets` |
-| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `database` (veritabanı testleri, `db:check`, `test:leak`), `job-times` |
-| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `database`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
+| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check` (PR kapısıyla aynı işler), `job-times` |
+| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
 
 Bu iki katman zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 
-**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. `database` işleri yalnız `db-integration.sh` koşar; neyin çalıştığının tek tanımı `gate.sh`'nin `db` adımıdır (`test:db`, `test:leak`, `db:check`). Gecelik üç koşum aynı iki veritabanı betiğini tekrarlar. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
+**Komutlar.** `build` şimdilik hiçbir pakette tanımlı olmadığı için boş geçer. Veritabanı işleri yalnız `db-integration.sh` koşar; neyin çalıştığının tek tanımı `gate.sh`'nin `db` adımı ve onun üç parçasıdır (`test:db`, `test:leak`, `db:check`). Gecelik `stability` aynı iki veritabanı betiğini parçalamadan üç kez tekrarlar. **Kararsız test:** `pnpm test:unstable` (`scripts/ci/run-tests.ts`) paketleri üç kez koşar; koşumlar arasında sonucu değişen test listelenir ve iş kırmızıdır. Adı her koşumda değişen (rastgele ad taşıyan) ve hep geçen testler kararsız sayılmaz, sayıları loga yazılır; herhangi bir koşumda kırılıp diğerlerinde görünmeyen test kararsızdır. Otomatik yeniden deneme hiçbir katmanda yoktur.
 
 **Önbellek.** CI bugün önbellek saklamaz. Eklenirse yalnız `post-merge.yml` yazabilir; PR işleri yalnız okur (yapı testi `actions/cache` ve `actions/cache/save` kullanımını başka iş akışında reddeder).
 
@@ -67,15 +69,49 @@ Açıldığında da sızıntı, yetki, migration denetimi, kök testler ve yukar
 
 Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo.json` veya `turbo.jsonc`, o paketin testlerini hiçbir iz bırakmadan `gate`'ten çıkarabilir. `scripts/ci/workspace.test.ts` kök dışındaki her böyle dosyayı reddeder ve `turbo run --dry=json` ile `test`, `typecheck` ve `lint` görevlerinin **her** workspace paketi için koştuğunu doğrular; `turbo.jsonc` kritik yoldadır ve `test-tamper` için kapı dosyasıdır.
 
-## `db-integration`
+## Veritabanı işleri
 
-`scripts/ci/db-integration.sh`: Compose veritabanını `-ci` ile biten bir projede başlatır, `pnpm test:db`, `pnpm test:leak` ve `pnpm db:check --base <taban>` koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar (merge sonrası ve gecelik katmanlar); `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`, veritabanı testlerini kendisi üç kez koşar). Taban: PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Hata olursa container loglarını basar, her durumda ortamı siler. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+| İş | Koştuğu | Kapsadığı dosyalar | Zaman sınırı |
+|---|---|---|---|
+| `db-tests` | `pnpm test:db` | `packages/db`, `packages/platform`, `packages/identity`, `apps/server`, `scripts/` ve `poc/` altındaki `*.db.test.ts` | 20 dk |
+| `db-leak (mutation-1)` … `(mutation-4)` | `pnpm test:leak` yalnız `mutation.db.test.ts`, `LEAK_MUTATION_SHARD=1/4` … `4/4` | o dosyanın durumlarının dörtte biri | 25 dk |
+| `db-leak (catalog-and-behaviour)` | `pnpm test:leak`, mutation dışındaki dosyalar | `test/leak-gate/` altındaki diğer bütün `*.test.ts` | 25 dk |
+| `db-check` | `pnpm db:check --base <taban>` | migration'lar | 10 dk |
+
+Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compose veritabanını `-ci` ile biten bir projede kendisi için başlatır, `gate.sh`'nin aynı adlı adımını koşar, hata olursa container loglarını basar, her durumda ortamı siler. Argümansız betik `db` adımının tamamını koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar, `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`). `db-tests`, `db-leak` ve `db-check` adımlarının komutları birlikte `db` adımınınkilere eşittir (`gate.test.ts`). `ci.yml`, `post-merge.yml` ve `nightly.yml` aynı üç işi taşır; yapı testi her birini **bütünüyle** (adım, matrix, sınır, değişken) karşılaştırır, tek fark `db:check` tabanıdır. Hiçbir veritabanı işi yol koşulu, `if` veya `continue-on-error` taşımaz.
+
+**`db:check` tabanı:** PR'da hedef dal; `next` veya `main`'e `push` sonrasında push'tan önceki commit (`github.event.before`, çözülemezse hata); diğer dallarda `origin/next`. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
+
+### Sızıntı kapısının parçaları
+
+`scripts/ci/leak-shards.ts` her parçayı adlandırır; matrix bu adların tamamıdır. İki düzeyde bölünür:
+
+- **Dosya:** her dosya adıyla yazılır, kalıp yoktur. Parça koşmadan önce listeler, filtresiz `pnpm test:leak`'in Vitest'e göre topladığı dosyalarla karşılaştırılır; eksik, fazla, tekrarlı veya bilinmeyen dosya her parçayı kırmızı yapar (çıkış 2). Yeni bir sızıntı kapısı testi bir listeye yazılmadan hiçbir PR yeşil olmaz.
+- **Durum (yalnız mutation):** `LEAK_MUTATION_SHARD=i/n` durumları (tablo, grup, ad) anahtarına göre sırayla dağıtır (`packages/testing/test/leak-gate/shard.ts`), koşum sırasına göre değil. Değişken **yoksa her şey koşar** (yereldeki varsayılan); boş, bozuk veya aralık dışı değer hatadır. `gate.sh` değişkeni ortamdan devralmaz. Dosyanın son testi ("her kontrol bir kırıkla kırmızıya döndü") değişmeden **1. parçada** koşar: her kontrolü birlikte bildiren birkaç durum, durumların beklentilerinden seçilip 1. parçaya verilir. Seçim yetmezse 1. parça kırmızıdır.
+- **Tamlık testi** (`scripts/ci/__tests__/leak-mutation-shards.test.ts`, veritabanısız): gerçek mutation dosyasının durumlarını Vitest'e listeletir (yalnız veritabanını açan modül yerine `test/leak-gate/listing/` konur) ve dört parçanın birleşiminin tam listeye eşit olduğunu, hiçbir durumun iki kez olmadığını doğrular. Dosya listesi için aynısı `leak-shards.test.ts`'tedir; matrix'ten eksilen parça `workflow.test.ts`'te kırmızıdır.
+
+**Parça sayısını değiştirmek:** `leak-shards.ts` içindeki `MUTATION_SHARDS` ve üç iş akışındaki matrix birlikte değişir.
+
+### Durum başına zaman sınırı
+
+Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.ts`); diğer sızıntı testleri 60 s'de kalır (`vitest.leak.config.ts`). Sınır bir zaman bütçesidir, hiçbir doğrulamayı değiştirmez; takılan durum yine kırmızıdır. Dayanağı: dört parçanın yerel koşumunda (dört çekirdek, başka paketlerle yüklü, yük ortalaması 13–26; tek koşum) en yavaş meşru durum **79,5 s** (`app.membership`); sınır bunun **3 katı**, yukarı yuvarlanmış. 60 s'lik eski sınır yüklü makinede 11–13 durumu doğrulama hatası olmadan düşürüyordu. Bir parçada durumlar yine sekizli koşar: parça sayısı tek bir durumun süresini kısaltmaz.
+
+### Sonraki bölme ve sınır artışı
+
+| Gözlem (GitHub koşumundan; `gate` işinin süre tablosu ve `verbose` log) | Yapılacak |
+|---|---|
+| bir `db-leak (mutation-i)` parçası **8 dakikayı** geçer | `MUTATION_SHARDS` artırılır |
+| `db-leak (catalog-and-behaviour)` 8 dakikayı geçer | en uzun dosya (`gate.db.test.ts`) ayrı parça olur |
+| `db-tests` 8 dakikayı geçer | paket bazında parçalanır, aynı tamlık testiyle |
+| en yavaş mutation durumu **80 s**'yi (sınırın üçte biri) geçer veya bir durum zaman aşımına uğrar | `CASE_TIMEOUT` = ölçülen en yavaşın 3 katı; ölçüm buraya yazılır |
+
+İş sınırları (20, 25, 10 dk) yukarıdaki 8 dakikalık eşiğin en az 1,25–3 katıdır ve yerelde yüklü makinede ölçülen iş sürelerinin (`db-tests` 632 s, mutation parçaları 256–405 s, `catalog-and-behaviour` 501 s, `db-check` 18 s; tek koşum) en az 1,9 katıdır. GitHub'daki gerçek süreler yalnız PR koşumundan okunur. Bölmeden önce tek iş 12–16,5 dakikaydı (sınır 20).
 
 ## Sızıntı kapısı (`test:leak`)
 
-`pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (gerçek şema ve örnek tablolarda yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-integration` işinin parçasıdır ve her zaman tam koşar. Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
+`pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (gerçek şema ve örnek tablolarda yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-leak` işinin parçasıdır ve her zaman tam koşar (CI'da parçaların birleşimi olarak). Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
 
-**Davranış ve mutation (T2, T8).** Aynı komut, gerçek migration'lar ile örnek tabloların şemasında, katalogdaki **her** tenant tablosuna gerçek PgBouncer üzerinden uygulama rolleriyle iki yönde çapraz tenant deyimleri çalıştırır; `SECURITY DEFINER` fonksiyonları ve view'ları iki uygulama rolüyle dener; bağlantı yeniden kullanımını, index planlarını ve izolasyon bilerek bozulunca paketin kırmızıya döndüğünü sınar (her kırık × her tablo ayrı test). Global tablolar ve giriş öncesi rolün (`app_auth`) bir kişi için gördükleri de aynı komutta denenir. Fabrikası olmayan tablo kırmızıdır. Komutun sızıntıda gerçekten sıfırdan farklı çıktığını `pnpm test:db` içindeki `scripts/ci/__tests__/leak-gate.db.test.ts` kanıtlar (`LEAK_GATE_EXTRA_MIGRATIONS` yalnız test migration'ı **ekler**). Denetlenen tablolar loga yazılır. Süre tablo başına yaklaşık 40 saniye artar; 15–20 tabloya ulaşınca plan, işi birden çok runner'a bölmektir. Paketi durum, tablo veya deyim eksilterek ya da örnekleyerek kısaltmak **owner onayı** ister.
+**Davranış ve mutation (T2, T8).** Aynı komut, gerçek migration'lar ile örnek tabloların şemasında, katalogdaki **her** tenant tablosuna gerçek PgBouncer üzerinden uygulama rolleriyle iki yönde çapraz tenant deyimleri çalıştırır; `SECURITY DEFINER` fonksiyonları ve view'ları iki uygulama rolüyle dener; bağlantı yeniden kullanımını, index planlarını ve izolasyon bilerek bozulunca paketin kırmızıya döndüğünü sınar (her kırık × her tablo ayrı test). Global tablolar ve giriş öncesi rolün (`app_auth`) bir kişi için gördükleri de aynı komutta denenir. Fabrikası olmayan tablo kırmızıdır. Komutun sızıntıda gerçekten sıfırdan farklı çıktığını `pnpm test:db` içindeki `scripts/ci/__tests__/leak-gate.db.test.ts` kanıtlar (`LEAK_GATE_EXTRA_MIGRATIONS` yalnız test migration'ı **ekler**). Denetlenen tablolar loga yazılır. Süre tablo başına yaklaşık 40 saniye artar; CI işi bu yüzden [parçalıdır](#sızıntı-kapısının-parçaları). Paketi durum, tablo veya deyim eksilterek ya da örnekleyerek kısaltmak **owner onayı** ister.
 
 **FK eylemleri ve `tenant_id` varsayılanı:** FK eylemleri RLS'siz çalışır. Bu yüzden `tenant_id`'yi yazan `SET NULL`/`SET DEFAULT` eylemi ve kanonik context ifadesi olmayan her `tenant_id` varsayılanı istisnasız ihlaldir.
 

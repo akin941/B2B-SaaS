@@ -306,22 +306,21 @@ describe('workspace layout', () => {
       files.some((file) => file.startsWith(`${dir}/`) && file.endsWith('.db.test.ts')),
     );
     const scripted = directories.filter((_, i) => manifests[i]?.scripts?.['test:db']);
-    // packages/testing has its own command, `pnpm test:leak`; the proofs of concept share one part.
+    // The proofs of concept share one part. packages/testing is like any other: its leak gate has a
+    // command of its own beside this, `pnpm test:leak`.
     const shared = tested.filter((dir) => dir.startsWith('poc/'));
-    expect(tested.filter((dir) => dir !== 'packages/testing' && !shared.includes(dir))).toEqual(
-      scripted,
-    );
+    expect(tested.filter((dir) => !shared.includes(dir))).toEqual(scripted);
     expect(shared).not.toEqual([]);
     expect(chain).toMatch(/ && vitest run --dir poc .*\.db\.test\.( &&|$)/);
   });
 
   it('notices a package whose database tests nobody starts', () => {
-    const added = { name: '@aibos/organization', scripts: { 'test:db': 'vitest run' } };
+    const added = { name: '@aibos/authz', scripts: { 'test:db': 'vitest run' } };
     const chain = rootScripts['test:db'] ?? '';
-    expect(withoutDatabaseTests(chain, [...manifests, added])).toEqual(['@aibos/organization']);
+    expect(withoutDatabaseTests(chain, [...manifests, added])).toEqual(['@aibos/authz']);
     // Half a name, or a mention that starts nothing, does not count.
-    const similar = `${chain} && pnpm --filter @aibos/organization-x test:db && echo ${added.name}`;
-    expect(withoutDatabaseTests(similar, [added])).toEqual(['@aibos/organization']);
+    const similar = `${chain} && pnpm --filter @aibos/authz-x test:db && echo ${added.name}`;
+    expect(withoutDatabaseTests(similar, [added])).toEqual(['@aibos/authz']);
   });
 
   it('has no root script that narrows a task', () => {

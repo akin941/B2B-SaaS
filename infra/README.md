@@ -31,6 +31,17 @@ Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt �
 
 `db:check` geçici veritabanlarında (yalnız yerel ve `-dev`/`-ci` projeleri) head migration'larını sıfırdan ve önceki sürümün (hedef dalla merge base) üzerine uygular. Neyin kırmızı olduğu, `contract` ve `isolation` açıklamaları, sırası bozulan migration'ın onarımı ve denetimin sınırları: [docs/process/CI_GATES.md](../docs/process/CI_GATES.md#dbcheck-kuralları).
 
+## Sentetik veriyle doldurma
+
+```sh
+pnpm db:migrate
+pnpm db:seed    # iki örnek tenant: organizasyon ağacı, kişiler, üyelikler
+```
+
+`db:seed` uygulamanın iki kapısından yazar (`app_runtime`, `app_auth`; owner veya superuser yok) ve yalnız tenant kısa adlarını ve sentetik e-posta adreslerini yazdırır. Host loopback değilse veya Compose proje adı `-dev` ya da `-ci` ile bitmiyorsa bağlanmadan reddeder; veritabanında **herhangi bir kişi** veya örnek tenant'ın kimliği/kısa adı varsa da reddeder. **Ya tamamı ya sıfırlama:** doldurma birkaç transaction'dır ve kaldığı yerden sürmez; yarıda kalırsa `pnpm db:reset`, ardından `db:up`, `db:migrate`, `db:seed`. Görülmeyen boşluk: yalnız kişisi olmayan, başka kimlik ve kısa adlı tenant'lar taşıyan bir veritabanı fark edilmez (hiçbir uygulama rolü başkasının tenant'ını göremez).
+
+Testler için `@aibos/testing` içindeki `withSeededDatabase()` bütün migration'ları ve aynı veriyi taşıyan geçici bir veritabanı verir; Vitest yapılandırmasına `globalSetup: ['../testing/src/database/seeded-setup.ts']` eklenince koşu başına bir şablon kurulur ve her dosya onu kopyalar.
+
 ## Roller ve nedenleri
 
 - `app_owner`: `app` şemasının sahibi; yalnız migration çalıştırır, pooler üzerinden bağlanamaz. Migration'ların yeni şema (`migrations` kayıt şeması dahil) açabilmesi için veritabanında `CREATE` yetkisi vardır.

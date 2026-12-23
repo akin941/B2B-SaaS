@@ -19,7 +19,7 @@ import {
 import { migrateToLatest } from '../migrate/index.ts';
 
 // The migration check connects the runner to its scratch databases.
-export { localConnection, repositoryRoot } from '../local-env.ts';
+export { localConnection, localEnv, repositoryRoot } from '../local-env.ts';
 
 export interface ScratchDb {
   name: string;
@@ -108,7 +108,7 @@ export async function createScratchDatabase(
   options: {
     migrationRoots?: string[];
     /** Copy this scratch database instead, as it is; nothing may be connected to it. */
-    template?: ScratchDb;
+    template?: Pick<ScratchDb, 'name'>;
   } = {},
 ): Promise<ScratchDb> {
   const env = localEnv();

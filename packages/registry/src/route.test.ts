@@ -91,7 +91,7 @@ describe('a route that handles the session cookie', () => {
       headers: ['cookie'],
       clientAddress: true,
       handler: ({ cookies, headers, clientAddress }) => {
-        cookies.set([]);
+        cookies.set([], () => Promise.resolve());
         expect([headers.cookie, clientAddress]).toEqual([]);
         // @ts-expect-error a header that was not declared
         expect(headers.referer).toBeUndefined();
@@ -113,6 +113,7 @@ describe('a route that handles the session cookie', () => {
   });
 
   it.each<[string, Record<string, unknown>, string]>([
+    ['no cookie at all, but the word', { cookies: [] }, 'cookies'],
     ['another cookie', { cookies: ['theme'] }, 'cookies'],
     ['the cookie twice', { cookies: ['session', 'session'] }, 'cookies'],
     ['cookies that are no list', { cookies: 'session' }, 'cookies'],
@@ -132,6 +133,40 @@ describe('a route that handles the session cookie', () => {
   ])('refuses %s', (_, change, message) => {
     expect(() => define(change)).toThrow(message);
   });
+});
+
+describe('the exemption of the route that ends a session', () => {
+  const reason = 'a session that is to end must end';
+  const ending = {
+    ...{ method: 'DELETE', access: { kind: 'session' }, cookies: ['session'] },
+    endsSession: { reason },
+  };
+
+  it('is kept with its reason, and there is none without the word', () => {
+    const route = define(ending);
+    expect(route.endsSession).toEqual({ reason });
+    expect(Object.isFrozen(route.endsSession)).toBe(true);
+    expect(define({ ...ending, endsSession: undefined })).not.toHaveProperty('endsSession');
+  });
+
+  it.each<[string, object]>([
+    ...(['GET', 'POST', 'PUT', 'PATCH'] as const).map((method): [string, object] => [
+      method,
+      { method },
+    ]),
+    ['a route without the cookie', { cookies: undefined }],
+    ['a public route', { access: { kind: 'public', reason: 'x' } }],
+    ['a tenant route', { access: { kind: 'tenant', permission: 'sample.thing.read' } }],
+  ])('is refused for %s', (_, change) => {
+    expect(() => define({ ...ending, ...change })).toThrow('only for the DELETE');
+  });
+
+  it.each([true, 'because', {}, { reason: ' ' }, { reason: '\u200B' }, { reason: 'x', more: 1 }])(
+    'is refused without a reason: %j',
+    (endsSession) => {
+      expect(() => define({ ...ending, endsSession })).toThrow('says why');
+    },
+  );
 });
 
 describe('defineRoute refuses', () => {

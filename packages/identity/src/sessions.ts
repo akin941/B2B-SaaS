@@ -28,13 +28,18 @@ export interface Caller {
 
 export interface Sessions {
   /**
-   * `null` for every refusal, whatever its reason.
+   * `null` for every refusal, whatever its reason. `takeBack` ends the session again, where the
+   * cookies cannot be sent; its event stays.
    * @throws AppError UNAVAILABLE where it could not be done: there is then no session
    */
   signIn(
     input: { readonly email: string; readonly password: string },
     caller: Caller,
-  ): Promise<{ readonly setCookies: readonly string[]; readonly view: SessionView } | null>;
+  ): Promise<{
+    readonly setCookies: readonly string[];
+    readonly view: SessionView;
+    readonly takeBack: () => Promise<void>;
+  } | null>;
   /** @throws AppError UNAVAILABLE where the session could not be ended */
   signOut(session: ResolvedSession, cookie: string | undefined, caller: Caller): Promise<string[]>;
   /** @throws AppError UNAUTHENTICATED where the person has been disabled in the meantime */
@@ -69,19 +74,22 @@ async function viewOf(tx: AuthTx, session: SessionOf): Promise<SessionView | nul
 export function createSessions({
   auth,
   authDb,
-  lost,
+  failed,
 }: {
   readonly auth: AuthPort;
   readonly authDb: AuthDb;
-  /** An event could not be written although what it describes has happened. */
-  readonly lost: (error: unknown, requestId: RequestId) => void;
+  /**
+   * What had to be done had been done, and then this could not be: `audit`, the event of it;
+   * `clean-up`, a row that opens nothing and stays.
+   */
+  readonly failed: (what: 'audit' | 'clean-up', error: unknown, requestId: RequestId) => void;
 }): Sessions {
   /** In a transaction of its own, for what is decided already: it changes no answer. */
   async function note(entry: PlatformAuditEntry, requestId: RequestId): Promise<void> {
     try {
       await authDb.withAuthTx((tx) => recordPlatformAudit(tx, entry));
     } catch (error) {
-      lost(error, requestId);
+      failed('audit', error, requestId);
     }
   }
 
@@ -132,7 +140,16 @@ export function createSessions({
         await result.takeBack().catch(() => undefined);
         throw error;
       }
-      if (view) return { setCookies: result.setCookies, view };
+      if (view) {
+        const { id: userId } = view.person;
+        const takeBack = async () => {
+          await result.takeBack();
+          await authDb.withUserTx(userId, (tx) =>
+            forgetTenants(tx, userId, [result.session.sessionRef]),
+          );
+        };
+        return { setCookies: result.setCookies, view, takeBack };
+      }
       // Disabled while they were signing in.
       await answered(() => result.takeBack());
       return refused({ reason: 'user_disabled' }, caller);
@@ -141,16 +158,16 @@ export function createSessions({
     async signOut({ userId, sessionId }, cookie, caller) {
       // First, and whatever becomes of the event: a session that is to end must end.
       const { clearCookies, ended } = await answered(() => auth.signOut(cookie));
+      // Not with the event: a row that stays because of it would stay for days.
       try {
-        await authDb.withUserTx(userId, async (tx) => {
-          await forgetTenants(tx, userId, [sessionId]);
-          // Of several requests at once one has ended it, and one event says so.
-          if (!ended) return;
-          const event = { eventKey: 'auth.sign_out', reasonCode: 'by_user' } as const;
-          await recordPlatformAudit(tx, { ...event, ...caller, userId, outcome: 'succeeded' });
-        });
+        await authDb.withUserTx(userId, (tx) => forgetTenants(tx, userId, [sessionId]));
       } catch (error) {
-        lost(error, caller.requestId);
+        failed('clean-up', error, caller.requestId);
+      }
+      // Of several requests at once one has ended it, and one event says so.
+      if (ended) {
+        const event = { eventKey: 'auth.sign_out', outcome: 'succeeded' } as const;
+        await note({ ...event, reasonCode: 'by_user', ...caller, userId }, caller.requestId);
       }
       return [...clearCookies];
     },

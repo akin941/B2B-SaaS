@@ -43,10 +43,10 @@ export class SessionLimiter {
    * Counts a request of a session that is there.
    * @throws LimitExceeded
    */
-  admit(session: ResolvedSession, { access, cookies }: RouteDefinition): void {
+  admit(session: ResolvedSession, { access, endsSession }: RouteDefinition): void {
     // Not the route that ends the session: whoever shares a stolen cookie could otherwise use the
     // count up, again and again, and keep its owner from ending it.
-    if (cookies.length === 0) this.#take(this.#requests, session);
+    if (endsSession === undefined) this.#take(this.#requests, session);
     const { sessionId } = session;
     if (access.kind === 'tenant' && !this.#denials.allows(sessionId)) {
       throw this.#exceeded(this.#denials, session);

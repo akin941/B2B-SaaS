@@ -44,8 +44,8 @@ export function sessionParts(given: {
   const log = safely(given.log);
   const sessions = createSessions({
     ...{ auth, authDb },
-    lost: (error, requestId) => {
-      log({ event: 'audit-failed', level: 'error', requestId, ...errorFields(error) });
+    failed: (what, error, requestId) => {
+      log({ event: `${what}-failed`, level: 'error', requestId, ...errorFields(error) });
     },
   });
   return {

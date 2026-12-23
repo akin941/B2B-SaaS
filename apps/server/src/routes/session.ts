@@ -34,7 +34,7 @@ export const sessionRoutes = (sessions: Sessions): readonly RouteDefinition[] =>
       const signedIn = await sessions.signIn(input.body, { requestId, clientIp });
       // No reason, for whoever is asking.
       if (!signedIn) throw new AppError('UNAUTHENTICATED');
-      cookies.set(signedIn.setCookies);
+      cookies.set(signedIn.setCookies, signedIn.takeBack);
       return toView(signedIn.view);
     },
   }),
@@ -45,6 +45,8 @@ export const sessionRoutes = (sessions: Sessions): readonly RouteDefinition[] =>
     access: { kind: 'session' },
     response: SignedOut,
     cookies: ['session'],
+    // Whoever shares a stolen cookie could otherwise use the count up, again and again.
+    endsSession: { reason: 'nobody may be kept from ending a session' },
     headers: ['cookie'],
     clientAddress: true,
     handler: async ({ session, headers, cookies, clientAddress: clientIp, requestId }) => {

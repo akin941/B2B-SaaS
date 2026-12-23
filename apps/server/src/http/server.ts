@@ -8,7 +8,7 @@ import { recordDenied } from '@aibos/audit';
 import { AppError, newId, RequestId, type TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import { POOL_WAIT_MS } from '@aibos/db/bootstrap';
-import type { Caller, ResolvedSession } from '@aibos/identity';
+import { AuthBusyError, clientKey, type Caller, type ResolvedSession } from '@aibos/identity';
 import {
   isRouteDefinition,
   type InputLocation,
@@ -27,6 +27,7 @@ import { failureOf, sendFailure, type Failure } from './errors.ts';
 import { authorize, Denial, type Grant, type GuardPorts } from './guard.ts';
 import { isDeeperThan, unstorableText } from './json.ts';
 import { LimitExceeded, SessionLimiter, type SessionLimits } from './session-limit.ts';
+import { ToldToWait } from './told-to-wait.ts';
 import { errorFields, safely, stderrLog, type Log } from '../logging.ts';
 
 export interface ServerPorts extends GuardPorts {
@@ -116,28 +117,33 @@ function assertConfig(config: HttpConfig): void {
 }
 
 /**
- * Calls `work`, and gives up on it after `ms`. The work is not stopped: what it rejects with after
- * that, which nobody waits for any more, goes to `afterwards`.
+ * Calls `work`, and gives up on it after `ms`. The work is not stopped: how it ends after that,
+ * which nobody waits for any more, is told to `late`.
  */
 async function within<T>(
   ms: number,
   work: () => T | Promise<T>,
-  afterwards: (error: unknown) => void = () => undefined,
+  late: { readonly failed?: (error: unknown) => void; readonly done?: () => void } = {},
 ): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   let givenUp = false;
-  const late = new Promise<never>((_, reject) => {
+  const enough = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       givenUp = true;
       reject(new AppError('UNAVAILABLE'));
     }, ms);
   });
   const running = (async () => work())();
-  running.catch((error: unknown) => {
-    if (givenUp) afterwards(error);
-  });
+  running.then(
+    () => {
+      if (givenUp) late.done?.();
+    },
+    (error: unknown) => {
+      if (givenUp) late.failed?.(error);
+    },
+  );
   try {
-    return await Promise.race([running, late]);
+    return await Promise.race([running, enough]);
   } finally {
     clearTimeout(timer);
   }
@@ -292,13 +298,26 @@ export function buildServer(options: {
   /** What the line of a request says beside its method and result. */
   const seen = new WeakMap<FastifyRequest, { route: string; ctx?: TenantContext }>();
 
+  /** Requests that were answered with "later", and nothing else is wrong with. */
+  const waiting = new WeakSet<FastifyRequest>();
+  const toldToWait = new ToldToWait();
+  const writeRest = (all = false): void => {
+    for (const rest of toldToWait.over(all)) log({ event: 'told-to-wait', level: 'warn', ...rest });
+  };
+
   const logRequest = (request: FastifyRequest, reply: FastifyReply): void => {
     const { route, ctx } = seen.get(request) ?? {};
+    writeRest();
+    const waits = waiting.has(request);
+    if (waits) {
+      const client = clientKey(addressOf(request));
+      if (!toldToWait.isFirst(client, { requestId: request.id, route })) return;
+    }
     const { actor } = ctx ?? {};
     const status = reply.statusCode;
     log({
       event: 'request',
-      level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      level: status >= 500 && !waits ? 'error' : status >= 400 ? 'warn' : 'info',
       requestId: request.id,
       route,
       method: request.method,
@@ -357,7 +376,8 @@ export function buildServer(options: {
       // The client went away while it was sending: no failure of ours, and nobody to answer.
       const gone = !request.raw.complete && request.raw.destroyed && code === 'ECONNRESET';
       const failure: Failure = gone ? { code: 'VALIDATION_FAILED' } : failureOf(error);
-      if (failure.code === 'INTERNAL' || failure.code === 'UNAVAILABLE') {
+      if (error instanceof AuthBusyError || error instanceof LimitExceeded) waiting.add(request);
+      else if (failure.code === 'INTERNAL' || failure.code === 'UNAVAILABLE') {
         // The answer of a port or service that found no other: what matters is what it was.
         const told = error instanceof AppError && error.cause !== undefined ? error.cause : error;
         log({ event: 'request-failed', route, requestId, ...errorFields(told) });
@@ -533,23 +553,41 @@ export function buildServer(options: {
           ...(grant.kind === 'tenant' && { ctx: grant.ctx, db: ports.db }),
         };
         invoked.add(request);
+        const about = { route: route.id, requestId };
+        /** For every end but the one that sends the cookies: nobody will have what they open. */
+        const takeBack = () =>
+          cookies.takeBack().catch((error: unknown) => {
+            log({ event: 'take-back-failed', level: 'error', ...about, ...errorFields(error) });
+          });
+        const answer = async (): Promise<string | undefined> => {
+          try {
+            const response = await route.response.safeParseAsync(await route.handler(args));
+            const text = response.success ? JSON.stringify(response.data) : undefined;
+            if (text !== undefined) return text;
+            const found = mismatched(response.error?.issues ?? [{ code: 'none', path: [] }]);
+            log({ event: 'response-mismatch', ...about, ...found });
+          } catch (error) {
+            await takeBack();
+            throw error;
+          }
+          await takeBack();
+          return undefined;
+        };
         // Its own time, whatever receiving the request and the ports have used.
-        const result = await within(
-          handlerTimeoutMs(config),
-          () => route.handler(args),
-          (error) => {
-            // The client was told that nobody knows; here it is known, or known to be unknown.
-            const late = { event: 'handler-failed-late', level: 'error', route: route.id };
-            log({ ...late, requestId, ...errorFields(error) });
+        const body = await within(handlerTimeoutMs(config), answer, {
+          // The client was told that nobody knows; here it is known, or known to be unknown.
+          failed: (error) => {
+            log({ event: 'handler-failed-late', level: 'error', ...about, ...errorFields(error) });
           },
-        );
-        const response = await route.response.safeParseAsync(result);
-        const body = response.success ? JSON.stringify(response.data) : undefined;
-        if (body === undefined) {
-          const found = mismatched(response.error?.issues ?? [{ code: 'none', path: [] }]);
-          log({ event: 'response-mismatch', route: route.id, requestId, ...found });
-          return sendFailure(reply, requestId, { code: 'INTERNAL' });
-        }
+          done: () => {
+            // A read that nobody waits for has done nothing.
+            if (SAFE_METHODS.has(route.method)) return;
+            void takeBack().then(() => {
+              log({ event: 'handler-finished-late', level: 'warn', ...about });
+            });
+          },
+        });
+        if (body === undefined) return sendFailure(reply, requestId, { code: 'INTERNAL' });
         // Only here: no other answer sets or clears one, whatever the handler has noted.
         const noted = cookies.values();
         if (noted.length > 0) void reply.header('set-cookie', noted);
@@ -591,6 +629,7 @@ export function buildServer(options: {
     } finally {
       clearInterval(sweep);
       clearTimeout(last);
+      writeRest(true);
     }
   };
 

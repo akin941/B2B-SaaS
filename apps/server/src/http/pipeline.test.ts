@@ -4,12 +4,13 @@
  */
 import { AppError, ErrorBody, newId, TenantContext, UserId } from '@aibos/contracts';
 import { TenantTxOutcomeUnknownError, type Db } from '@aibos/db';
-import type { Caller, ResolvedSession } from '@aibos/identity';
+import { AuthBusyError, type Caller, type ResolvedSession } from '@aibos/identity';
 import { defineRoute, type CookieRecorder, type RouteDefinition } from '@aibos/registry';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { LogEntry } from '../logging.ts';
 import { buildServer, type HttpConfig, type ServerPorts } from './server.ts';
+import { ToldToWait } from './told-to-wait.ts';
 
 const ORIGIN = 'https://app.example.test';
 const CONFIG: HttpConfig = {
@@ -82,7 +83,7 @@ const signIn = (handler: (args: { cookies: CookieRecorder }) => unknown) =>
 const signOut = defineRoute({
   ...spec,
   ...{ id: 'test.sign.out', method: 'DELETE', path: '/api/v1/sign-in' },
-  ...{ access: { kind: 'session' }, cookies: ['session'] },
+  ...{ access: { kind: 'session' }, cookies: ['session'], endsSession: { reason: 'test' } },
 });
 const own = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET') =>
   defineRoute({
@@ -100,6 +101,7 @@ const open = defineRoute({
   access: { kind: 'public', reason: 'test' },
 });
 const page = { origin: ORIGIN };
+const NOTHING = () => Promise.resolve();
 const codeOf = (reply: { json: () => unknown }) => ErrorBody.parse(reply.json()).error.code;
 
 afterEach(() => {
@@ -195,7 +197,7 @@ describe('the cookie of a session', () => {
     const second = 'other=1; Path=/';
     const reply = await send(
       signIn(({ cookies }) => {
-        cookies.set([COOKIE, second]);
+        cookies.set([COOKIE, second], NOTHING);
         cookies.clear([GONE]);
         return { ok: true };
       }),
@@ -217,7 +219,7 @@ describe('the cookie of a session', () => {
     ['an outage', () => Promise.reject(new AppError('UNAVAILABLE')), 503],
   ])('is not sent with a handler that then gives %s', async (_, then, status) => {
     const route = signIn(({ cookies }) => {
-      cookies.set([COOKIE]);
+      cookies.set([COOKIE], NOTHING);
       return then(cookies);
     });
     const reply = await send(route);
@@ -226,23 +228,62 @@ describe('the cookie of a session', () => {
     expect(reply.body).not.toContain('value.sig');
   });
 
+  it('is taken back where it is not sent, once, and not where it is', async () => {
+    const ran = async (then: () => unknown) => {
+      let taken = 0;
+      const { app, logs } = serving([
+        signIn(({ cookies }) => {
+          cookies.set([COOKIE], () => {
+            taken += 1;
+            return Promise.resolve();
+          });
+          return then();
+        }),
+      ]);
+      const request = {
+        method: 'POST',
+        url: '/api/v1/sign-in',
+        payload: {},
+        headers: page,
+      } as const;
+      const { statusCode } = await app.inject(request);
+      return { statusCode, taken, events: logs.map(({ event }) => event) };
+    };
+    expect(await ran(() => ({ ok: true }))).toMatchObject({ statusCode: 200, taken: 0 });
+    expect(await ran(() => ({ ok: 1 }))).toMatchObject({ statusCode: 500, taken: 1 });
+    const failing = await ran(() => Promise.reject(new Error('x')));
+    expect(failing).toMatchObject({ statusCode: 500, taken: 1 });
+    expect(failing.events).not.toContain('take-back-failed');
+  });
+
+  it('that cannot be taken back leaves a line, and the same answer', async () => {
+    const route = signIn(({ cookies }) => {
+      cookies.set([COOKIE], () => Promise.reject(new Error('canary')));
+      return Promise.reject(new AppError('UNAUTHENTICATED'));
+    });
+    const { app, logs } = serving([route]);
+    const request = { method: 'POST', url: '/api/v1/sign-in', payload: {}, headers: page } as const;
+    expect((await app.inject(request)).statusCode).toBe(401);
+    expect(logs.filter(({ event }) => event === 'take-back-failed')).toHaveLength(1);
+  });
+
   it.each<[string, (cookies: CookieRecorder) => void]>([
     [
       'a second header in it',
       (cookies) => {
-        cookies.set([`${COOKIE}\r\nx: y`]);
+        cookies.set([`${COOKIE}\r\nx: y`], NOTHING);
       },
     ],
     [
       'no name',
       (cookies) => {
-        cookies.set(['value']);
+        cookies.set(['value'], NOTHING);
       },
     ],
     [
       'a letter that no header carries',
       (cookies) => {
-        cookies.set(['session=ş']);
+        cookies.set(['session=ş'], NOTHING);
       },
     ],
     [
@@ -379,6 +420,17 @@ describe('the limits of a session', () => {
     expect(events).toHaveLength(2);
   });
 
+  it('counts a route that handles the cookie like any other, unless it ends the session', async () => {
+    const renewing = defineRoute({
+      ...spec,
+      ...{ id: 'test.renew', method: 'GET', path: '/api/v1/renew' },
+      ...{ access: { kind: 'session' }, cookies: ['session'] },
+    });
+    const { app } = serving([renewing]);
+    for (let i = 0; i < 5; i++) expect((await ask(app, '/api/v1/renew')).status).toBe(200);
+    expect((await ask(app, '/api/v1/renew')).status).toBe(429);
+  });
+
   it('does not keep anybody from signing out', async () => {
     const { app } = serving([own(), signOut]);
     for (let i = 0; i < 6; i++) await ask(app, '/api/v1/own');
@@ -494,10 +546,140 @@ describe('a handler that fails after its time', () => {
     ]);
   });
 
+  /** Answers 503, and then lets the handler end as it likes. */
+  const late = async (
+    method: 'GET' | 'POST',
+    end: (cookies: CookieRecorder | undefined) => unknown,
+    withCookies = false,
+  ) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const release = Promise.withResolvers<undefined>();
+    const entered = Promise.withResolvers<undefined>();
+    const route = defineRoute({
+      ...{ id: 'test.slow', method, path: '/api/v1/slow', response: Ok },
+      access: { kind: 'public', reason: 'test' },
+      ...(withCookies && { cookies: ['session'] as const }),
+      handler: async (args: object) => {
+        entered.resolve(undefined);
+        await release.promise;
+        return end((args as { cookies?: CookieRecorder }).cookies) as { ok: boolean };
+      },
+    });
+    const { app, logs } = serving([route]);
+    const asked = app.inject({ method, url: '/api/v1/slow', headers: page });
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(75_000);
+    const reply = await asked;
+    expect(reply.statusCode).toBe(503);
+    expect(reply.headers).not.toHaveProperty('set-cookie');
+    const { requestId } = ErrorBody.parse(reply.json()).error;
+    const before = logs.length;
+    release.resolve(undefined);
+    vi.useRealTimers();
+    await new Promise((done) => setTimeout(done, 20));
+    return { after: logs.slice(before), requestId };
+  };
+
+  it('that succeeds after it leaves one line where it may have changed something', async () => {
+    const { after, requestId } = await late('POST', () => ({ ok: true }));
+    expect(after).toEqual([
+      { event: 'handler-finished-late', level: 'warn', route: 'test.slow', requestId },
+    ]);
+    expect((await late('GET', () => ({ ok: true }))).after).toEqual([]);
+  });
+
+  it.each<[string, () => unknown, string]>([
+    ['succeeds', () => ({ ok: true }), 'handler-finished-late'],
+    ['fails', () => Promise.reject(new Error('x')), 'handler-failed-late'],
+  ])('that then %s takes back what it has noted a cookie for', async (_, end, event) => {
+    let taken = 0;
+    const { after } = await late(
+      'POST',
+      (cookies) => {
+        cookies?.set(['session=value'], () => {
+          taken += 1;
+          return Promise.resolve();
+        });
+        return end();
+      },
+      true,
+    );
+    expect(taken).toBe(1);
+    expect(after.map((entry) => entry.event)).toEqual([event]);
+  });
+
   it('leaves none of its own where it fails in time', async () => {
     const route = signIn(() => Promise.reject(new Error('x')));
     const { app, logs } = serving([route]);
     await app.inject({ method: 'POST', url: '/api/v1/sign-in', payload: {}, headers: page });
     expect(logs.map(({ event }) => event).sort()).toEqual(['request', 'request-failed']);
+  });
+});
+
+describe('the log of who is told to wait', () => {
+  const busy = signIn(() => Promise.reject(new AuthBusyError()));
+  const request = (address: string) =>
+    ({
+      ...{ method: 'POST', url: '/api/v1/sign-in', payload: {} },
+      headers: { ...page, 'x-forwarded-for': address },
+    }) as const;
+
+  it('has one warning in a minute for a client that is told that we are busy, and a number', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { app, logs } = serving([busy, open], {}, { trustedProxies: ['127.0.0.1'] });
+    const ids: string[] = [];
+    // One subscriber of IPv6, whatever the address.
+    for (let i = 0; i < 9; i++) {
+      const reply = await app.inject(request(`2001:db8:1:2::${String(i)}`));
+      expect([reply.statusCode, codeOf(reply)]).toEqual([503, 'UNAVAILABLE']);
+      ids.push(ErrorBody.parse(reply.json()).error.requestId);
+    }
+    await app.inject(request('10.0.0.1'));
+    const line = { event: 'request', level: 'warn', status: 503, route: 'test.sign.in' };
+    expect(logs).toMatchObject([{ ...line, requestId: ids[0] }, line]);
+    for (const entry of logs) expect(entry).not.toHaveProperty('at');
+    // At the next line of anybody, once the minute is over.
+    vi.setSystemTime(Date.now() + 60_001);
+    logs.length = 0;
+    await app.inject({ url: '/api/v1/open' });
+    expect(logs).toMatchObject([
+      { event: 'told-to-wait', level: 'warn', requestId: ids[0], route: 'test.sign.in', count: 8 },
+      { event: 'request', level: 'info' },
+    ]);
+    expect(logs).toHaveLength(2);
+  });
+
+  it('is the same for a session over its limit, and is complete when the server ends', async () => {
+    const { app, logs } = serving([own()]);
+    for (let i = 0; i < 12; i++) {
+      await app.inject({ url: '/api/v1/own', headers: { cookie: 's' } });
+    }
+    const of = (event: string, status?: number) =>
+      logs.filter((entry) => entry.event === event && entry['status'] === status);
+    expect([of('request', 200).length, of('request', 429).length]).toEqual([5, 1]);
+    expect(of('told-to-wait')).toEqual([]);
+    await app.close();
+    expect(of('told-to-wait')).toMatchObject([{ count: 6 }]);
+  });
+
+  it('leaves the line of a real outage an error, every time', async () => {
+    const { app, logs } = serving([signIn(() => Promise.reject(new AppError('UNAVAILABLE')))]);
+    for (let i = 0; i < 3; i++) await app.inject(request('10.0.0.1'));
+    expect(logs.filter(({ level }) => level === 'error').map(({ event }) => event)).toEqual([
+      ...['request', 'request', 'request'],
+    ]);
+    expect(logs.filter(({ event }) => event === 'request-failed')).toHaveLength(3);
+  });
+
+  it('remembers no more clients than it may, and loses no number', () => {
+    const told = new ToldToWait(3);
+    const first = (client: string) => told.isFirst(client, { requestId: client, route: undefined });
+    expect([first('a'), first('a'), first('a')]).toEqual([true, false, false]);
+    for (const client of ['b', 'c']) expect(first(client)).toBe(true);
+    expect(told.over()).toEqual([]);
+    expect(first('d')).toBe(true);
+    expect(told.over()).toEqual([{ requestId: 'a', route: undefined, count: 2 }]);
+    expect(told.over(true)).toEqual([]);
+    expect(first('b')).toBe(true);
   });
 });

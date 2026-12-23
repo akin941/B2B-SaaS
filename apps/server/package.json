@@ -19,8 +19,12 @@
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
     "@aibos/identity": "workspace:*",
+    "@aibos/organization": "workspace:*",
     "@aibos/registry": "workspace:*",
     "fastify": "5.12.10",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@aibos/testing": "workspace:*"
   }
 }

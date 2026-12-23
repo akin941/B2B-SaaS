@@ -11,8 +11,9 @@ export default defineConfig({
     // Cases that run at once each have a database of their own. About 6 connections apiece, of the
     // 100 the server allows.
     maxConcurrency: 8,
-    // Every red case is listed by name in the log.
-    reporters: ['verbose'],
+    // Every red case is listed by name in the log. The second one marks a sharded run as PARTIAL;
+    // it comes after the first, whose summary it follows.
+    reporters: ['verbose', './test/leak-gate/partial-reporter.ts'],
     testTimeout: 60_000,
     hookTimeout: 60_000,
   },

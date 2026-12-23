@@ -163,6 +163,26 @@ const violations: Violation[] = [
     'apps/server',
     'packages/testing',
   ),
+  // The fake model is a server: the lint rule lets it be one because only tests can reach it.
+  ...['apps/server', 'modules/crm', 'packages/db'].flatMap((from): Violation[] => [
+    {
+      title: `${from} imports the fake model by the package name`,
+      rule: 'testing-only-from-tests',
+      files: {
+        [`${from}/src/violation.ts`]:
+          "import { startFakeModel } from '@aibos/testing';\nexport const x = startFakeModel;\n",
+      },
+      links: [[from, 'packages/testing']],
+    },
+    {
+      title: `${from} imports the fake model file`,
+      rule: 'testing-only-from-tests',
+      files: {
+        [`${from}/src/violation.ts`]: imports('../../../packages/testing/src/eval/fake-model.ts'),
+        'packages/testing/src/eval/fake-model.ts': 'export {};\n',
+      },
+    },
+  ]),
   {
     title: 'type-only import is still a dependency',
     rule: 'module-not-to-ai',

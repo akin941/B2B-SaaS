@@ -19,10 +19,17 @@ for (const file of ['gate.sh', 'pnpm-env.ts']) {
   cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
 }
 writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }');
+// The shard runner is not under test here: only that gate.sh hands it the shard.
+writeFileSync(
+  join(scratch, 'scripts/ci/leak-shards.ts'),
+  "import { appendFileSync } from 'node:fs';\n" +
+    "appendFileSync('calls', `leak-shards ${process.argv[2]}\\n`);\n" +
+    "process.exitCode = process.env['FAIL'] === 'shard' ? 3 : 0;\n",
+);
 mkdirSync(join(scratch, 'bin'));
 writeFileSync(
   join(scratch, 'bin/pnpm'),
-  '#!/usr/bin/env bash\necho "$* force=$TURBO_FORCE" >> calls\n' +
+  '#!/usr/bin/env bash\necho "$* force=$TURBO_FORCE${LEAK_MUTATION_SHARD+ cases=$LEAK_MUTATION_SHARD}" >> calls\n' +
     'for bad in $FAIL; do case " $* " in *" $bad "*) exit 3 ;; esac; done\n',
 );
 chmodSync(join(scratch, 'bin/pnpm'), 0o755);
@@ -54,6 +61,7 @@ function gate(fail = '', steps: string[] = [], gateDb = '', extra: Record<string
       // The suite itself may run under `GATE_DB=1 pnpm gate`.
       GATE_DB: gateDb,
       DB_CHECK_BASE: '',
+      DB_SHARD: '',
       GITHUB_OUTPUT: '',
       PATH: `${join(scratch, 'bin')}${delimiter}${process.env['PATH'] ?? ''}`,
       ...extra,
@@ -210,6 +218,51 @@ describe('gate.sh', () => {
     expect(status).toBe(0);
     expect(calls).toHaveLength(DB_COMMANDS.length);
   });
+
+  const PARTS = ['db-tests', 'db-leak', 'db-check'];
+
+  it('splits the database step into parts that together run what it runs, in order', () => {
+    const parts = PARTS.map((part) => gate('', [part]));
+    expect(parts.map((part) => part.status)).toEqual([0, 0, 0]);
+    // Each part brings up its own database; what follows is one command of the whole step.
+    for (const part of parts) expect(part.calls[0]).toBe('run db:up force=true');
+    expect(parts.flatMap((part) => part.calls.slice(1))).toEqual(gate('', ['db']).calls.slice(1));
+    expect(gate('', ['db']).calls).toHaveLength(DB_COMMANDS.length);
+  });
+
+  it.each([
+    ['db-tests', 'db:up'],
+    ['db-tests', 'test:db'],
+    ['db-leak', 'db:up'],
+    ['db-leak', 'test:leak'],
+    ['db-check', 'db:up'],
+    ['db-check', 'db:check'],
+  ])('fails %s when %s fails', (part, command) => {
+    const { status, stdout } = gate(command, [part]);
+    expect(status).toBe(1);
+    expect(stdout).toContain(`gate: ${part} FAIL (exit 3)`);
+  });
+
+  it('runs one shard of the leak gate when DB_SHARD names it, and is red when it fails', () => {
+    const green = gate('', ['db-leak'], '', { DB_SHARD: 'mutation' });
+    expect(green.status).toBe(0);
+    expect(green.calls).toEqual(['run db:up force=true', 'leak-shards mutation']);
+    expect(gate('shard', ['db-leak'], '', { DB_SHARD: 'mutation' }).status).toBe(1);
+  });
+
+  it('never narrows the whole database step to a shard', () => {
+    const { calls } = gate('', ['db'], '', { DB_SHARD: 'mutation' });
+    expect(calls).toEqual(DB_COMMANDS.map((command) => `${command} force=true`));
+  });
+
+  it.each(['db', 'db-leak'])(
+    'runs every mutation case in %s whatever the surroundings say',
+    (step) => {
+      const { calls } = gate('', [step], '', { LEAK_MUTATION_SHARD: '1/4' });
+      expect(calls).toContain('run test:leak force=true');
+      expect(calls.join()).not.toContain('cases=');
+    },
+  );
 
   it('refuses an unknown step without running anything', () => {
     const { status, calls } = gate('', ['lint', 'tset']);

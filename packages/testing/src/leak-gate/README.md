@@ -117,7 +117,7 @@ Kapı bunları yargılamaz:
 
 `behaviour.ts` ve `indirect.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırlarına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
 
-**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. Süre tablo başına yaklaşık 40 saniye artar (geliştirme makinesinde iki tabloyla ölçülen 2,5–3 dakika; on tabloyla 8 dakika civarı beklenir); 15–20 tabloya ulaşınca plan, işi birden çok runner'a bölmektir.
+**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. Süre tablo başına yaklaşık 40 saniye artar (geliştirme makinesinde iki tabloyla ölçülen 2,5–3 dakika; on tabloyla 8 dakika civarı beklenir); CI işi birden çok runner'a bölünür (`docs/process/CI_GATES.md`); yerelde `pnpm test:leak` her şeyi koşar.
 
 | Bulgu | Anlamı |
 |---|---|

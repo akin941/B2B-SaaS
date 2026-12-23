@@ -32,6 +32,11 @@ export interface StateSnapshot {
   readonly records: readonly StateRecord[];
 }
 
+/**
+ * Trusted test infrastructure: what it returns is what a trial is judged by, and the harness cannot
+ * check it beyond "not empty". An implementation is tested where it lives, against the fixture field
+ * by field (for the PoC world: `poc/common/test/world.db.test.ts`).
+ */
 export interface WorldState {
   /** All records of the tenant, normalised and sorted. */
   snapshot(tenantKey: string): Promise<StateSnapshot>;

@@ -11,6 +11,8 @@ dist/
 /modules/*/coverage/
 /poc/*/.turbo/
 /poc/*/coverage/
+# The spend ledger of model calls (packages/testing/src/eval/spend-ledger.ts).
+.spend/
 # No trailing slash: in worktrees this is a symlink.
 .superpowers
 .env*

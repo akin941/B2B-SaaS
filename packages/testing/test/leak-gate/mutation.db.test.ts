@@ -19,6 +19,7 @@ import {
 import { runGlobalBehaviour, runPreLoginBehaviour } from '../../src/leak-gate/shared.ts';
 import { rowFactories, type RowFactories, type WritePrivilege } from '../../src/leak-gate/rows.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
+import { sharded } from './shard.ts';
 
 /** With `tenant_id` for the column that says whose the row is: `of` puts in that of the table. */
 const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
@@ -613,6 +614,12 @@ function caught(name: string, table: string, detector: string, findings: readonl
   report(name, table, detector, checksOf(findings));
 }
 
+/**
+ * The time budget of one case, which builds a database and runs the suites on it several times,
+ * beside seven others. The rule for the number: docs/process/CI_GATES.md.
+ */
+const CASE_TIMEOUT = 240_000;
+
 // The databases are separate and no case changes a role, so the cases do not disturb each other.
 /** The row factories, with that of the table filling `elsewhere` as well. */
 function referring(table: string, { other, otherKey }: Subject): RowFactories {
@@ -640,8 +647,8 @@ function referring(table: string, { other, otherKey }: Subject): RowFactories {
   ]);
 }
 
-describe.concurrent('a break of isolation', () => {
-  it.each(CASES)('$name: $table', async (one) => {
+describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
+  it.each(taken.cases)('$name: $table', async (one) => {
     const { name, mutate, revert, superuser, refers, catalog, expected, table, subject } = one;
     await withCopy(async (copy) => {
       const client = superuser ? copy.superuser : copy.owner;
@@ -683,7 +690,7 @@ describe.concurrent('a break of isolation', () => {
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),
     );
 
-  it.each(subjects)(
+  it.each(taken.withoutRls)(
     'is reported by every single statement when row-level security is off: $table',
     async ({ table, subject }) => {
       await withCopy(async (copy) => {
@@ -697,35 +704,23 @@ describe.concurrent('a break of isolation', () => {
     },
   );
 
-  it.each(
-    tables.flatMap(
-      ({ table, readable }) =>
-        [
-          { table, part: 'owner', sql: `ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY` },
-          {
-            table,
-            part: 'auth',
-            // Where app_auth may read the table and must find nothing, no rows are no finding: there
-            // a policy opens it as well. Elsewhere it is one that the statement is not refused.
-            sql: `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${table} TO app_auth;
-              ${readable ? `CREATE POLICY everything ON ${table} TO app_auth USING (true) WITH CHECK (true)` : ''}`,
-          },
-        ] as const,
-    ),
-  )('is reported by every single statement of the $part part: $table', async (one) => {
-    await withCopy(async (copy) => {
-      await copy.owner.query(one.sql);
-      const { findings } = (await copy.behaviour(one.table))[one.part];
-      const blind = STATEMENTS.filter(
-        (sql) => !findings.some(({ detail }) => detail.startsWith(`${sql}: `)),
-      );
-      expect(blind).toEqual([]);
-    });
-  });
+  it.each(taken.ownerAuth)(
+    'is reported by every single statement of the $part part: $table',
+    async (one) => {
+      await withCopy(async (copy) => {
+        await copy.owner.query(one.sql);
+        const { findings } = (await copy.behaviour(one.table))[one.part];
+        const blind = STATEMENTS.filter(
+          (sql) => !findings.some(({ detail }) => detail.startsWith(`${sql}: `)),
+        );
+        expect(blind).toEqual([]);
+      });
+    },
+  );
 
   // The superuser stands for any role with BYPASSRLS: roles belong to the whole cluster, so the
   // suite neither makes one nor changes app_runtime.
-  it.each(subjects)(
+  it.each(taken.bypass)(
     'is reported when the application role bypasses row-level security: $table',
     async ({ table, subject }) => {
       await withCopy(async (copy) => {
@@ -743,56 +738,55 @@ describe.concurrent('a break of isolation', () => {
     },
   );
 
-  it.each(
-    ordinary.flatMap(({ table }) =>
-      ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map(
-        (action) => ({ table, action }),
-      ),
-    ),
-  )('is not reported for a correct foreign key $action: $table', async ({ table, action }) => {
-    await withCopy(async (copy) => {
-      const subject = ordinary.find((one) => one.table === table)?.subject;
-      if (!subject) throw new Error('no case for the table');
-      await copy.owner.query(
-        `ALTER TABLE ${table} ADD COLUMN elsewhere uuid,
+  it.each(taken.correctKeys)(
+    'is not reported for a correct foreign key $action: $table',
+    async ({ table, action }) => {
+      await withCopy(async (copy) => {
+        const subject = ordinary.find((one) => one.table === table)?.subject;
+        if (!subject) throw new Error('no case for the table');
+        await copy.owner.query(
+          `ALTER TABLE ${table} ADD COLUMN elsewhere uuid,
            ADD FOREIGN KEY (tenant_id, elsewhere)
              REFERENCES ${subject.other} (tenant_id, ${subject.otherKey}) ${action}`,
-      );
-      // An action is a finding of the catalog, whether or not it can do harm today.
-      const rules = (await copy.audit()).violations.map(({ rule }) => rule);
-      expect(rules).toEqual(action === '' ? [] : ['fk-cascade']);
-      const { runtime } = await copy.behaviour(table, referring(table, subject));
-      expect(runtime.findings).toEqual([]);
-      // A factory that leaves the reference empty would prove nothing about it.
-      const empty = await runPolicyBehaviour(await copy.options(table));
-      expect(checksOf(empty.findings)).toEqual(['invalid-factory']);
-    });
-  });
+        );
+        // An action is a finding of the catalog, whether or not it can do harm today.
+        const rules = (await copy.audit()).violations.map(({ rule }) => rule);
+        expect(rules).toEqual(action === '' ? [] : ['fk-cascade']);
+        const { runtime } = await copy.behaviour(table, referring(table, subject));
+        expect(runtime.findings).toEqual([]);
+        // A factory that leaves the reference empty would prove nothing about it.
+        const empty = await runPolicyBehaviour(await copy.options(table));
+        expect(checksOf(empty.findings)).toEqual(['invalid-factory']);
+      });
+    },
+  );
 
-  it('a new table without a policy and without a row factory', async () => {
-    await withCopy(async (copy) => {
-      const table = 'app.newcomer';
-      await copy.owner.query(
-        `CREATE TABLE ${table} (tenant_id uuid NOT NULL, id uuid NOT NULL,
+  it.each(taken.newTables)(
+    'a new table without a policy and without a row factory',
+    async (table) => {
+      await withCopy(async (copy) => {
+        await copy.owner.query(
+          `CREATE TABLE ${table} (tenant_id uuid NOT NULL, id uuid NOT NULL,
                                 PRIMARY KEY (tenant_id, id))`,
-      );
-      const { violations } = await copy.audit();
-      expect(violations.map((v) => `${v.rule} ${v.object}`)).toEqual([
-        `policy-exact ${table}`,
-        `rls-enabled ${table}`,
-        `rls-forced ${table}`,
-        'runtime-role app_runtime',
-      ]);
-      const { checked, findings } = await runPolicyBehaviour(await copy.options());
-      caught('new table without a policy', table, 'runtime', findings);
-      expect(findings).toEqual([expect.objectContaining({ check: 'missing-factory', table })]);
-      expect(checked).toEqual(tables.map((t) => t.table));
+        );
+        const { violations } = await copy.audit();
+        expect(violations.map((v) => `${v.rule} ${v.object}`)).toEqual([
+          `policy-exact ${table}`,
+          `rls-enabled ${table}`,
+          `rls-forced ${table}`,
+          'runtime-role app_runtime',
+        ]);
+        const { checked, findings } = await runPolicyBehaviour(await copy.options());
+        caught('new table without a policy', table, 'runtime', findings);
+        expect(findings).toEqual([expect.objectContaining({ check: 'missing-factory', table })]);
+        expect(checked).toEqual(tables.map((t) => t.table));
 
-      await copy.owner.query(`DROP TABLE ${table}`);
-      expect((await copy.audit()).violations).toEqual([]);
-      expect((await runPolicyBehaviour(await copy.options())).findings).toEqual([]);
-    });
-  });
+        await copy.owner.query(`DROP TABLE ${table}`);
+        expect((await copy.audit()).violations).toEqual([]);
+        expect((await runPolicyBehaviour(await copy.options())).findings).toEqual([]);
+      });
+    },
+  );
 });
 
 /**
@@ -893,41 +887,133 @@ const SHARED: readonly SharedBreak[] = [
   },
 ];
 
-describe.concurrent('a break of what a person or a tenant may see across tables', () => {
-  it.each(SHARED)('$name', async (one) => {
-    await withCopy(async (copy) => {
-      const run = async () => {
-        const options = await copy.shared();
-        return {
-          global: (await runGlobalBehaviour(options)).findings,
-          preLogin: (await runPreLoginBehaviour(options)).findings,
+/*
+ * The cases are listed here, after all of them are declared. The callbacks of the `describe`s run
+ * after the whole file, so both read `taken`.
+ */
+
+/** Every part of app_runtime, then what app_auth may, for every tenant table. */
+const OWNER_AUTH = tables.flatMap(
+  ({ table, readable }) =>
+    [
+      { table, part: 'owner', sql: `ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY` },
+      {
+        table,
+        part: 'auth',
+        // Where app_auth may read the table and must find nothing, no rows are no finding: there
+        // a policy opens it as well. Elsewhere it is one that the statement is not refused.
+        sql: `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${table} TO app_auth;
+              ${readable ? `CREATE POLICY everything ON ${table} TO app_auth USING (true) WITH CHECK (true)` : ''}`,
+      },
+    ] as const,
+);
+
+/** Foreign keys that are no break, of every table but the tenant root. */
+const CORRECT_KEYS = ordinary.flatMap(({ table }) =>
+  ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map((action) => ({
+    table,
+    action,
+  })),
+);
+
+/** A table that a migration added and nobody took care of. */
+const NEWCOMER = ['app.newcomer'];
+
+/** The key of a case: by table first, so that each table is spread over the shards. */
+const keyOf = (group: string, table: string, name = '') => `${table} | ${group} | ${name}`;
+
+interface Listed<T> {
+  items: readonly T[];
+  key: (item: T) => string;
+  /** The checks the case expects `caught` to record. */
+  checks?: (item: T) => readonly string[];
+}
+const listed = <T>(items: readonly T[], key: Listed<T>['key'], checks?: Listed<T>['checks']) => ({
+  units: items.map((item) => ({ key: key(item), checks: checks?.(item) ?? [] })),
+  take: () => items.filter((item) => mine.takes(key(item))),
+});
+
+const groups = {
+  cases: listed(
+    CASES,
+    (one) => keyOf('break', one.table, one.name),
+    (one) => Object.values(one.expected).flat(),
+  ),
+  withoutRls: listed(subjects, ({ table }) => keyOf('statements without RLS', table)),
+  ownerAuth: listed(OWNER_AUTH, (one) => keyOf(`statements of ${one.part}`, one.table)),
+  bypass: listed(
+    subjects,
+    ({ table }) => keyOf('bypass', table),
+    () => [...EVERYTHING, 'truncate'],
+  ),
+  correctKeys: listed(CORRECT_KEYS, (one) => keyOf('correct key', one.table, one.action)),
+  newTables: listed(
+    NEWCOMER,
+    (table) => keyOf('new table', table),
+    () => ['missing-factory'],
+  ),
+  shared: listed(
+    SHARED,
+    (one) => keyOf('shared', one.catalog[1], one.name),
+    (one) =>
+      [...(one.global ?? []), ...(one.preLogin ?? [])].map((pair) => pair.split(' ')[0] ?? ''),
+  ),
+};
+const mine = sharded(Object.values(groups).flatMap((group) => group.units));
+const taken = {
+  cases: groups.cases.take(),
+  withoutRls: groups.withoutRls.take(),
+  ownerAuth: groups.ownerAuth.take(),
+  bypass: groups.bypass.take(),
+  correctKeys: groups.correctKeys.take(),
+  newTables: groups.newTables.take(),
+  shared: groups.shared.take(),
+};
+console.log(mine.summary());
+
+describe.concurrent(
+  'a break of what a person or a tenant may see across tables',
+  { timeout: CASE_TIMEOUT },
+  () => {
+    it.each(taken.shared)('$name', async (one) => {
+      await withCopy(async (copy) => {
+        const run = async () => {
+          const options = await copy.shared();
+          return {
+            global: (await runGlobalBehaviour(options)).findings,
+            preLogin: (await runPreLoginBehaviour(options)).findings,
+          };
         };
-      };
-      const pairs = (findings: readonly Finding[]) =>
-        [...new Set(findings.map(({ check, table }) => `${check} ${table}`))].sort();
+        const pairs = (findings: readonly Finding[]) =>
+          [...new Set(findings.map(({ check, table }) => `${check} ${table}`))].sort();
 
-      await copy.owner.query(one.mutate);
-      const { violations } = await copy.audit();
-      expect(violations.map(({ rule, object }) => `${rule} ${object}`)).toContain(
-        one.catalog.join(' '),
-      );
-      const broken = await run();
-      for (const part of ['global', 'preLogin'] as const) {
-        caught(one.name, one.catalog[1], part, broken[part]);
-        expect(pairs(broken[part]), part).toEqual([...(one[part] ?? [])].sort());
-      }
+        await copy.owner.query(one.mutate);
+        const { violations } = await copy.audit();
+        expect(violations.map(({ rule, object }) => `${rule} ${object}`)).toContain(
+          one.catalog.join(' '),
+        );
+        const broken = await run();
+        for (const part of ['global', 'preLogin'] as const) {
+          caught(one.name, one.catalog[1], part, broken[part]);
+          expect(pairs(broken[part]), part).toEqual([...(one[part] ?? [])].sort());
+        }
 
-      await copy.owner.query(one.revert);
-      expect((await copy.audit()).violations).toEqual([]);
-      expect(await run()).toEqual({ global: [], preLogin: [] });
+        await copy.owner.query(one.revert);
+        expect((await copy.audit()).violations).toEqual([]);
+        expect(await run()).toEqual({ global: [], preLogin: [] });
+      });
     });
-  });
-});
+  },
+);
 
-// Needs the whole file to have run: with a name filter it fails.
-it('every check about the database was turned red by some break', () => {
-  console.log(['break | table | detector | reported as', ...summary.sort()].join('\n'));
-  // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts.
-  const input: Check[] = ['nothing-checked', 'stale-factory', 'invalid-factory'];
-  expect(CHECKS.filter((check) => !seen.has(check))).toEqual(input);
-});
+// Needs the whole file to have run: with a name filter it fails. In a sharded run it is of part 1,
+// which has the cases that report every check.
+it.each(mine.takesCoverage ? ['every check'] : [])(
+  '%s about the database was turned red by some break',
+  () => {
+    console.log(['break | table | detector | reported as', ...summary.sort()].join('\n'));
+    // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts.
+    const input: Check[] = ['nothing-checked', 'stale-factory', 'invalid-factory'];
+    expect(CHECKS.filter((check) => !seen.has(check))).toEqual(input);
+  },
+);

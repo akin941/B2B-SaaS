@@ -323,10 +323,30 @@ importers:
       '@aibos/platform':
         specifier: workspace:*
         version: link:../platform
+      '@aibos/testing':
+        specifier: workspace:*
+        version: link:../testing
 
   packages/model-gateway: {}
 
-  packages/organization: {}
+  packages/organization:
+    dependencies:
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../db
+      kysely:
+        specifier: 0.29.10
+        version: 0.29.10
+    devDependencies:
+      '@aibos/config':
+        specifier: workspace:*
+        version: link:../config
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@aibos/testing':
+        specifier: workspace:*
+        version: link:../testing
 
   packages/platform:
     dependencies:

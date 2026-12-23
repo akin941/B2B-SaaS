@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { resolve } from 'node:path';
 import type pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
@@ -13,7 +14,7 @@ import {
   TENANT_OPENER,
   USER_OPENER,
 } from '../src/role-assert.ts';
-import { createScratchDatabase } from '../src/test-support/index.ts';
+import { createScratchDatabase, repositoryRoot } from '../src/test-support/index.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
@@ -125,6 +126,31 @@ describe('assertRuntimeRole passes', () => {
       await expect(refused).rejects.toThrow(`application-function [${own}]`);
     } finally {
       await client.end();
+    }
+  });
+});
+
+describe('the open policies of app_auth, on the real tables', () => {
+  const APPEND = 'append on app.platform_audit_event for INSERT';
+
+  it('refuses start-up without each of them on the list, and names it', async () => {
+    const scratch = await createScratchDatabase({
+      migrationRoots: ['platform', 'audit', 'organization', 'identity'].map((name) =>
+        resolve(repositoryRoot, 'packages', name, 'migrations'),
+      ),
+    });
+    const client = await scratch.connect('app_auth');
+    try {
+      const check = (open: readonly string[]) => assertRuntimeRole(client, [], [USER_OPENER], open);
+      await expect(check(PRE_LOGIN_OPEN_POLICIES)).resolves.toBeUndefined();
+      expect(PRE_LOGIN_OPEN_POLICIES).toContain(APPEND);
+      for (const policy of PRE_LOGIN_OPEN_POLICIES) {
+        const without = PRE_LOGIN_OPEN_POLICIES.filter((name) => name !== policy);
+        await expect(check(without)).rejects.toThrow(`open-policy [${policy}]`);
+      }
+    } finally {
+      await client.end();
+      await scratch.drop();
     }
   });
 });

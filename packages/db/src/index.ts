@@ -8,4 +8,4 @@ export {
   TenantTxOutcomeUnknownError,
   TenantTxRefusedError,
 } from './gate/errors.ts';
-export type { TenantTx } from './gate/transaction.ts';
+export { isOpenedWith, type TenantTx } from './gate/transaction.ts';

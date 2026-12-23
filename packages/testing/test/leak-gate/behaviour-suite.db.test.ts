@@ -7,6 +7,7 @@ import { runPolicyBehaviour } from '../../src/leak-gate/behaviour.ts';
 import {
   globalFactories,
   preLoginFactories,
+  appendOnlyFactories,
   registerGlobalFactory,
   registerPreLoginFactory,
   registerRowFactory,
@@ -260,6 +261,24 @@ describe('the suites of the shared tables', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0]).toContain(`invalid-factory ${table}`);
     expect(findings[0]).toContain(message);
+  });
+
+  it('need a factory for the table that is only added to, and none for another', async () => {
+    const PLATFORM = 'app.platform_audit_event';
+    const options = await copy.shared();
+    const found = async (appendOnlyFactories: SharedOptions['appendOnlyFactories']) => {
+      const { findings } = await runGlobalBehaviour({
+        ...{ ...options, only: PLATFORM },
+        ...(appendOnlyFactories && { appendOnlyFactories }),
+      });
+      return findings.map(({ check, table }) => `${check} ${table}`);
+    };
+    expect(await found(undefined)).toEqual([]);
+    expect(await found(new Map())).toEqual([`missing-factory ${PLATFORM}`]);
+    const factory = appendOnlyFactories.get(PLATFORM);
+    if (!factory) throw new Error('no factory');
+    const stale = new Map([...appendOnlyFactories, ['app.gone', factory]]);
+    expect(await found(stale)).toEqual(['stale-factory app.gone']);
   });
 
   it('refuse a second factory for a table', () => {

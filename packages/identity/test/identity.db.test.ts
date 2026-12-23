@@ -1,4 +1,5 @@
 /** People and memberships, against the real tables and through both kinds of `Db`. */
+import { recordPlatformAudit, type PlatformAuditPort } from '@aibos/audit';
 import { Secret } from '@aibos/config';
 import { MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
@@ -43,7 +44,7 @@ const configFor = (role: 'app_runtime' | 'app_auth') => {
 beforeAll(async () => {
   scratch = await createScratchDatabase({
     // membership.home_node_id refers to the organization tree.
-    migrationRoots: ['platform', 'organization', 'identity'].map((name) =>
+    migrationRoots: ['platform', 'audit', 'organization', 'identity'].map((name) =>
       resolve(repositoryRoot, `packages/${name}/migrations`),
     ),
   });
@@ -59,8 +60,16 @@ afterAll(async () => {
   await scratch.drop();
 });
 
-const newTenant = (): Promise<Tenant> =>
-  provisionTenant(db, { slug: `t-${newId()}`, name: 'A', locale: 'en', baseCurrency: 'EUR' });
+const platformAudit: PlatformAuditPort = {
+  record: (entry) => auth.withAuthTx((tx) => recordPlatformAudit(tx, entry)),
+  lost: (error) => {
+    throw error;
+  },
+};
+const newTenant = (): Promise<Tenant> => {
+  const values = { slug: `t-${newId()}`, name: 'A', locale: 'en', baseCurrency: 'EUR' } as const;
+  return provisionTenant(db, platformAudit, values);
+};
 const newUser = (email = `${newId()}@example.test`): Promise<User> =>
   auth.withAuthTx((tx) => createUser(tx, { email, displayName: 'Someone' }));
 const inTenant = <T>(tenantId: TenantId, fn: (tx: TenantTx) => Promise<T>): Promise<T> => {

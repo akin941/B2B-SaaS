@@ -13,6 +13,7 @@
     "test:db": "vitest run --config vitest.db.config.ts"
   },
   "dependencies": {
+    "@aibos/audit": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
     "kysely": "0.29.10",

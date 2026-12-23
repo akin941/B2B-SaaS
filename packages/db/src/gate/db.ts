@@ -4,7 +4,7 @@ import { TENANT_OPENER } from '../role-assert.ts';
 import { actorId, assertIssued, registerDb } from './context.ts';
 import type { Db } from './contract.ts';
 import { Runner, type DbConfig, type Kind, type Opening } from './runner.ts';
-import type { TenantTx } from './transaction.ts';
+import { openedFor, type TenantTx } from './transaction.ts';
 
 /**
  * Sets the tenant and the actor for this transaction alone. The function refuses a second call, and
@@ -39,7 +39,10 @@ class TenantDb implements Db {
 
   async withTenantTx<T>(ctx: TenantContext, fn: (tx: TenantTx) => Promise<T>): Promise<T> {
     assertIssued(this, ctx);
-    return this.#runner.run(opening(ctx.tenantId, actorId(ctx.actor)), fn);
+    return this.#runner.run(opening(ctx.tenantId, actorId(ctx.actor)), (tx) => {
+      openedFor(tx, ctx);
+      return fn(tx);
+    });
   }
 
   async ping(): Promise<void> {

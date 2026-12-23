@@ -172,7 +172,7 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları
 |---|---|
 | `rls-disabled` | row-level security kapalı |
 | `rls-not-forced` | açık ama `FORCE` yok |
-| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için: `app_user` üzerinde `look_up` ve `sign_up`, `platform_audit_event` üzerinde `append`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 
@@ -183,6 +183,14 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları
 Sürücünün ortam değişkenleri (`PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE`, `PGPASSWORD`, `PGAPPNAME` …) etkisizdir; geçersiz kılınamayan `PGOPTIONS`, `PGREPLICATION` ve `PGBINARY` tanımlıysa `createDb` başlamaz. **TLS henüz yapılandırılmaz:** kararı ilk deployment görevi verir; o zamana kadar sürücü `PGSSLMODE` değişkenini izler.
 
 Hata iletileri host, bağlantı metni ve sır içermez.
+
+## `isOpenedWith(tx, ctx)`
+
+Açık bir tenant transaction'ının **bu context nesnesiyle** açılıp açılmadığını söyler (`$extendTables` ile yapılan tanıtıcılar dahil); kopyada, başka bir context'te ve kapanmış transaction'da `false`. Audit, aktörü bununla transaction'a bağlar.
+
+## Audit migration'ları yalnız ileridir
+
+`20261224100000_audit_event.sql` ve `..100100_platform_audit_event.sql` uygulandıktan sonra eski migration seti reddedilir ve `append` policy'sini tanımayan eski bir `createAuthDb` süreci rol denetiminde kalır (açılışta ve en geç `recheckIntervalMs` sonra). Önce eski süreçler durur, sonra migration, sonra yeni sürüm; sorun yeni bir migration ile ileri onarılır ([audit README](../audit/README.md)).
 
 ## Sınırlar
 

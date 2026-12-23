@@ -98,6 +98,26 @@ export interface PreLoginFactory {
   rows(hands: Hands, people: readonly [string, string]): Promise<SharedRows>;
 }
 
+/**
+ * For a global table that `app_auth` only adds to and nobody reads: an audit trail. The suite
+ * inserts the row itself.
+ */
+export interface AppendOnlyFactory {
+  /**
+   * Every column `app_auth` may write, with a new key on each call; the first is the key. A change of
+   * each of them is tried.
+   */
+  values(): Readonly<Record<string, unknown>>;
+}
+
+const appendOnly = new Map<string, AppendOnlyFactory>();
+export const appendOnlyFactories: ReadonlyMap<string, AppendOnlyFactory> = appendOnly;
+
+export function registerAppendOnlyFactory(table: string, factory: AppendOnlyFactory): void {
+  if (appendOnly.has(table)) throw new Error(`Two factories for the append-only table ${table}`);
+  appendOnly.set(table, factory);
+}
+
 const globals = new Map<string, GlobalFactory>();
 const preLogin = new Map<string, PreLoginFactory>();
 

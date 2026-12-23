@@ -1,6 +1,6 @@
 /** Liveness and readiness. Neither says what runs, where, or what it depends on. */
 import { AppError } from '@aibos/contracts';
-import { errorFields, safely, stderrLog, type Log } from './log.ts';
+import { errorFields, safely, stderrLog, type Log } from '../logging.ts';
 import { defineRoute, type RouteDefinition } from '@aibos/registry';
 import { z } from 'zod';
 

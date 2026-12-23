@@ -25,11 +25,13 @@ export const SQL_TEXT_FUNCTIONS: readonly string[] = [
 
 /**
  * The policies of `app_auth` that are open on purpose, as a violation prints them: sign-in looks a
- * person up, or adds one, before anybody is named (ADR-0025). `app_runtime` has none.
+ * person up, or adds one, before anybody is named (ADR-0025), and writes a platform audit event,
+ * which belongs to no tenant and which it cannot read back. `app_runtime` has none.
  */
 export const PRE_LOGIN_OPEN_POLICIES: readonly string[] = [
   'look_up on app.app_user for SELECT',
   'sign_up on app.app_user for INSERT',
+  'append on app.platform_audit_event for INSERT',
 ];
 
 /** The part of a `pg` client this check needs. */

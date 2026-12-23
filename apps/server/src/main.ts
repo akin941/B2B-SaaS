@@ -1,8 +1,9 @@
 /**
  * The one entry of the server: `node apps/server/src/main.ts api|worker|migrate`.
  *
- * No `unhandledRejection` or `uncaughtException` handler is added here, and none may be: an error
- * that nobody handles ends the process. The one listener of packages/db keeps to its own queries
+ * An error that nobody handles ends the process. The handler below only writes it through the log,
+ * without its message, and ends the process itself; none may be added that lets it live. No
+ * `unhandledRejection` handler is added: the one listener of packages/db keeps to its own queries
  * (packages/db/README.md).
  */
 import { ConfigError } from '@aibos/config';
@@ -10,7 +11,10 @@ import { AllowedRoleSettingsError, DbCheckError, DbConfigError } from '@aibos/db
 import { MigrationError } from '@aibos/db/migrate';
 import { AuthConfigError } from '@aibos/identity';
 import { startApi } from './api.ts';
+import { endOnUncaught } from './logging.ts';
 import { migrate } from './migrate.ts';
+
+endOnUncaught();
 
 const EXIT = { failed: 1, usage: 2, notImplemented: 3 };
 

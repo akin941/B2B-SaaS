@@ -43,7 +43,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `executable-function` | bir uygulama rolünün çalıştırabildiği **her** fonksiyon, `SECURITY DEFINER` olsun olmasın: argümanındaki metni çalıştıran sıradan bir fonksiyon da rolün kendisine yasak olanı onun için yapar |
 | `exact-definition` | fonksiyonun tanımı girdide sabitlenen özetten farklı; aggregate sabitlenemez. İstisnası yoktur |
 | `definer-function` | `SECURITY DEFINER`; izinliyse `search_path` sabit olmalı (`''` ya da yalnız `pg_catalog`, `app` ve sonda `pg_temp`) |
-| `table-trigger`, `table-rule` | tablo veya view üzerinde trigger ya da rule |
+| `table-trigger`, `table-rule` | tablo veya view üzerinde trigger ya da rule. Trigger girdisi onu **sabitlemek zorundadır** (`trigger: { definition, sha256 }`: `pg_get_triggerdef` metni ve fonksiyonunun özeti); metni farklı ya da devre dışı bırakılmış trigger `table-trigger`, fonksiyonu değişmiş olan `exact-definition` ile kırmızıdır. İstisnasızdır; silinen trigger girdisini `stale-allowlist` yapar |
 | `owner` | şema, tablo, view, sequence veya fonksiyonun sahibi `app_owner` değil |
 | `runtime-grants` | uygulama rollerinde (`app_runtime`, `app_auth`) `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN`, sequence `SELECT`/`UPDATE`, grant option, `migrations` üzerinde yetki, herhangi bir şemada `CREATE`, veritabanında `CREATE`/`TEMPORARY`; `PUBLIC`'e verilen her yetki |
 | `auth-grants` | `app_auth`'un, izin listesinde yazmayan herhangi bir şema, tablo, sütun, sequence veya fonksiyon yetkisi (policy'leri `policy-exact` yargılar) |
@@ -168,6 +168,10 @@ Tenant tablosu ekleyen görev, **migration ile aynı değişiklikte** `test/leak
 Şimdilik desteklenmeyen (kırmızı kalan) biçimler: primary key'i yalnız `tenant_id` olan tablo. İlk ihtiyaç duyan görev paketi genişletir.
 
 **Tenant kökü:** bir tenant'ın tek satırı vardır ve onu silemez. Paket bu yüzden yeni satır gereken deyimlerde yeni bir tenant kullanır; geri kalan her deyim aynıdır.
+
+**Append-only tablo** (`app.audit_event`): fabrikası `denied: ['UPDATE', 'DELETE', 'MOVE']` der. Ayrıcalığın arkasında ayrıca trigger durur; mutation testleri bunun görüneni değiştirdiği durumları `appendOnly` beklentisiyle yazar (atlanan durum yoktur): `UPDATE` grant'i kilidi (`FOR UPDATE`) de açar; başka tenant'ın satırına dokunan trigger reddedildiği için insert başarısız olur; satırı yeniden yazan veya silen FK eylemi reddedilir.
+
+**Yalnız eklenen global tablo** (`app.platform_audit_event`): `app_auth`'un yalnız `INSERT` yetkisi olan, `app_runtime`'ın hiç yetkisi olmayan tablo `registerAppendOnlyFactory(tablo, { values })` ister (yoksa `missing-factory`). Paket `app_auth`'un satır ekleyebildiğini, hiçbir rolün okuyamadığını, değiştiremediğini, silemediğini, `RETURNING` ile geri alamadığını ve `app_owner`'ın 0 satır gördüğünü dener.
 
 ### Global tablolar ve giriş öncesi rol (`shared.ts`)
 

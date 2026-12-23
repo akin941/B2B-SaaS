@@ -300,7 +300,7 @@ erDiagram
     uuid tenant_id
     datetime occurred_at
     string actor_type
-    uuid actor_id
+    string actor_id
     uuid on_behalf_of
     string action_key
     string resource_type
@@ -312,6 +312,8 @@ erDiagram
     string prev_hash
   }
 ```
+
+`actor_id` metindir ve veritabanı onu transaction'ın açıldığı aktörden yazar: insan için **membership id** (tenant içinde özne üyedir), ajan için service identity id, sistemin kendi işi için `system:<ad>`. `on_behalf_of` user id'dir ([audit README](../../packages/audit/README.md)). `prev_hash` henüz yoktur (§8).
 
 ### 2.9 Diagram: integration
 

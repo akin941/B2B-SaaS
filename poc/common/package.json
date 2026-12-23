@@ -1,0 +1,25 @@
+{
+  "name": "@aibos/poc-common",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@aibos/config": "workspace:*",
+    "@aibos/contracts": "workspace:*",
+    "@aibos/db": "workspace:*",
+    "@aibos/testing": "workspace:*",
+    "kysely": "0.29.10"
+  },
+  "devDependencies": {
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1"
+  }
+}

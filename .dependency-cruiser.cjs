@@ -49,6 +49,11 @@ const AUTH_ADAPTER = '^packages/identity/src/better-auth/';
 // `better-auth/{minimal,adapters,api,crypto,db}`: no entry that opens a database or migrates one.
 const AUTH_LIBRARY_ENTRIES =
   '(^|/)node_modules/better-auth/dist/(auth/minimal|(adapters|api|crypto|db)/index)\\.(mjs|d\\.mts)$';
+// `pnpm db:seed`: the one file that puts the test package and the adapter together. By its exact
+// path in the two rules that would refuse that, and held to a closed list and to itself below.
+const SEED = '^scripts/dev/seed\\.ts$';
+const SEED_TEST = '^scripts/dev/seed\\.db\\.test\\.ts$';
+const SEED_USES = '^packages/((testing|config|identity)/src|identity/src/better-auth)/index\\.ts$';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -208,8 +213,20 @@ module.exports = {
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
-      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/'] },
+      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED] },
       { path: TESTING },
+    ),
+    rule(
+      'seed-allowed-deps',
+      'scripts/dev/seed.ts uses the public entries of testing, config and identity, and the adapter.',
+      { path: SEED },
+      { pathNot: SEED_USES, dependencyTypesNot: ['core'] },
+    ),
+    rule(
+      'seed-not-imported',
+      'What scripts/dev/seed.ts may import is for that file alone: nothing gets it from there.',
+      { pathNot: SEED_TEST },
+      { path: SEED },
     ),
     rule(
       'db-bootstrap-restricted',
@@ -235,7 +252,7 @@ module.exports = {
     rule(
       'auth-adapter-restricted',
       'Whoever has the adapter can open sessions: only the composition root makes one.',
-      { pathNot: [TEST_FILE, '^apps/server/', AUTH_ADAPTER] },
+      { pathNot: [TEST_FILE, '^apps/server/', AUTH_ADAPTER, SEED] },
       { path: [AUTH_ADAPTER, '^@aibos/identity/better-auth($|/)'] },
     ),
     rule(

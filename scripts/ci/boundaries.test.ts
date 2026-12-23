@@ -338,6 +338,69 @@ const violations: Violation[] = [
     rule: 'auth-adapter-restricted',
     files: { 'packages/identity/src/index.ts': reexports('./better-auth/index.ts') },
   },
+  // scripts/dev/seed.ts is exempt by its exact path, and for four entries. Its own imports are the
+  // green side: `passes on the clean tree`.
+  ...[
+    ['the server', '../../apps/server/src/config.ts'],
+    ['a module', '../../modules/crm/src/index.ts'],
+    ['another package', '../../packages/contracts/src/index.ts'],
+    ['the runner of migrations', '../../packages/db/src/migrate/index.ts'],
+    ['the opener of the database', '../../packages/db/src/bootstrap/index.ts'],
+    ['a deep path into identity', '../../packages/identity/src/users.ts'],
+    ['a deep path into the adapter', '../../packages/identity/src/better-auth/database.ts'],
+    ['a deep path into testing', '../../packages/testing/src/seed-command.ts'],
+    ['the raw executor', '../../packages/testing/test/leak-gate/behaviour-database.ts'],
+    ['a script of the CI', '../ci/helper.ts'],
+    ['the driver', 'pg'],
+    ['the library', 'better-auth/minimal'],
+  ].map(([title = '', specifier = '']): Violation => ({
+    title: `scripts/dev/seed.ts -> ${title}`,
+    rule: 'seed-allowed-deps',
+    files: { 'scripts/dev/seed.ts': imports(specifier), 'scripts/ci/helper.ts': 'export {};\n' },
+  })),
+  ...[
+    'scripts/dev/seed2.ts',
+    'scripts/dev/seed.mts',
+    'scripts/ci/seed.ts',
+    'apps/server/src/seed.ts',
+  ].flatMap((file): Violation[] => {
+    const up = file
+      .split('/')
+      .slice(1)
+      .map(() => '..')
+      .join('/');
+    const to = (target: string) => ({ [file]: imports(`${up}/packages/${target}/index.ts`) });
+    const testing: Violation = {
+      title: `${file} -> packages/testing`,
+      rule: 'testing-only-from-tests',
+      files: to('testing/src'),
+    };
+    if (file.startsWith('apps/server/')) return [testing];
+    const files = to('identity/src/better-auth');
+    return [testing, { title: `${file} -> the adapter`, rule: 'auth-adapter-restricted', files }];
+  }),
+  ...[
+    'apps/server/src/violation.ts',
+    'apps/server/src/violation.test.ts',
+    'packages/testing/src/violation.ts',
+    'modules/crm/src/violation.ts',
+    'poc/common/src/violation.ts',
+    'scripts/ci/violation.ts',
+    'scripts/ci/violation.db.test.ts',
+    'scripts/dev/violation.ts',
+  ].map((file): Violation => ({
+    title: `${file} -> scripts/dev/seed.ts`,
+    rule: 'seed-not-imported',
+    files: {
+      [file]: imports(
+        `${file
+          .split('/')
+          .slice(1)
+          .map(() => '..')
+          .join('/')}/scripts/dev/seed.ts`,
+      ),
+    },
+  })),
   {
     title: 'type-only import of the authentication library',
     rule: 'auth-library-restricted',

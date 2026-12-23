@@ -206,6 +206,17 @@ describe('a query that nobody awaited', () => {
     expect(status).toBe(0);
   });
 
+  it.each(['pre-login', 'pre-login-translated'])(
+    'does not end the process in a transaction of the pre-login role: %s',
+    (what) => {
+      const { status, stdout, stderr } = forget(what);
+      expect(stdout).toBe('rejected: TenantTxAbortedError\nalive, 0 row(s)\n');
+      expect(stderr).toContain('UnawaitedQueryWarning');
+      expect(stderr).not.toContain('it was translated');
+      expect(status).toBe(0);
+    },
+  );
+
   /** README.md of packages/db, "Yakalanmamış retler". */
   describe('with other owners of the process-wide policy', () => {
     const other = { OTHER_LISTENER: '1' };

@@ -28,7 +28,7 @@ export interface Db {
   /**
    * Readiness: a connection whose role check is current answers one fixed statement. No tenant, no
    * input, no data. Rejects with `DbCheckError` when there is no such connection or it does not
-   * answer (also after `close()`), and inside an open tenant transaction with
+   * answer (also after `close()`), and inside an open transaction of any `Db` with
    * `TenantTxRefusedError`.
    */
   ping(): Promise<void>;

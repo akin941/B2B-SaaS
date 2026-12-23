@@ -24,6 +24,7 @@ import {
   type BehaviourResult,
   type Check,
   type Refusal,
+  type Row,
   type RunWith,
   type Tenants,
 } from './bench.ts';
@@ -137,8 +138,8 @@ const COPY_FROM = 'COPY $table FROM STDIN';
  * the SELECT policy, which hides a missing WITH CHECK; without one only WITH CHECK is left.
  */
 const MOVES = [
-  'UPDATE $table SET tenant_id = $tenant WHERE $where',
-  'UPDATE $table SET tenant_id = $tenant',
+  'UPDATE $table SET $owner = $tenant WHERE $where',
+  'UPDATE $table SET $owner = $tenant',
 ];
 
 /** Every statement aimed at another tenant's rows, for the test that none of them is blind. */
@@ -155,7 +156,7 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
     // Last, so that a trigger of the own row's INSERT has not yet changed it.
     await bench.seed(b);
     const outcome = await bench.unchanged('side-effect', sql, b, () =>
-      outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, a, used)))),
+      outcomeOf(runAs(used.owner, (tx) => tx.query(...bench.render(sql, used.owner, used)))),
     );
     bench.judge('own-row', sql, outcome, [expected]);
   };
@@ -173,8 +174,9 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   for (const { check, sql, needs, clean } of UNAIMED) {
     const row = await bench.seed(a);
     await bench.seed(b);
-    const { rows } = await runAs(a, (tx) => tx.query(`SELECT tenant_id FROM ${bench.table.sql}`));
-    const visible = rows.filter((found) => found['tenant_id'] === a).length;
+    const { sql: table, tenant } = bench.table;
+    const { rows } = await runAs(a, (tx) => tx.query(`SELECT ${quote(tenant)} FROM ${table}`));
+    const visible = rows.filter((found) => found[tenant] === a).length;
     if (visible === 0) bench.add('own-visible', 'the tenant sees none of its own rows');
     const run: RunWith | typeof runAs = sql.startsWith('COPY') ? runWith : runAs;
     const outcome = await bench.unchanged(check, sql, b, () =>
@@ -187,12 +189,12 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
   }
 
   for (const sql of INSERTS) {
-    const foreign = await bench.prepare(b);
-    const outcome = await bench.unchanged('foreign-insert', sql, b, () =>
-      outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, b, foreign)))),
+    const foreign = await bench.prepare(bench.newcomer(b));
+    const outcome = await bench.unchanged('foreign-insert', sql, foreign.owner, () =>
+      outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, foreign.owner, foreign)))),
     );
     bench.judge('foreign-insert', sql, outcome, ['rls']);
-    await own(sql, () => bench.prepare(a), 1);
+    await own(sql, () => bench.prepare(bench.newcomer(a)), 1);
   }
   const existing = await bench.seed(b);
   const upsert = await bench.unchanged('foreign-insert', UPSERT, b, () =>
@@ -208,18 +210,36 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
 
   for (const sql of MOVES) {
     const row = await bench.seed(a);
-    const outcome = await bench.unchanged('tenant-move', sql, b, () =>
-      outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, b, row)))),
+    const target = bench.newcomer(b);
+    const outcome = await bench.unchanged('tenant-move', sql, target, () =>
+      outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, target, row)))),
     );
-    // A grant that leaves tenant_id out refuses it as well.
-    bench.judge('tenant-move', sql, outcome, ['rls', 'denied']);
+    // A grant that leaves the column out refuses it as well, where the factory says so.
+    bench.judge('tenant-move', sql, outcome, [bench.expected('MOVE', 'rls')]);
     await bench.seed(a);
   }
 
-  // The values of another tenant's row are free: an error would tell that they are in use.
-  const taken = await bench.seed(b);
-  const same = await outcomeOf(runAs(a, (tx) => tx.query(...bench.render(INSERT, a, taken))));
-  bench.judge('shared-key', `${INSERT} with the values of another tenant's row`, same, [1]);
+  // The values of another tenant's row are free: an error would tell that they are in use. Except
+  // where a value is unique across tenants on purpose, and there nothing else may be.
+  const { acrossTenants = [] } = bench.table.factory;
+  const insertAs = (tenant: string, row: Row) =>
+    outcomeOf(runAs(tenant, (tx) => tx.query(...bench.render(INSERT, tenant, row))));
+  const taken = await bench.seed(bench.newcomer(b));
+  const what = `${INSERT} with the values of another tenant's row`;
+  const same = await insertAs(bench.newcomer(a), taken);
+  bench.judge('shared-key', what, same, [acrossTenants.length > 0 ? 'duplicate' : 1]);
+  if (acrossTenants.length === 0) return;
+  const next = await bench.prepare(bench.newcomer(a));
+  const fresh = Object.fromEntries(acrossTenants.map((c) => [c, next.values[c]]));
+  const others = { ...taken, values: { ...taken.values, ...fresh } };
+  const free = await insertAs(bench.newcomer(a), others);
+  bench.judge('shared-key', `${what}, but for ${acrossTenants.join(', ')}`, free, [1]);
+  for (const column of acrossTenants) {
+    const row = await bench.prepare(bench.newcomer(a));
+    const one = { ...row, values: { ...row.values, [column]: taken.values[column] } };
+    const refused = await insertAs(row.owner, one);
+    bench.judge('shared-key', `${what} in ${column} alone`, refused, ['duplicate']);
+  }
 }
 
 interface Reference {
@@ -293,7 +313,7 @@ async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenan
         command === 'DELETE'
           ? []
           : await runAs(a, async (tx) => {
-              const { values: fresh } = await parentFactory.row(tx, a);
+              const { values: fresh } = await parentFactory.row(tx, a, options.auth);
               return key.targets.map((column) => fresh[column]);
             });
       const outcome = await bench.unchanged('foreign-reference', what, b, () =>
@@ -354,16 +374,18 @@ async function withoutTenant(bench: Bench, options: BehaviourOptions) {
           (sql.startsWith('COPY') ? copy : run)((tx) => tx.query(...bench.render(sql, b, foreign))),
         ),
       );
-      const accepted = bench.expected(needs, malformed ? 'malformed' : (clean ?? 0));
+      // Refused either way: which comes first, the privilege or the setting, is the planner's.
+      const accepted = malformed ? 'malformed' : bench.expected(needs, clean ?? 0);
       bench.judge(as(check), `${name}: ${sql}`, outcome, [accepted, 'denied']);
-      const secrets = bench.table.key.map((column) => String(foreign.values[column]));
+      const { key } = bench.table;
+      const secrets = key.length === 0 ? [b] : key.map((column) => String(foreign.values[column]));
       if ('refused' in outcome && secrets.some((s) => s.length >= 8 && outcome.text.includes(s))) {
         bench.add(as(check), `${name}: ${sql}: the error names another tenant's row`);
       }
     }
     for (const sql of INSERTS) {
-      const row = await bench.prepare(b);
-      const inserted = await outcomeOf(run((tx) => tx.query(...bench.render(sql, b, row))));
+      const row = await bench.prepare(bench.newcomer(b));
+      const inserted = await outcomeOf(run((tx) => tx.query(...bench.render(sql, row.owner, row))));
       const refusal = malformed ? 'malformed' : 'rls';
       bench.judge(as('foreign-insert'), `${name}: ${sql}`, inserted, [refusal]);
     }
@@ -393,8 +415,10 @@ export const runPolicyBehaviour = (options: BehaviourOptions): Promise<Behaviour
   });
 
 /**
- * The roles that must reach no row whatever the context: `app_owner`, whom only
+ * The roles that must reach no row whatever the tenant: `app_owner`, whom only
  * `FORCE ROW LEVEL SECURITY` holds back, and `app_auth`, which has no privilege on tenant tables.
+ * Where the allowlist lets it read one, it still finds nothing without a person (shared.ts has
+ * the rest) and may write nothing.
  */
 export const runRoleBehaviour = (
   options: BehaviourOptions & { role: 'app_owner' | 'app_auth'; runRole: RunWith },
@@ -405,6 +429,8 @@ export const runRoleBehaviour = (
     const [a] = tenants;
     const auth = role === 'app_auth';
     const check = auth ? 'auth-access' : 'owner-access';
+    const reads = [...AIMED, ...UNAIMED].filter((s) => s.check === 'foreign-select' && !s.needs);
+    const readable = new Set(bench.table.auth.length > 0 ? reads.map(({ sql }) => sql) : []);
     const statements: readonly (readonly [string, Refusal | 0])[] = [
       ...[...AIMED, ...UNAIMED].map(({ sql, clean }) => [sql, clean ?? 0] as const),
       ...MOVES.map((sql) => [sql, 0] as const),
@@ -416,10 +442,13 @@ export const runRoleBehaviour = (
     for (const [sql, refusal] of statements) {
       const row = await bench.seed(a);
       // An insert needs a new key: the refusal must not come from the unique index.
-      const used = INSERTS.includes(sql) ? await bench.prepare(a) : row;
-      const outcome = await bench.unchanged(check, sql, a, () =>
-        outcomeOf(runRole(a, (tx) => tx.query(...bench.render(sql, a, used)))),
+      const used = INSERTS.includes(sql) ? await bench.prepare(bench.newcomer(a)) : row;
+      const { owner } = used;
+      const outcome = await bench.unchanged(check, sql, owner, () =>
+        outcomeOf(runRole(owner, (tx) => tx.query(...bench.render(sql, owner, used)))),
       );
-      bench.judge(check, sql, outcome, [auth ? 'denied' : refusal]);
+      // Some columns of a table are not all of it: `SELECT *` may be refused as well.
+      const accepted = readable.has(sql) ? ([0, 'denied'] as const) : (['denied'] as const);
+      bench.judge(check, sql, outcome, auth ? accepted : [refusal]);
     }
   });

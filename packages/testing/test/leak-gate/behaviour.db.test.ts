@@ -53,23 +53,39 @@ describe('the migrated schema with the sample tables', () => {
     'through withTenantTx, without a pooler',
     'by the database alone',
   ])('keeps every tenant table apart in every statement: %s', async (path) => {
-    const { tenantTables } = await copy.audit();
+    const { tenantTables, globalTables } = await copy.audit();
     const names = tenantTables.map(tableName);
     const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
     const db = path.startsWith('through') ? await copy.application({ via }) : undefined;
     const withTenantTx = db && vi.spyOn(Object.getPrototypeOf(db) as typeof db, 'withTenantTx');
-    const result = await copy.behaviour(undefined, undefined, db);
+    // The pre-login role by its own path as well.
+    const authDb = db && (await copy.preLogin({ via }));
+    const withUserTx =
+      authDb && vi.spyOn(Object.getPrototypeOf(authDb) as typeof authDb, 'withUserTx');
+    const result = await copy.behaviour(undefined, undefined, db, authDb);
+    if (withUserTx) {
+      expect(withUserTx.mock.calls.length).toBeGreaterThan(50);
+      withUserTx.mockRestore();
+    }
     if (withTenantTx) {
       console.log(`${path}: ${String(withTenantTx.mock.calls.length)} transactions`);
       expect(withTenantTx.mock.calls.length).toBeGreaterThan(100 * names.length);
       withTenantTx.mockRestore();
     }
-    for (const part of ['runtime', 'owner', 'auth', 'indirect'] as const) {
+    const readBeforeLogin = tenantTables.filter(({ auth }) => auth.length > 0).map(tableName);
+    const tried = {
+      ...{ runtime: names, owner: names, auth: names, indirect: names },
+      global: globalTables.map(tableName).sort(),
+      preLogin: readBeforeLogin,
+    };
+    for (const part of Object.keys(tried) as (keyof typeof tried)[]) {
       const { checked, findings } = result[part];
       console.log(`${part}: checked ${String(checked.length)} table(s): ${checked.join(', ')}`);
       expect(findings).toEqual([]);
-      expect(checked).toEqual(names);
+      expect(part === 'global' ? checked.sort() : checked).toEqual(tried[part]);
     }
+    expect(tried.global).toContain('app.app_user');
+    expect(readBeforeLogin.sort()).toEqual(['app.membership', 'app.tenant']);
     expect(names.length).toBeGreaterThanOrEqual(MIN_TENANT_TABLES + SAMPLES.length);
   });
 
@@ -168,6 +184,26 @@ describe('known limit: how much there is, and other sessions', () => {
        WHERE c.oid = 'app.leak_sample'::regclass`,
     );
     expect(counts).toEqual({ estimate: all, live: all });
+  });
+
+  // So the internal id of somebody else's row is no secret to whoever can run EXPLAIN.
+  it('EXPLAIN estimates tell where the ids of the rows of others lie', async () => {
+    await copy.superuser.query(
+      `INSERT INTO app.leak_sample (tenant_id, id, code)
+         SELECT '${copy.tenants[1]}', ('80000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+                'estimate-' || n FROM generate_series(1, 5000) n`,
+    );
+    await total();
+    const estimate = async (id: string) => {
+      const [plan] = await asStranger<Record<string, string>>(
+        `EXPLAIN SELECT 1 FROM app.leak_sample WHERE id < '${id}'`,
+      );
+      return Number(/rows=(\d+)/.exec(plan?.['QUERY PLAN'] ?? '')?.[1]);
+    };
+    const below = await estimate('7fffffff-ffff-4fff-8fff-ffffffffffff');
+    const above = await estimate('80000000-0000-4000-9000-000000000000');
+    expect(above).toBeGreaterThan(10 * below);
+    expect(await asStranger('SELECT id FROM app.leak_sample')).toEqual([]);
   });
 
   it('pg_stats, with values from the rows, shows nothing', async () => {

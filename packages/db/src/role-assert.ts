@@ -3,8 +3,10 @@
 const APP_SCHEMA = 'app';
 const OWNER = 'app_owner';
 
-/** Opens a tenant transaction (infra/compose/initdb/per-database/database.sql). */
+/** Opens a tenant transaction, for app_runtime (infra/compose/initdb/per-database/database.sql). */
 export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
+/** Opens a transaction for one person before there is a tenant, for app_auth. */
+export const USER_OPENER = 'app.open_user_transaction(uuid)';
 
 /**
  * Built-ins that run a query given as text. PostgreSQL lets everyone execute them; the bootstrap
@@ -17,6 +19,15 @@ export const SQL_TEXT_FUNCTIONS: readonly string[] = [
   'ts_stat(text)',
   'ts_stat(text, text)',
   'ts_rewrite(tsquery, text)',
+];
+
+/**
+ * The policies of `app_auth` that are open on purpose, as a violation prints them: sign-in looks a
+ * person up, or adds one, before anybody is named (ADR-0025). `app_runtime` has none.
+ */
+export const PRE_LOGIN_OPEN_POLICIES: readonly string[] = [
+  'look_up on app.app_user for SELECT',
+  'sign_up on app.app_user for INSERT',
 ];
 
 /** The part of a `pg` client this check needs. */
@@ -55,6 +66,9 @@ export type RoleViolationProperty =
   | 'shared-function'
   | 'shared-set-config'
   | 'schema-owner'
+  | 'rls-disabled'
+  | 'rls-not-forced'
+  | 'open-policy'
   | 'predefined-role'
   | 'assumed-role'
   | 'schema-missing';
@@ -68,7 +82,8 @@ export interface RoleViolation {
   role: string;
   /**
    * The name of the stored setting (never its value) or of the function, with ` to <role>` where
-   * another role than `role` holds it; for `schema-owner`, the owner.
+   * another role than `role` holds it; for `schema-owner`, the owner; the table for `rls-…`, and
+   * `<policy> on <table> for <command>` for `open-policy`.
    */
   detail?: string;
 }
@@ -295,10 +310,44 @@ calls(property, role, detail) AS (
   FROM me CROSS JOIN app_schema s
   WHERE pg_catalog.pg_get_userbyid(s.nspowner) OPERATOR(pg_catalog.<>) $5
 ),
+-- The smallest look at the tables themselves: what the role can touch must have its policies in
+-- force, and none that lets every row through. Whether they are the reviewed ones is the leak gate's.
+tables AS (
+  SELECT DISTINCT c.oid, c.relrowsecurity, c.relforcerowsecurity, pg_catalog.format(
+           '%I.%I', n.nspname, c.relname) AS name
+  FROM roles
+  CROSS JOIN app_schema s
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) s.oid
+  JOIN pg_catalog.pg_class c
+    ON c.relnamespace OPERATOR(pg_catalog.=) s.oid
+   AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p']::pg_catalog."char"[])
+  WHERE pg_catalog.has_table_privilege(roles.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+     OR pg_catalog.has_any_column_privilege(roles.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+),
+open_policies(name) AS (
+  SELECT pg_catalog.format('%I on %s for %s', p.polname, t.name,
+           CASE p.polcmd WHEN '*' THEN 'ALL' WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT'
+                         WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' END)
+  FROM tables t JOIN pg_catalog.pg_policy p ON p.polrelid OPERATOR(pg_catalog.=) t.oid
+  WHERE p.polpermissive
+    AND (0::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (p.polroles)
+         OR EXISTS (SELECT FROM roles WHERE roles.oid OPERATOR(pg_catalog.=) ANY (p.polroles)))
+    AND (pg_catalog.pg_get_expr(p.polqual, p.polrelid) OPERATOR(pg_catalog.=) 'true'
+         OR pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) OPERATOR(pg_catalog.=) 'true')
+),
+drift(property, detail) AS (
+  SELECT 'rls-disabled', name FROM tables WHERE NOT relrowsecurity
+  UNION ALL
+  SELECT 'rls-not-forced', name FROM tables WHERE relrowsecurity AND NOT relforcerowsecurity
+  UNION ALL
+  SELECT 'open-policy', name FROM open_policies
+  WHERE name OPERATOR(pg_catalog.<>) ALL ($6::pg_catalog.text[])
+),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
   UNION ALL SELECT property, role, detail FROM settings
   UNION ALL SELECT property, role::pg_catalog.text, detail::pg_catalog.text FROM calls
+  UNION ALL SELECT property, current_user::pg_catalog.text, detail FROM drift
 )
 SELECT current_user AS current_role, f.property, f.role, f.detail
 FROM (SELECT) AS one LEFT JOIN failed f ON true
@@ -360,12 +409,18 @@ interface Row {
  *
  * `functions` lists every function outside `pg_catalog` that the role executes, as
  * `schema.name(types)`: each of them, without grant option, and no other; and no role but it and
- * the owner executes them. For `app_runtime` that is the opener alone.
+ * the owner executes them. Without the list, what `app_runtime` holds: the tenant opener alone.
+ * `app_auth` holds the user opener alone. So one role never passes for both.
+ *
+ * On every table of the application schema that the role holds any privilege on, row-level security
+ * is enabled and forced, and no permissive policy that applies to it is just `true`, except the
+ * `openPolicies`, each as `policy on schema.table for COMMAND`.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
   allowedRoleSettings: readonly string[] = [],
   functions: readonly string[] = [TENANT_OPENER],
+  openPolicies: readonly string[] = [],
 ): Promise<void> {
   const allowed = checkedSettings(allowedRoleSettings);
   const { rows: result } = await client.query(QUERY, [
@@ -374,6 +429,7 @@ export async function assertRuntimeRole(
     [...functions],
     [...SQL_TEXT_FUNCTIONS],
     OWNER,
+    [...openPolicies],
   ]);
   const rows = result as Row[];
   const [first] = rows;

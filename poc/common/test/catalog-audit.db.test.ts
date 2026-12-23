@@ -1,9 +1,12 @@
-// The catalog leak gate on the PoC schema, with an allow-list of the PoC's own. Only this file of
+// The catalog leak gate on the PoC schema beside the product's tables, which the product's list names,
+// with an allow-list of the PoC's own. Only this file of
 // `poc/` may import the gate's catalog audit and allow-list (.dependency-cruiser.cjs).
-import { createScratchDatabase, type ScratchDb } from '@aibos/db/test-support';
+import { createScratchDatabase, repositoryRoot, type ScratchDb } from '@aibos/db/test-support';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   ALLOWLIST,
+  MIN_TENANT_TABLES,
   type AllowlistItem,
 } from '../../../packages/testing/src/leak-gate/allowlist.ts';
 import { auditCatalog } from '../../../packages/testing/src/leak-gate/catalog.ts';
@@ -19,6 +22,12 @@ const POC_SCHEMA: AllowlistItem = {
 };
 const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
 
+/** An entry of the product's list for a table that is not there would be a stale one. */
+const PRODUCT_MIGRATIONS = ['packages/platform/migrations', 'packages/identity/migrations'].map(
+  (root) => resolve(repositoryRoot, root),
+);
+const PRODUCT_TABLES = ['app.membership', 'app.tenant'];
+
 type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 
 let scratch: ScratchDb;
@@ -27,7 +36,9 @@ let owner: Client;
 let roleClients: Record<'app_runtime' | 'app_auth', Client>;
 
 beforeAll(async () => {
-  scratch = await createScratchDatabase({ migrationRoots: [POC_MIGRATIONS] });
+  scratch = await createScratchDatabase({
+    migrationRoots: [...PRODUCT_MIGRATIONS, POC_MIGRATIONS],
+  });
   const connect = async (role: Parameters<ScratchDb['connect']>[0]) => {
     const client = await scratch.connect(role);
     clients.push(client);
@@ -43,7 +54,10 @@ afterAll(async () => {
 
 const tables = Object.values(TABLES);
 const audit = (allowlist: readonly AllowlistItem[] = POC_ALLOWLIST) =>
-  auditCatalog(owner, allowlist, { roleClients, minTenantTables: tables.length });
+  auditCatalog(owner, allowlist, {
+    roleClients,
+    minTenantTables: tables.length + MIN_TENANT_TABLES,
+  });
 
 /** Runs `change`, audits, and takes it back with `undo`. */
 async function broken(change: string, undo: string) {
@@ -61,7 +75,9 @@ describe('catalog audit of the PoC schema', () => {
   it('finds every table and no violation', async () => {
     const { tenantTables, violations } = await audit();
     expect(violations).toEqual([]);
-    expect(tenantTables.map((t) => `${t.schema}.${t.name}`).sort()).toEqual(tables.toSorted());
+    expect(tenantTables.map((t) => `${t.schema}.${t.name}`).sort()).toEqual(
+      [...tables, ...PRODUCT_TABLES].toSorted(),
+    );
   });
 
   it('is red without the entry for the schema', async () => {

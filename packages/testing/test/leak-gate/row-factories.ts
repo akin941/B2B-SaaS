@@ -1,9 +1,16 @@
 /**
- * The row factory of every tenant table. A task that adds a tenant table adds its factory here in
+ * The factories of every table the behaviour gate tries. A task that adds a tenant table adds its factory here in
  * the same change as the migration (src/leak-gate/README.md, "Satır fabrikaları").
  */
 import { randomUUID } from 'node:crypto';
-import { registerRowFactory, type Tx } from '../../src/leak-gate/rows.ts';
+import {
+  registerGlobalFactory,
+  registerPreLoginFactory,
+  registerRowFactory,
+  type Hands,
+  type SharedRows,
+  type Tx,
+} from '../../src/leak-gate/rows.ts';
 
 registerRowFactory('app.leak_sample', {
   row: () =>
@@ -28,4 +35,110 @@ registerRowFactory('app.leak_sample_child', {
     values: { id: randomUUID(), parent_id: await parent(tx, tenantId) },
     change: { column: 'parent_id', value: await parent(tx, tenantId) },
   }),
+});
+
+const tenantValues = () => ({
+  slug: `t-${randomUUID()}`,
+  ...{ name: 'before', locale: 'tr', base_currency: 'TRY' },
+});
+
+registerRowFactory('app.tenant', {
+  // A tenant ends by export and purge, never by a statement of its own; and it stays who it is.
+  denied: ['DELETE', 'MOVE'],
+  acrossTenants: ['slug'],
+  row: () =>
+    Promise.resolve({
+      values: tenantValues(),
+      // A value of its own each time: the suite changes the one row of a tenant again and again.
+      change: { column: 'name', value: `after ${randomUUID()}` },
+    }),
+});
+
+/** As the tenant itself, which may be there already. */
+async function ownTenant(tx: Tx, tenantId: string): Promise<void> {
+  const { slug, name, locale, base_currency } = tenantValues();
+  await tx.query(
+    `INSERT INTO app.tenant (id, slug, name, locale, base_currency) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT DO NOTHING`,
+    [tenantId, slug, name, locale, base_currency],
+  );
+}
+
+/** Only `app_auth` may write a person. */
+async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
+  const text = 'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3)';
+  await auth.query(text, [id, `${id}@example.test`, 'Someone']);
+  return id;
+}
+
+registerRowFactory('app.membership', {
+  // It ends by its status, and app_runtime may change little else.
+  denied: ['DELETE', 'MOVE'],
+  row: async (tx, tenantId, auth) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: { id: randomUUID(), user_id: await person(auth), type: 'internal', status: 'active' },
+      change: { column: 'status', value: 'inactive' },
+    };
+  },
+});
+
+async function join(hands: Hands, tenantId: string, userId: string): Promise<string> {
+  const id = randomUUID();
+  await hands.as(tenantId, async (tx) => {
+    await ownTenant(tx, tenantId);
+    await tx.query(
+      `INSERT INTO app.membership (tenant_id, id, user_id, type) VALUES ($1, $2, $3, 'internal')`,
+      [tenantId, id, userId],
+    );
+  });
+  return id;
+}
+
+registerGlobalFactory('app.app_user', {
+  key: 'id',
+  change: { column: 'status', value: 'disabled' },
+  // Of the first tenant alone, of both, of the second alone, and of none.
+  rows: async (hands, [a, b]) => {
+    const [first, both, second, nobody] = [
+      await person(hands.auth),
+      await person(hands.auth),
+      await person(hands.auth),
+      await person(hands.auth),
+    ];
+    for (const id of [first, both]) await join(hands, a, id);
+    for (const id of [both, second]) await join(hands, b, id);
+    const visible = new Map([
+      [a, [first, both]],
+      [b, [both, second]],
+    ]);
+    return { visible, all: [first, both, second, nobody] };
+  },
+});
+
+/** Each person in a tenant of their own and in one they share; and a tenant neither is in. */
+async function members(hands: Hands, people: readonly [string, string]) {
+  const [own, shared, other, foreign] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [x, y] = people;
+  for (const id of people) await person(hands.auth, id);
+  const memberships = {
+    [x]: [await join(hands, own, x), await join(hands, shared, x)],
+    [y]: [await join(hands, shared, y), await join(hands, other, y)],
+  };
+  const stranger = await join(hands, foreign, await person(hands.auth));
+  const tenants = { [x]: [own, shared], [y]: [shared, other] };
+  const shares = (of: Record<string, string[]>, rest: string): SharedRows => ({
+    visible: new Map(Object.entries(of)),
+    all: [...new Set([...Object.values(of).flat(), rest])],
+  });
+  return { memberships: shares(memberships, stranger), tenants: shares(tenants, foreign) };
+}
+
+registerPreLoginFactory('app.membership', {
+  key: 'id',
+  rows: async (hands, people) => (await members(hands, people)).memberships,
+});
+registerPreLoginFactory('app.tenant', {
+  key: 'id',
+  rows: async (hands, people) => (await members(hands, people)).tenants,
 });

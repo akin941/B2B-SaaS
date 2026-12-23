@@ -51,6 +51,7 @@ const DRIVER: [title: string, rule: string, code: string][] = [
 const CONTEXT: [title: string, code: string][] = [
   ['set_config', inTx('return sql`SELECT set_config(${v}, ${v}, false)`.execute(tx);')],
   ['the tenant setting', "export const name = 'app.tenant_id';\n"],
+  ['the user setting', "export const name = 'app.user_id';\n"],
   ['the tenant setting in a template', 'export const name = `current app.tenant_id`;\n'],
   ['SET LOCAL', inTx('return sql`SET LOCAL statement_timeout = 1`.execute(tx);')],
   ['SET LOCAL over two lines', "export const text = 'SET\\n  LOCAL x = 1';\n"],
@@ -132,6 +133,14 @@ const PASSED_ON: [title: string, code: string][] = [
     'another name on import',
     "import { createDb as c } from '@aibos/db/bootstrap';\nexport const make = c;\n",
   ],
+  [
+    'the pre-login database under another name',
+    "import { createAuthDb as c } from '@aibos/db/bootstrap';\nexport const make = c;\n",
+  ],
+  [
+    'the pre-login database exported',
+    "import { createAuthDb } from '@aibos/db/bootstrap';\nexport { createAuthDb };\n",
+  ],
   ['the namespace', "import * as b from '@aibos/db/bootstrap';\nexport const x = b;\n"],
   ['import()', "export const load = () => import('@aibos/db/bootstrap');\n"],
 ];
@@ -188,6 +197,19 @@ export const f = async (config: DbConfig, input: TenantContextInput) =>
   ['a sentence', "export const label = 'Set role for the session';\n"],
 ];
 
+/** What works before a tenant is chosen; only identity and the server do. */
+const PRE_LOGIN: [title: string, code: string][] = [
+  [
+    'opening it',
+    `import { createAuthDb, type DbConfig } from '@aibos/db/bootstrap';
+export const f = async (config: DbConfig) => (await createAuthDb(config)).close();\n`,
+  ],
+  ...['AuthDb', 'AuthTx'].map((name): [string, string] => [
+    `the type ${name}`,
+    `import type { ${name} } from '@aibos/db/bootstrap';\nexport type T = ${name}[];\n`,
+  ]),
+];
+
 const files = new Map<string, string>();
 const add = (file: string, content: string): string => {
   files.set(file, content);
@@ -227,6 +249,44 @@ const green = USERS.flatMap((place) => {
   );
   return GREEN.map(([title], i) => [title, place, paths[i] ?? ''] as const);
 });
+const preLogin = [
+  ...[
+    'packages/platform/src',
+    'packages/events/src',
+    'modules/crm/src',
+    'packages/organization/src',
+  ].map((place) => [place, false] as const),
+  ...['packages/identity/src', 'apps/server/src', 'packages/testing/src'].map(
+    (place) => [place, true] as const,
+  ),
+].flatMap(([place, allowed]) => {
+  const paths = cases(
+    place,
+    'pre-login',
+    PRE_LOGIN.map(([, code]) => code),
+  );
+  return PRE_LOGIN.map(([title], i) => ({ title, place, allowed, file: paths[i] ?? '' }));
+});
+preLogin.push({
+  title: 'opening it',
+  place: 'a test file',
+  allowed: true,
+  file: add('packages/platform/src/open.db.test.ts', PRE_LOGIN[0]?.[1] ?? ''),
+});
+const CASE = "export const f = (s: string) => s.toLocaleLowerCase('en');\n";
+const localeCase = [
+  add('packages/identity/src/case.ts', CASE),
+  add('packages/identity/src/upper.ts', CASE.replace('Lower', 'Upper')),
+  add(
+    'packages/identity/src/taken.ts',
+    "const { toLocaleLowerCase: f } = 'x';\nexport const g = f;\n",
+  ),
+];
+const plainCase = add(
+  'packages/identity/src/plain.ts',
+  CASE.replace("toLocaleLowerCase('en')", 'toLowerCase()'),
+);
+const testedSetting = add('packages/platform/src/setting.test.ts', CONTEXT[0]?.[1] ?? '');
 const ownFiles = [
   add('packages/db/src/own.ts', DRIVER.map(([, , code]) => code)[0] ?? ''),
   add('packages/db/src/setting.ts', CONTEXT[0]?.[1] ?? ''),
@@ -256,7 +316,24 @@ describe('the tenant gate', () => {
     expect(found?.filter((rule) => [IMPORTS, SYNTAX, 'fatal'].includes(rule))).toEqual([]);
   });
 
+  it.each(preLogin)(
+    'keeps the pre-login role to those that need it: $title in $place, allowed: $allowed',
+    ({ allowed, file }) => {
+      const found = messages.get(file);
+      expect(found).toBeDefined();
+      expect(found).not.toContain('fatal');
+      expect(found?.includes(SYNTAX)).toBe(!allowed);
+    },
+  );
+
+  // On a Turkish system it would make another address of the same letters.
+  it.each(localeCase)('rejects a change of case that follows the locale: %s', (file) => {
+    expect(messages.get(file)).toContain('no-restricted-properties');
+    expect(messages.get(plainCase)).not.toContain('no-restricted-properties');
+  });
+
   it('applies to the tests of a module and to CommonJS', () => {
+    expect(messages.get(testedSetting)).toContain(SYNTAX);
     expect(messages.get(inTest)).toContain(SYNTAX);
     expect(messages.get(commonJs)).toContain(SYNTAX);
   });

@@ -6,7 +6,7 @@ import { newId } from '@aibos/contracts';
 import { sql } from 'kysely';
 import type { TenantTx } from '../../src/index.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { contextOf, openDb, visibleTenants } from '../gate.ts';
+import { contextOf, newUserId, openAuthDb, openDb, visibleTenants } from '../gate.ts';
 
 const [what = '', name = ''] = process.argv.slice(2);
 const db = await openDb({ name } as Parameters<typeof openDb>[0]);
@@ -68,6 +68,26 @@ const misused = () =>
     return Promise.resolve();
   });
 
+/** The same mistakes in a transaction of the pre-login role: it shares the listener. */
+const preLogin = async () => {
+  const people = await openAuthDb({ name } as Parameters<typeof openAuthDb>[0]);
+  const failing = () =>
+    people.withUserTx(newUserId(), async (tx) => {
+      const query = sql`SELECT 1 / 0`.execute(tx);
+      void (what === 'pre-login'
+        ? query
+        : query.catch(() => {
+            throw new Error('it was translated');
+          }));
+      await sleep(100);
+    });
+  try {
+    await failing();
+  } finally {
+    await people.close();
+  }
+};
+
 const report = (call: Promise<unknown>) =>
   call.then(
     () => 'resolved',
@@ -85,6 +105,8 @@ if (what === 'translated' || what === 'hidden') {
   console.log(await report(translated()));
 } else if (['misused', 'translated-late', 'untranslated-late'].includes(what)) {
   console.log(await report(misused()));
+} else if (what.startsWith('pre-login')) {
+  console.log(await report(preLogin()));
 } else if (what === 'outrun') {
   console.log(await report(outrun()));
 } else if (what === 'other') {

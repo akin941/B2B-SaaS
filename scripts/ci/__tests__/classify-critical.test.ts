@@ -51,6 +51,10 @@ describe('classify-critical', () => {
     ['packages/testing/test/leak-gate/gate.db.test.ts', 'packages/testing/test/leak-gate/**'],
     ['packages/testing/vitest.leak.config.ts', 'packages/testing/vitest.leak.config.ts'],
     ['apps/server/src/index.ts', 'apps/server/**'],
+    // The guard, the composition root and the route contract.
+    ['apps/server/src/http/guard.ts', 'apps/server/**'],
+    ['apps/server/src/main.ts', 'apps/server/**'],
+    ['packages/registry/src/route.ts', 'packages/registry/**'],
     ['infra/main.tf', 'infra/**'],
     ['Dockerfile', '**/Dockerfile*'],
     ['apps/web/Dockerfile.dev', '**/Dockerfile*'],

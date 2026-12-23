@@ -2,7 +2,9 @@
 # The CI database job: the database gate step against a throwaway Compose project, with the
 # container logs on failure and a teardown always. A trap, so the workflow needs no conditional
 # step. Refuses any project not ending in -ci, because the teardown deletes the volume.
-# Usage: db-integration.sh [--no-gate] [pnpm script...]
+# Usage: db-integration.sh [db-tests|db-leak|db-check|--no-gate] [pnpm script...]
+# The first argument names one part of the database step (a CI job each); without it the whole step
+# runs.
 # The scripts run after the gate step, while the database is up. With --no-gate the database is
 # only started: for a script that runs the database tests itself.
 set -euo pipefail
@@ -27,12 +29,20 @@ finish() {
 }
 trap finish EXIT
 
-if [ "${1:-}" = --no-gate ]; then
+case "${1:-}" in
+--no-gate)
   shift
   scripts/dev/db up
-else
+  ;;
+db-tests | db-leak | db-check)
+  step=$1
+  shift
+  bash scripts/ci/gate.sh "$step"
+  ;;
+*)
   bash scripts/ci/gate.sh db
-fi
+  ;;
+esac
 for script in "$@"; do
   pnpm run "$script"
 done

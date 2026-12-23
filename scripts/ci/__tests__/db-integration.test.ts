@@ -92,6 +92,29 @@ describe('db-integration.sh', () => {
     expect(result.calls).toEqual(['gate db', 'pnpm run test:leak', 'db logs', 'db reset']);
   });
 
+  const PARTS = ['db-tests', 'db-leak', 'db-check'];
+
+  it.each(PARTS)(
+    'runs only the part %s of the gate step when it is named, and tears down',
+    (part) => {
+      const result = integration({}, [part]);
+      expect(result.status).toBe(0);
+      expect(result.calls).toEqual([`gate ${part}`, 'db reset']);
+    },
+  );
+
+  it.each(PARTS)('is red when the part %s fails, with the logs and the teardown', (part) => {
+    const result = integration({ GATE_EXIT: '1' }, [part]);
+    expect(result.status).toBe(1);
+    expect(result.calls).toEqual([`gate ${part}`, 'db logs', 'db reset']);
+  });
+
+  it('refuses a part on a developer project', () => {
+    const result = integration({ COMPOSE_PROJECT_NAME: 'aibos-dev' }, ['db-leak']);
+    expect(result.status).toBe(2);
+    expect(result.calls).toEqual([]);
+  });
+
   it('only starts the database with --no-gate', () => {
     const result = integration({}, ['--no-gate', 'test:unstable']);
     expect(result.status).toBe(0);

@@ -1,4 +1,5 @@
-import dns, { lookup as namedLookup } from 'node:dns';
+import dns, { lookup as namedLookup, resolve4 } from 'node:dns';
+import { lookup as namedPromiseLookup } from 'node:dns/promises';
 import { createServer, get, Agent } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { connect as connectTls } from 'node:tls';
@@ -81,6 +82,14 @@ describe('assertNoProviderEgress', () => {
     assertNoProviderEgress().release();
     await failureOf(connect({ host: 'api.anthropic.com', port: 443, lookup }));
     expect(asked).toEqual(['api.anthropic.com']);
+  });
+
+  it('says so when it is released a second time', () => {
+    const guard = assertNoProviderEgress();
+    guard.release();
+    expect(() => {
+      guard.release();
+    }).toThrow('already released');
   });
 
   it('is released in reverse order', () => {
@@ -206,6 +215,46 @@ describe('a DNS lookup of a provider host', () => {
     expect(() => {
       guard.release();
     }).toThrow('localhost');
+  });
+
+  // Routes the guard cannot stop. Each query fails, as `.invalid` does, and is still counted.
+  it.each<[string, () => Promise<unknown>]>([
+    [
+      'a lookup imported by name from node:dns/promises',
+      () => namedPromiseLookup('provider.invalid'),
+    ],
+    [
+      'a lookup of node:dns imported after the guard',
+      async () => {
+        const later = await import('node:dns');
+        return new Promise((resolve) => {
+          later.lookup('provider.invalid', resolve);
+        });
+      },
+    ],
+    [
+      'resolve4 imported by name',
+      () =>
+        new Promise((resolve) => {
+          resolve4('provider.invalid', resolve);
+        }),
+    ],
+    ['a resolver of its own', () => new dns.promises.Resolver().resolve4('provider.invalid')],
+  ])('by %s fails the test', async (_title, look) => {
+    const guard = assertNoProviderEgress({ extraHosts });
+    await look().catch(() => undefined);
+    expect(() => {
+      guard.release();
+    }).toThrow('provider.invalid');
+  });
+
+  it('that has not returned at release() fails the test', async () => {
+    const guard = assertNoProviderEgress({ extraHosts });
+    const pending = namedPromiseLookup('provider.invalid').catch(() => undefined);
+    expect(() => {
+      guard.release();
+    }).toThrow('provider.invalid');
+    await pending;
   });
 
   it('lets another name through', async () => {

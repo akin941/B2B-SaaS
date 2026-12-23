@@ -1,7 +1,7 @@
+import { createHook } from 'node:async_hooks';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import dns from 'node:dns';
 import { Socket } from 'node:net';
-import { PerformanceObserver } from 'node:perf_hooks';
 
 /** Hosts of model providers; a subdomain counts as the host. */
 const PROVIDER_HOSTS = [
@@ -94,9 +94,12 @@ function freshDispatcher(): () => void {
  * - `fetch` on the default dispatcher: it gets a new one, so no connection from before is reused;
  * - `http.request` and `https.request`, with any agent, also over a connection kept alive from
  *   before: stopped when the request is made;
- * - `dns.lookup` and `dns.promises.lookup` of a listed host: stopped. Another successful DNS query
- *   of a listed host (`resolve*`, or a `lookup` imported by name before the guard) is seen
- *   afterwards and fails `release()`.
+ * - DNS, stopped: `lookup` called as a property of the default export of `node:dns` or
+ *   `node:dns/promises` (`dns.lookup`, `dns.promises.lookup`);
+ * - DNS, NOT stopped but failing `release()`, whether or not the query succeeds: every other
+ *   `lookup` or `resolve*` of a listed host, so one imported by name (before or after the guard),
+ *   one read off the namespace of `import('node:dns')`, any `resolve*`, and any `Resolver`. The
+ *   query itself goes to the system's resolver. Reverse lookups of an address are not looked at.
  *
  * Not covered: child processes (arm A's is restricted in P-06) and worker threads; a host that is
  * not listed, a provider's IP address among them; a connection through an HTTP proxy, which names
@@ -164,32 +167,33 @@ export function assertNoProviderEgress(
       return Promise.reject(stopped(host));
     },
   });
-  // What got past the two above: successful queries, under `hostname` or `host`.
-  const seen = (entries: readonly { toJSON(): unknown }[]) => {
-    for (const entry of entries) {
-      const { detail } = entry as { detail?: { hostname?: unknown; host?: unknown } };
-      const host = detail?.hostname ?? detail?.host;
-      if (typeof host === 'string' && listed(host)) contacted.add(host);
-    }
-  };
-  const observer = new PerformanceObserver((list) => {
-    seen(list.getEntries());
-  });
-  observer.observe({ entryTypes: ['dns'] });
+  // Every DNS request of this thread, by whatever binding it was made and whether or not it
+  // succeeds. Node sets `hostname` on the request object after creating it, so it is read later.
+  const queries: { hostname?: unknown }[] = [];
+  const hook = createHook({
+    init(_id, type, _trigger, resource) {
+      if (type === 'GETADDRINFOREQWRAP' || type === 'QUERYWRAP') queries.push(resource);
+    },
+  }).enable();
 
+  let released = false;
   return {
     connections: () => [...hosts],
     release() {
+      if (released) throw new Error('The guard is already released');
       if (Reflect.get(Socket.prototype, 'connect') !== intercept) {
         throw new Error('The guard is not the one in place: release guards in reverse order');
       }
+      released = true;
       Reflect.set(Socket.prototype, 'connect', original);
       restoreDispatcher();
       unsubscribe('http.client.request.created', onRequest);
       dns.lookup = lookup;
       dns.promises.lookup = lookupPromise;
-      seen(observer.takeRecords());
-      observer.disconnect();
+      hook.disable();
+      for (const { hostname } of queries) {
+        if (typeof hostname === 'string' && listed(hostname)) contacted.add(hostname);
+      }
       if (contacted.size > 0) {
         throw new ProviderEgressError(`Provider hosts contacted: ${[...contacted].join(', ')}`);
       }

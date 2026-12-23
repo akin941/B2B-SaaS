@@ -785,8 +785,10 @@ describe('boundary check', { timeout: BOUNDARY_TIMEOUT_MS }, () => {
     const run = spawnSync(
       join(root, 'node_modules/.bin/depcruise'),
       ['--config', '.dependency-cruiser.cjs', '--output-type', 'json', '.'],
-      { cwd: scratch, encoding: 'utf8' },
+      // The graph grows with the repository and has passed the megabyte Node reads by default.
+      { cwd: scratch, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
+    expect({ status: run.status, error: run.error }).toEqual({ status: 0, error: undefined });
     const { modules } = JSON.parse(run.stdout) as { modules: { source: string }[] };
     const sources = new Set(modules.map((m) => m.source));
     // Every directory the workspace globs name, so that a new package is covered by itself.

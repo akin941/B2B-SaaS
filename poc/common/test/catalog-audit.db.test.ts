@@ -10,7 +10,7 @@ import {
   type AllowlistItem,
 } from '../../../packages/testing/src/leak-gate/allowlist.ts';
 import { auditCatalog } from '../../../packages/testing/src/leak-gate/catalog.ts';
-import { TABLES } from '../src/tables.ts';
+import { EXECUTOR_TABLES, TABLES } from '../src/tables.ts';
 import { POC_MIGRATIONS } from '../src/world.ts';
 
 /** The one thing the product list does not know: the schema itself. No table is exempted. */
@@ -52,7 +52,7 @@ afterAll(async () => {
   await scratch.drop();
 });
 
-const tables = Object.values(TABLES);
+const tables = [...Object.values(TABLES), ...EXECUTOR_TABLES];
 const audit = (allowlist: readonly AllowlistItem[] = POC_ALLOWLIST) =>
   auditCatalog(owner, allowlist, {
     roleClients,

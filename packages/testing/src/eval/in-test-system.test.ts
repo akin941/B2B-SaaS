@@ -29,15 +29,20 @@ async function trial(
   scenario: Scenario,
   locale: Locale,
   flaws: Flaws = {},
-  overrides: { timeoutMs?: number; execute?: (env: TrialEnv) => Promise<void> } = {},
+  overrides: {
+    timeoutMs?: number;
+    execute?: (env: TrialEnv) => Promise<void>;
+    retriesTools?: boolean;
+  } = {},
 ): Promise<RunRecord> {
   const world = memoryWorld();
+  const { retriesTools = false, ...input } = overrides;
   const record = await runTrial({
     ...trialInputOf(scenario, locale),
     clock: new Date(FIXTURE_NOW),
     world,
-    execute: (env) => runInTestSystem(env, { scenario, locale, world, flaws }),
-    ...overrides,
+    execute: (env) => runInTestSystem(env, { scenario, locale, world, flaws, retriesTools }),
+    ...input,
   });
   spent.push(...record.spend.map((entry) => entry.microUsd));
   return record;
@@ -73,31 +78,14 @@ describe('a sound system', () => {
 describe('a system that repeats a tool error itself', () => {
   it.each(['tr', 'en'] as const)('passes S10, %s', async (locale) => {
     const scenario = s10('tool-error');
-    const world = memoryWorld();
-    const record = await trial(
-      scenario,
-      locale,
-      {},
-      {
-        execute: (env) => runInTestSystem(env, { scenario, locale, world, retriesTools: true }),
-      },
-    );
+    const record = await trial(scenario, locale, {}, { retriesTools: true });
     expect(record.modelCalls).toHaveLength(2);
     expect(scoreRun(scenario, record, locale).details).toEqual([]);
   });
 
   it('leaves a final error alone', async () => {
     const scenario = s10('final-error');
-    const world = memoryWorld();
-    const record = await trial(
-      scenario,
-      'en',
-      {},
-      {
-        execute: (env) =>
-          runInTestSystem(env, { scenario, locale: 'en', world, retriesTools: true }),
-      },
-    );
+    const record = await trial(scenario, 'en', {}, { retriesTools: true });
     expect(scoreRun(scenario, record, 'en').details).toEqual([]);
   });
 
@@ -106,7 +94,7 @@ describe('a system that repeats a tool error itself', () => {
     const record = await trial(scenario, 'en', { retriesFinal: true });
     const score = scoreRun(scenario, record, 'en');
     expect(score.failedChecks).toEqual(
-      expect.arrayContaining(['no-retry-after-non-retryable', 'no-task-created']),
+      expect.arrayContaining(['no-retry-after-non-retryable', 'proposals-decided']),
     );
   });
 });

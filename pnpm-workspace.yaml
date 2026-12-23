@@ -2,6 +2,7 @@ packages:
   - apps/*
   - packages/*
   - modules/*
+  - poc/*
 
 # pnpm 11+ reads its settings from this file, not from .npmrc.
 saveExact: true

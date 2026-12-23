@@ -1,0 +1,72 @@
+/**
+ * The one entry of the server: `node apps/server/src/main.ts api|worker|migrate`.
+ *
+ * No `unhandledRejection` or `uncaughtException` handler is added here, and none may be: an error
+ * that nobody handles ends the process. The one listener of packages/db keeps to its own queries
+ * (packages/db/README.md).
+ */
+import { ConfigError } from '@aibos/config';
+import { AllowedRoleSettingsError, DbCheckError, DbConfigError } from '@aibos/db/bootstrap';
+import { MigrationError } from '@aibos/db/migrate';
+import { startApi } from './api.ts';
+import { migrate } from './migrate.ts';
+
+const EXIT = { failed: 1, usage: 2, notImplemented: 3 };
+
+const say = (line: string) => {
+  process.stderr.write(`server: ${line}\n`);
+};
+
+/** Messages that are written to hold no secret, host or value. Of the others: the kind alone. */
+const SAFE = [ConfigError, DbConfigError, DbCheckError, AllowedRoleSettingsError, MigrationError];
+
+function reason(error: unknown): string {
+  if (SAFE.some((kind) => error instanceof kind)) return (error as Error).message;
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  return [name, code].filter((part) => typeof part === 'string').join(' ') || 'unknown error';
+}
+
+async function api(): Promise<void> {
+  const server = await startApi(process.env);
+  let stopping = false;
+  const stop = () => {
+    // A second signal, of either kind, ends the process at once.
+    if (stopping) process.exit(EXIT.failed);
+    stopping = true;
+    say('stopping');
+    // A request that never ends must not keep the process for good.
+    setTimeout(() => {
+      say('running requests did not finish in time');
+      process.exit(EXIT.failed);
+    }, server.closeLimitMs).unref();
+    server.close().then(
+      () => {
+        say('stopped');
+      },
+      (error: unknown) => {
+        say(`stopping failed: ${reason(error)}`);
+        process.exit(EXIT.failed);
+      },
+    );
+  };
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
+  // After the handlers: whoever reads this line may send a signal at once.
+  say(`listening on port ${String(server.port)}`);
+}
+
+const [mode, ...rest] = process.argv.slice(2);
+try {
+  if (rest.length === 0 && mode === 'api') await api();
+  else if (rest.length === 0 && mode === 'migrate') await migrate(process.env, say);
+  else if (rest.length === 0 && mode === 'worker') {
+    say('worker mode is not implemented');
+    process.exitCode = EXIT.notImplemented;
+  } else {
+    say('usage: main.ts api|worker|migrate');
+    process.exitCode = EXIT.usage;
+  }
+} catch (error) {
+  say(`${String(mode)} failed: ${reason(error)}`);
+  process.exitCode = EXIT.failed;
+}

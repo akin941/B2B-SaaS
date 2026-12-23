@@ -22,6 +22,15 @@ const SELECTORS = [
   // Another name for the global object would hide a member from the selectors above.
   "VariableDeclarator[id.type='Identifier'][init.name=/^(globalThis|self|window)$/]",
 ];
+// A server of its own would be one without the guard: packages/registry/README.md.
+const SERVER =
+  'Only apps/server/src/http/server.ts makes a server: declare a route with defineRoute.';
+const SERVER_MODULE = String.raw`/^(fastify(\/.*)?|(node:)?(http|https|http2|net|tls))$/`;
+const SERVER_SELECTORS = [
+  `ImportExpression[source.value=${SERVER_MODULE}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${SERVER_MODULE}]`,
+];
+
 // In CommonJS `require` and `module` are the loader itself: every use but the plain one is refused.
 const COMMONJS_SELECTORS = [
   // require: only called directly, with a string literal.
@@ -118,28 +127,30 @@ const WITH_PRE_LOGIN = [
 /** Later blocks replace the whole rule, so each one lists everything that applies to its files. */
 const syntax = (extensions, selectors) => {
   const files = [`{apps,packages,modules}/**/*.{${extensions}}`];
+  // What a file loads is restricted in poc/ as well; the database restrictions are not.
+  const loading = [`{apps,packages,modules,poc}/**/*.{${extensions}}`];
   const loads = messages(selectors, UNSEEN);
   const driver = [
     ...messages(DRIVER_SELECTORS, DRIVER),
     ...messages(BOOTSTRAP_SELECTORS, BOOTSTRAP),
+    ...messages(SERVER_SELECTORS, SERVER),
   ];
   const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
-  const block = (ignores, ...restrictions) => ({
-    files,
+  const block = (ignores, restrictions, where = files) => ({
+    files: where,
     ignores,
     rules: { 'no-restricted-syntax': ['error', ...restrictions] },
   });
   return [
-    block([], ...loads),
-    block(DATABASE, ...loads, ...driver),
-    block(DATABASE_AND_GATE, ...loads, ...driver, ...gate),
-    block(
-      WITH_PRE_LOGIN,
+    block([], loads, loading),
+    block(DATABASE, [...loads, ...driver]),
+    block(DATABASE_AND_GATE, [...loads, ...driver, ...gate]),
+    block(WITH_PRE_LOGIN, [
       ...loads,
       ...driver,
       ...gate,
       ...messages(PRE_LOGIN_SELECTORS, PRE_LOGIN),
-    ),
+    ]),
   ];
 };
 const driverImports = {
@@ -165,22 +176,19 @@ const driverImports = {
     ],
   },
 };
+const loaderImports = (names) => [
+  'error',
+  { paths: names.map((name) => ({ name, message: UNSEEN })) },
+];
+const LOADER_NAMES = LOADERS.flatMap((name) => [name, `node:${name}`]);
 const runtimeLoads = {
-  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  files: ['{apps,packages,modules,poc}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   // No eslint comment can switch a rule off here: the restrictions would be worth nothing.
   linterOptions: { noInlineConfig: true },
   rules: {
     'no-eval': 'error',
     'no-new-func': 'error',
-    'no-restricted-imports': [
-      'error',
-      {
-        paths: LOADERS.flatMap((name) => [name, `node:${name}`]).map((name) => ({
-          name,
-          message: UNSEEN,
-        })),
-      },
-    ],
+    'no-restricted-imports': loaderImports(LOADER_NAMES),
     // Only the global: a class named Worker from a job library is an ordinary class.
     // node:worker_threads is refused by no-restricted-imports.
     'no-restricted-globals': [
@@ -205,6 +213,52 @@ const localeCase = {
     ],
   },
 };
+// The one exception of poc/: this test runs `pnpm db:migrate` as a user would.
+const pocMigrateTest = {
+  files: ['poc/common/test/migrate.db.test.ts'],
+  rules: {
+    'no-restricted-imports': loaderImports(
+      LOADER_NAMES.filter((name) => name !== 'node:child_process'),
+    ),
+  },
+};
+/** The loaders, and the modules that can listen: one rule, so one list of both. */
+const serverImports = {
+  files: ['{apps/server,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  // Tests make servers to test with: the `test` directory of a package, not any directory of that
+  // name, which production code could import.
+  ignores: [
+    'apps/server/src/http/server.ts',
+    '{apps/*,packages/*,modules/*}/test/**',
+    '**/*.test.ts',
+  ],
+  rules: {
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          ...LOADER_NAMES.map((name) => ({ name, message: UNSEEN })),
+          ...['fastify', 'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2'].map(
+            (name) => ({ name, message: SERVER }),
+          ),
+          // What only tells addresses apart and connects stays.
+          ...['net', 'node:net'].map((name) => ({
+            name,
+            allowImportNames: ['isIP', 'BlockList', 'Socket', 'connect', 'AddressInfo'],
+            message: SERVER,
+          })),
+          ...['tls', 'node:tls'].map((name) => ({
+            name,
+            allowImportNames: ['connect', 'TLSSocket', 'rootCertificates'],
+            message: SERVER,
+          })),
+        ],
+        // A file of the package is the package.
+        patterns: [{ regex: '^fastify/', message: SERVER }],
+      },
+    ],
+  },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -212,8 +266,8 @@ export default defineConfig(
     // Generated output only: a source folder named coverage or .turbo is still linted.
     'coverage/',
     '.turbo/',
-    '{apps,packages,modules}/*/coverage/',
-    '{apps,packages,modules}/*/.turbo/',
+    '{apps,packages,modules,poc}/*/coverage/',
+    '{apps,packages,modules,poc}/*/.turbo/',
     '.superpowers',
   ]),
   js.configs.recommended,
@@ -236,8 +290,10 @@ export default defineConfig(
     rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   runtimeLoads,
+  pocMigrateTest,
   driverImports,
   localeCase,
+  serverImports,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

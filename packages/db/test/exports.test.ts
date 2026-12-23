@@ -47,6 +47,7 @@ describe('the exports', () => {
   it('of @aibos/db/bootstrap', () => {
     const values = [
       ...['AllowedRoleSettingsError', 'DbCheckError', 'DbConfigError', 'RuntimeRoleError'],
+      'POOL_WAIT_MS',
       ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'issueTenantContext'],
     ];
     const types = [

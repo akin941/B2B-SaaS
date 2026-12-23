@@ -11,4 +11,6 @@ pnpm-lock.yaml
 /packages/*/coverage
 /modules/*/.turbo
 /modules/*/coverage
+/poc/*/.turbo
+/poc/*/coverage
 dist

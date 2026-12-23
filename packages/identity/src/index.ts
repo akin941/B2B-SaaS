@@ -18,3 +18,9 @@ export {
   type User,
   type UserStatus,
 } from './users.ts';
+export type {
+  ResolvedSession,
+  SessionRequest,
+  SessionResolver,
+  TenantContextResolver,
+} from './session.ts';

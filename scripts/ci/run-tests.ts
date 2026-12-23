@@ -24,7 +24,7 @@ import { DATABASE_SCRIPTS, OUTCOME, readReport, type SuiteOutcome } from './test
 
 /** Under dist/, which git ignores; every package writes its own. */
 const REPORT = 'dist/vitest-report.json';
-const REPORTS = [REPORT, `{apps,packages,modules}/*/${REPORT}`];
+const REPORTS = [REPORT, `{apps,packages,modules,poc}/*/${REPORT}`];
 const REPORTER = ['--reporter=default', '--reporter=json', `--outputFile.json=${REPORT}`];
 
 interface Command {

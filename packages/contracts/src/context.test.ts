@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   Actor,
   AppError,
+  ErrorBody,
   ErrorCode,
   MembershipId,
   newId,
@@ -102,6 +103,7 @@ describe('AppError', () => {
       'VERSION_CONFLICT',
       'IDEMPOTENCY_MISMATCH',
       'RATE_LIMITED',
+      'UNAVAILABLE',
       'INTERNAL',
     ]);
   });
@@ -112,5 +114,23 @@ describe('AppError', () => {
     expect(error).toMatchObject({ code: 'CONFLICT', params: { field: 'code' } });
     expect(error.message).toBe('CONFLICT');
     expect(new AppError('NOT_FOUND').params).toBeUndefined();
+  });
+});
+
+describe('the error body', () => {
+  const body = { error: { code: 'NOT_FOUND', requestId: newId() } };
+
+  it('has a code, a request id and optional parameters', () => {
+    expect(ErrorBody.parse(body)).toEqual(body);
+    const withParams = { error: { ...body.error, params: { fields: 'body.name' } } };
+    expect(ErrorBody.parse(withParams)).toEqual(withParams);
+  });
+
+  it.each<[string, object]>([
+    ['a message', { error: { ...body.error, message: 'text' } }],
+    ['a stack beside the error', { ...body, stack: 'at x' }],
+    ['an unknown code', { error: { ...body.error, code: 'BOOM' } }],
+  ])('refuses %s', (_, value) => {
+    expect(ErrorBody.safeParse(value).success).toBe(false);
   });
 });

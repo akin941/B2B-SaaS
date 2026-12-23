@@ -91,6 +91,10 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 
 Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir davranış isteyen kendi dinleyicisini ekler. Paketin iki kopyası yüklense de tek dinleyici çalışır. Tablo `scripts/ci/__tests__/start-up.db.test.ts` ile sabittir.
 
+## Hazır olma (`ping()`)
+
+`/health/ready` için: tenant yoktur, bu yüzden `withTenantTx` kullanılamaz. `ping()` havuzdan, rol denetimi güncel bir bağlantı alır ve tek sabit deyimi (`SELECT 1`) çalıştırır. Girdi almaz, veri döndürmez, havuzu dışa vermez. Bağlantı alınamazsa, rol denetimi başarısızsa (bir bağlantıdaki başarısızlık hepsini yeniden denetletir) veya `Db` kapalıysa `DbCheckError` ile reddeder; hangi türden olursa olsun açık bir transaction içinde `TenantTxRefusedError` verir. `AuthDb` aynı `ping()`'i taşır: iki havuzu olan süreç ikisi de cevap verince hazırdır. Bağlantı bekleme süresi iki kapıda da `POOL_WAIT_MS`'dir. `ping()` bütünüyle en geç 5 sn içinde sonuçlanır. Rol denetiminin her deyiminin de 5 sn sürücü sınırı vardır (`withTenantTx` aynı denetimi bekler); cevap vermeyen bağlantı havuza dönmez, atılır.
+
 ## Tenant bağlamı
 
 `issueTenantContext(db, input)` girdiyi doğrular, dondurulmuş bir nesne döndürür ve onu **o `Db` için** kaydeder. `withTenantTx` yalnız bu nesnenin kendisini kabul eder; aynı alanları taşıyan düz nesne, kopya, proxy veya başka bir `Db` için verilmiş bağlam, bağlantı alınmadan `TenantContextError` ile reddedilir. Girdi yalnız veritabanında yeni doğrulanmış bir üyelikten ya da doğrulanmış bir iş zarfından gelir; istek gövdesinden, başlıktan veya araç argümanından asla. **İnceleme konusu:** `issueTenantContext`'i çağıranı adına çağıran bir sarmalayıcı fonksiyonu hiçbir kapı yakalamaz. Bağlamı yalnız composition root ve üyelik denetimi verir.

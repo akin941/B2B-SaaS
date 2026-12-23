@@ -42,6 +42,10 @@ class TenantDb implements Db {
     return this.#runner.run(opening(ctx.tenantId, actorId(ctx.actor)), fn);
   }
 
+  async ping(): Promise<void> {
+    await this.#runner.ping();
+  }
+
   async close(): Promise<void> {
     await this.#runner.close();
   }

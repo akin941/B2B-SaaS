@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Secret } from '@aibos/config';
 import type { Transaction } from 'kysely';
 import type pg from 'pg';
-import { DbCheckError } from './checks.ts';
+import { connectionFailure, DbCheckError } from './checks.ts';
 import { Connections } from './connections.ts';
 import {
   NestedTenantTxError,
@@ -58,6 +58,7 @@ export class DbConfigError extends Error {
   override readonly name = 'DbConfigError';
 }
 
+const PING_TIMEOUT_MS = 5_000;
 const MAX_POOL_SIZE = 100;
 const MAX_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_STATEMENT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -306,6 +307,43 @@ export class Runner {
       if (command !== 'COMMIT') throw new TenantTxAbortedError('Nothing was committed');
       session.committed();
       return result;
+    } finally {
+      this.#connections.release(client, reusable);
+    }
+  }
+
+  async ping(): Promise<void> {
+    // A second connection while one is held: the pool could wait for itself.
+    if (openTransaction()) {
+      throw new TenantTxRefusedError('ping() inside an open transaction');
+    }
+    const { promise: late, reject } = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      reject(new DbCheckError('connection', 'ping did not finish in time'));
+    }, PING_TIMEOUT_MS);
+    // As a whole: the wait for a connection and its check count too. What comes later still
+    // returns its connection, and the race has already heard its failure.
+    try {
+      await Promise.race([this.#answered(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #answered(): Promise<void> {
+    // The same way as a transaction, so a failed role check shows here too.
+    const client = await this.#connections.acquire();
+    let reusable = false;
+    try {
+      // The driver's own limit: a connection that has gone silent would never answer at all.
+      const query: pg.QueryConfig & { query_timeout: number } = {
+        text: 'SELECT 1',
+        query_timeout: PING_TIMEOUT_MS,
+      };
+      await client.query(query).catch((error: unknown) => {
+        throw connectionFailure(error);
+      });
+      reusable = true;
     } finally {
       this.#connections.release(client, reusable);
     }

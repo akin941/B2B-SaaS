@@ -9,4 +9,4 @@ export {
   TenantId,
   UserId,
 } from './context.ts';
-export { AppError, ErrorCode, type ErrorParams } from './errors.ts';
+export { AppError, ErrorBody, ErrorCode, type ErrorParams } from './errors.ts';

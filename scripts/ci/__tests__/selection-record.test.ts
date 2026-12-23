@@ -69,7 +69,7 @@ describe('selection record', () => {
     rmSync(scratch, { recursive: true, force: true });
   });
   const base = repo.commit({
-    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n  - modules/*\n',
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n  - modules/*\n  - poc/*\n',
     'modules/crm/package.json': '{"name":"crm"}',
     'modules/work/package.json': '{"name":"work"}',
   });

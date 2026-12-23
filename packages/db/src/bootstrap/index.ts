@@ -5,6 +5,7 @@
 export { createAuthDb, type AuthDb } from '../gate/auth-db.ts';
 export { DbCheckError, type DbCheck } from '../gate/checks.ts';
 export { issueTenantContext, type TenantContextInput } from '../gate/context.ts';
+export { TIMEOUT_MS as POOL_WAIT_MS } from '../gate/connections.ts';
 export { createDb } from '../gate/db.ts';
 export { DbConfigError, type DbConfig } from '../gate/runner.ts';
 export type { AuthTx } from '../gate/transaction.ts';

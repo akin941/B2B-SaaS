@@ -18,6 +18,8 @@ export interface AuthDb {
    * `userId` comes from an authenticated session or a lookup just made, never from a request body.
    */
   withUserTx<T>(userId: UserId, fn: (tx: AuthTx) => Promise<T>): Promise<T>;
+  /** As `Db.ping`: both pools of a process have to be ready. */
+  ping(): Promise<void>;
   /** As `Db.close`. */
   close(): Promise<void>;
 }
@@ -62,6 +64,10 @@ class PreLoginDb implements AuthDb {
     const parsed = UserId.safeParse(userId);
     if (!parsed.success) throw new TenantContextError('Not a user id');
     return this.#runner.run(forUser(parsed.data), fn);
+  }
+
+  async ping(): Promise<void> {
+    await this.#runner.ping();
   }
 
   async close(): Promise<void> {

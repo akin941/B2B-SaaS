@@ -1,6 +1,6 @@
 /**
  * Runs ESLint with the repository's configuration on a scratch copy: loads the boundary check
- * cannot see are errors in apps, packages and modules.
+ * cannot see are errors in apps, packages, modules and poc.
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -106,7 +106,7 @@ const GREEN: [string, string][] = [
     'class Worker {\n  id = 1;\n}\nexport const w = new Worker();\n',
   ],
 ];
-const PLACES = ['apps/server/src', 'packages/db/src', 'modules/crm/src'];
+const PLACES = ['apps/server/src', 'packages/db/src', 'modules/crm/src', 'poc/common/src'];
 
 const files = new Map<string, string>();
 const add = (file: string, content: string): string => {
@@ -143,6 +143,16 @@ const cts = CTS.map(
 );
 const goodCjs = add('packages/db/src/green.cjs', "module.exports = require('node:path');\n");
 const script = add('scripts/tool.ts', RED[0]?.[1] ?? '');
+// The one exception of poc/: this file may start a process, and nothing else it may not.
+const MIGRATE_TEST = 'poc/common/test/migrate.db.test.ts';
+const excepted = add(
+  MIGRATE_TEST,
+  "import { spawnSync } from 'node:child_process';\nexport const s = spawnSync;\n",
+);
+const otherTest = add(
+  'poc/common/test/other.db.test.ts',
+  "export { spawn } from 'node:child_process';\n",
+);
 
 let messages: Map<string, string[]>;
 
@@ -182,5 +192,32 @@ describe('loads the boundary check cannot see', () => {
   it('leaves scripts/ alone', () => {
     const found = messages.get(script);
     expect(found?.filter((rule) => RESTRICTIONS.test(rule))).toEqual([]);
+  });
+});
+
+describe('the exception for the migrate test of the PoC', () => {
+  const restricted = (file: string) =>
+    messages.get(file)?.filter((rule) => RESTRICTIONS.test(rule) || rule === 'fatal');
+
+  it('lets that file import node:child_process', () => {
+    expect(restricted(excepted)).toEqual([]);
+  });
+
+  it('lets no other test file of poc/ do so', () => {
+    expect(restricted(otherTest)).toEqual(['no-restricted-imports']);
+  });
+
+  it.each([
+    ['node:vm', "export { runInThisContext } from 'node:vm';\n"],
+    ['child_process without the prefix', "export { spawn } from 'child_process';\n"],
+    ['a computed import', 'export const load = (name: string) => import(name);\n'],
+  ])('gives that file no %s', { timeout: 60_000 }, (_, code) => {
+    const directory = mkdtempSync(join(tmpdir(), 'eslint-exception-'));
+    try {
+      const found = lintFiles(directory, new Map([[MIGRATE_TEST, code]])).get(MIGRATE_TEST);
+      expect(found).toEqual(expect.arrayContaining([expect.stringMatching(RESTRICTIONS)]));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

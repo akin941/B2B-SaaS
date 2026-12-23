@@ -9,6 +9,8 @@ dist/
 /packages/*/coverage/
 /modules/*/.turbo/
 /modules/*/coverage/
+/poc/*/.turbo/
+/poc/*/coverage/
 # No trailing slash: in worktrees this is a symlink.
 .superpowers
 .env*

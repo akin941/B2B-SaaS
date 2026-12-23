@@ -371,6 +371,7 @@ describe('this repository', () => {
     'modules/sample',
     'modules/work',
     'packages/ai-ports',
+    'poc/common',
   ];
 
   const ruled = (path: string) =>

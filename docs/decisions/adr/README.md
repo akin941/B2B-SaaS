@@ -26,7 +26,7 @@
 | [0022](0022-delegation-user-agent-intersection.md) | Kullanıcı ∩ ajan | D-063 | Accepted | 2026-12-22 |
 | [0023](0023-autonomous-development-rules.md) | Otonom geliştirme işleyişi | D-112 | Accepted | 2026-12-22 |
 | [0024](0024-public-repository-for-now.md) | Depo şimdilik herkese açık | D-113 (O-17) | Accepted | 2026-12-22 |
-| [0025](0025-pre-login-database-role.md) | Giriş öncesi veritabanı rolü ve kendi açıcısı | – | Proposed | 2026-12-23 |
+| [0025](0025-pre-login-database-role.md) | Giriş öncesi veritabanı rolü ve kendi açıcısı | D-066 | Proposed | 2026-12-23 |
 
 ## ADR'ler nasıl kullanılır
 

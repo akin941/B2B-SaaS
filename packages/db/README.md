@@ -106,12 +106,13 @@ Bunun kapatmadığı: **ham bağlantı**. `SET LOCAL app.tenant_id = …` bir ut
 Karar ve gerekçe: [ADR-0025](../../docs/decisions/adr/0025-pre-login-database-role.md). `app_auth` rolüyle, kendi havuzu (varsayılan 3 bağlantı) ve kendi sır dosyasıyla bağlanır.
 
 ```ts
-auth.withAuthTx((tx) => …);          // kimse adlandırılmadı: app_user aranır ve yazılır; üyelik ve tenant görünmez
-auth.withUserTx(userId, (tx) => …);  // ayrıca bu kişinin üyelikleri ve o tenant'lar okunur
+auth.withAuthTx((tx) => …);          // kimse adlandırılmadı: kişi aranır ve eklenir, kimse değiştirilemez; üyelik ve tenant görünmez
+auth.withUserTx(userId, (tx) => …);  // bu kişi değiştirilebilir (durum, giriş kimliği); üyelikleri ve o tenant'lar okunur
 ```
 
 - **Kurallar `withTenantTx` ile aynıdır, çünkü kod aynıdır** (`src/gate/runner.ts`): tek açık transaction, `await`, deyim filtresi, süre sınırları, hata tablosu, yakalanmamış ret dinleyicisi. `Db` ile `AuthDb` **iki yönde de iç içe açılmaz** (`NestedTenantTxError`). `AuthTx` ile `TenantTx` tip olarak birbirinin yerine geçmez.
 - `withUserTx`, `app.user_id`'yi `app.open_user_transaction(uuid)` ile kurar ve geri okur; UUID olmayan değer bağlantı alınmadan `TenantContextError` verir. `withAuthTx` açıcı çağırmaz ve kimsenin adlandırılmadığını doğrular.
+- Tenant açıcısı **askıya alınmış** tenant'ı da açar: durumu her istekte oturum katmanı denetler.
 - `userId` doğrulanmış bir oturumdan ya da o anda yapılan aramadan gelir; istek gövdesinden asla.
 - `search_path` transaction başına kurulur; değer `src/gate/auth-db.ts` içindeki `SEARCH_PATH` sabitidir (A1-03 `auth` şemasını oraya ekler).
 - Açılış denetimleri `createDb` ile aynıdır. Beklenen fonksiyon listesi rolün kendi açıcısıdır; iki liste ayrık olduğu için **aynı rol iki havuza verilemez**.
@@ -121,13 +122,25 @@ auth.withUserTx(userId, (tx) => …);  // ayrıca bu kişinin üyelikleri ve o t
 `createDb` şunların hepsi doğruysa bir `Db` verir; hiçbir denetim atlanamaz:
 
 1. PostgreSQL 18 veya üstü; yeni bağlantıda tenant, aktör veya kişi ayarı yok.
-2. `assertRuntimeRole`: rol RLS'i atlayamaz.
+2. `assertRuntimeRole`: rol RLS'i atlayamaz ve dokunabildiği tablolarda RLS yürürlüktedir ([tablo sapması](#tablo-sapması)).
 3. Bir istemcinin session ayarı ötekinde görünmüyor. Kanıt için iki istemcinin aynı sunucu bağlantısından geçtiği görülmelidir; 50 turda görülmezse ve bağlantı doğrudan değilse açılış **reddedilir**. Session modundaki bir pooler bu yüzden kabul edilmez. **PgBouncer dışındaki her pooler kullanılmadan önce ayrıca denenmelidir:** gerçek sunucu bağlantı kimliğini ileten ve ilk üç turda bağlantıyı sabitleyen bir pooler doğrudan bağlantı sanılabilir.
 4. Deneme olarak açılıp geri alınan bir transaction istenen tenant ve aktörle açılıyor; açılamıyorsa hata `DbCheckError` (`opener`) olur ve yalnız SQLSTATE kodunu taşır.
 
 Rol denetimi her yeni bağlantıda ve bir bağlantının son denetiminden `recheckIntervalMs` (varsayılan 60 sn, en çok 5 dk) sonra, transaction açılmadan önce yinelenir. Bir bağlantıda başarısız olursa bütün bağlantılar yeniden denetlenir. **Kalan pencere:** çalışma rolüne açılıştan sonra verilen bir yetki (ör. `BYPASSRLS`) bir sonraki denetime kadar **etkilidir** ve süren transaction'lar kesilmez.
 
 Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı, yetkiyi devredemeden, çalıştırabilmelidir. Bu, iki rolün her biri için kendi açıcısıyla geçerlidir. Bir açıcıyı rolü ve sahibi dışında hiçbir rol, `set_config`'i `app_owner` dışında hiçbir rol çalıştıramamalı; `app` şemasının sahibi `app_owner` olmalıdır. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile `psql --single-transaction --set ON_ERROR_STOP=1 --file …` ile uygulanır (yeniden çalıştırılabilir). Bu iki seçenek olmadan çalıştırılmaz: `REVOKE` ile `GRANT` arasında uygulama yetkisiz kalır ve `psql` hatadan sonra devam eder. Yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri yazar; bu çareyi yalnız dosyanın gerçekten onardığı durumlarda ekler. Dosyanın onaramadıkları: açıcının başka argüman tipli bir eşi (açılış reddedilir), başka argüman **adlı** bir açıcı (dosya hata verir ve yukarıdaki seçeneklerle hiçbir şey değiştirmez; önce eski fonksiyon silinir) ve dosyanın tanımadığı bir role verilmiş yetki (`test/drift.db.test.ts`).
+
+### Tablo sapması
+
+Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları reddeder:
+
+| Özellik | Anlamı |
+|---|---|
+| `rls-disabled` | row-level security kapalı |
+| `rls-not-forced` | açık ama `FORCE` yok |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
+
+**`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 
 **Extension:** fonksiyonlarını `PUBLIC`'in çalıştırabildiği bir extension (ör. `pg_trgm`) kurulursa uygulama **başlamaz**. İlk extension'ın yolu [sızıntı kapısı README'sinde](../testing/src/leak-gate/README.md#extension) anlatılır.
 

@@ -25,7 +25,7 @@ export interface SelectionRecord {
 }
 
 /** The jobs whose failures can be attributed; a failure of any other job cannot. */
-const ATTRIBUTABLE = ['test', 'ci-selftest', 'db-integration'];
+const ATTRIBUTABLE = ['test', 'ci-selftest', 'db-tests', 'db-leak', 'db-check'];
 
 function failedTests(needs: Needs): FailedTask[] {
   if (needs['test']?.result !== 'failure') return [];

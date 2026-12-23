@@ -141,10 +141,46 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/gate.sh test-tamper
 
-  db-integration:
-    name: db-integration
+  # The database checks, one job per part of the gate's `db` step, each with a database of its own.
+  # post-merge.yml and nightly.yml run the same jobs (the structure test compares them).
+  db-tests:
+    name: db-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-tests
+
+  db-leak:
+    name: db-leak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # One job per shard of scripts/ci/leak-shards.ts; a red shard does not cancel the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mutation, catalog-and-behaviour]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-leak
+
+  db-check:
+    name: db-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
       # The migration check compares with the target branch of a pull request, and after a push to
@@ -156,7 +192,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: bash scripts/ci/db-integration.sh
+      - run: bash scripts/ci/db-integration.sh db-check
 
   # SHADOW: says what a targeted run would have tested. No job reads it, none is skipped on its
   # advice (the structure test enforces that). It fails only when the script itself errors.
@@ -188,7 +224,7 @@ jobs:
   # gate.needs and no job needs it: no result depends on it.
   selection-record:
     name: selection-record
-    needs: [typecheck, lint, boundaries, test, ci-selftest, db-integration]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, db-tests, db-leak, db-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -220,7 +256,7 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
     # On one line: the structure test breaks copies of it to prove a missing job is noticed.
     # prettier-ignore
-    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, db-integration, test-tamper, select-targets]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, db-tests, db-leak, db-check, test-tamper, select-targets]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

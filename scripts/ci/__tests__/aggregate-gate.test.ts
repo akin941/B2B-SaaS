@@ -29,6 +29,19 @@ describe('aggregate-gate', () => {
     expect(stderr).toContain('gate: FAILED');
   });
 
+  const database = ['db-tests', 'db-leak', 'db-check'];
+  const bad = [{ result: 'failure' }, { result: 'cancelled' }, { result: 'skipped' }, {}];
+
+  it.each(database)('fails when %s did anything but succeed', (job) => {
+    const green = Object.fromEntries(database.map((name) => [name, ok]));
+    expect(gate(JSON.stringify(green)).status).toBe(0);
+    for (const value of bad) {
+      const { status, stderr } = gate(JSON.stringify({ ...green, [job]: value }));
+      expect(status).toBe(1);
+      expect(stderr).toContain(job);
+    }
+  });
+
   it.each(['', '{', 'success'])('fails on malformed JSON %j', (needs) => {
     expect(gate(needs).status).toBe(1);
   });

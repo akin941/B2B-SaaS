@@ -53,10 +53,44 @@ jobs:
           BASE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
 
-  database:
-    name: database
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-tests
+
+  db-leak:
+    name: db-leak
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    # One job per shard of scripts/ci/leak-shards.ts; a red shard does not cancel the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mutation, catalog-and-behaviour]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-leak
+
+  db-check:
+    name: db-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
       # The migration check builds from zero and from the commit before this push.
@@ -67,11 +101,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: bash scripts/ci/db-integration.sh
+      - run: bash scripts/ci/db-integration.sh db-check
 
   job-times:
     name: job-times
-    needs: [static, tests, database]
+    needs: [static, tests, db-tests, db-leak, db-check]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

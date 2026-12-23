@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { LEAK_SHARDS } from '../leak-shards.ts';
 import { root } from './helpers.ts';
 
 interface Step {
@@ -71,7 +72,9 @@ const COMMANDS: Record<string, string> = {
   'test-tamper': 'bash scripts/ci/gate.sh test-tamper',
   'secret-scan': 'bash scripts/ci/gate.sh secret-scan',
   'supply-chain': 'bash scripts/ci/gate.sh dependency-policy sbom',
-  'db-integration': 'bash scripts/ci/db-integration.sh',
+  'db-tests': 'bash scripts/ci/db-integration.sh db-tests',
+  'db-leak': 'bash scripts/ci/db-integration.sh db-leak',
+  'db-check': 'bash scripts/ci/db-integration.sh db-check',
   'select-targets': 'node scripts/ci/select-targets.ts --ci --out dist/selection.json',
 };
 /** Jobs that compare commits: they need the history and the two ends of the pull request. */
@@ -98,7 +101,16 @@ const SHADOW = 'select-targets';
 const RECORD = 'selection-record';
 const RECORD_JOB = {
   name: RECORD,
-  needs: ['typecheck', 'lint', 'boundaries', 'test', 'ci-selftest', 'db-integration'],
+  needs: [
+    'typecheck',
+    'lint',
+    'boundaries',
+    'test',
+    'ci-selftest',
+    'db-tests',
+    'db-leak',
+    'db-check',
+  ],
   if: '${{ !cancelled() }}',
   'runs-on': 'ubuntu-24.04',
   'timeout-minutes': 5,
@@ -126,6 +138,56 @@ const RECORD_JOB = {
     },
   ],
 };
+
+/** The database jobs: one per part of the gate's `db` step, the same in all three workflows. */
+const DATABASE_JOBS = ['db-tests', 'db-leak', 'db-check'] as const;
+type DatabaseJob = (typeof DATABASE_JOBS)[number];
+/** What the migration check of each workflow compares with. */
+const DATABASE_BASES: Record<string, string> = {
+  [CI]: DB_CHECK_BASE,
+  [POST_MERGE]: '${{ github.event.before }}',
+  [NIGHTLY]: 'HEAD~1',
+};
+
+/**
+ * The whole job, exactly: no condition, matrix entry, step or variable can be added to one without
+ * this file saying so, and no workflow can drift from the others.
+ */
+function databaseJob(id: DatabaseJob, base: string): unknown {
+  const env = { COMPOSE_PROJECT_NAME: 'aibos-ci' };
+  const own = {
+    'db-tests': { 'timeout-minutes': 20, env },
+    'db-leak': {
+      'timeout-minutes': 25,
+      // A shard removed here would leave its files unrun with every job green.
+      strategy: { 'fail-fast': false, matrix: { shard: Object.keys(LEAK_SHARDS) } },
+      env: { ...env, DB_SHARD: '${{ matrix.shard }}' },
+    },
+    'db-check': { 'timeout-minutes': 10, env: { ...env, DB_CHECK_BASE: base } },
+  }[id];
+  return {
+    name: id,
+    'runs-on': 'ubuntu-24.04',
+    ...own,
+    steps: [
+      {
+        uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+        with: { 'fetch-depth': 0, 'persist-credentials': false },
+      },
+      { uses: './.github/actions/setup' },
+      { run: `bash scripts/ci/db-integration.sh ${id}` },
+    ],
+  };
+}
+
+function databaseProblems(files: Files): string[] {
+  return Object.entries(DATABASE_BASES).flatMap(([file, base]) => {
+    const doc = parse(files[file] ?? '') as Workflow;
+    return DATABASE_JOBS.filter(
+      (id) => !isDeepStrictEqual(doc.jobs[id], databaseJob(id, base)),
+    ).map((id) => `${file} ${id}: database job shape`);
+  });
+}
 
 /**
  * A shell of one's own can turn a step green without running it. The only values: the workflows'
@@ -232,12 +294,19 @@ const JOB_TIMES = 'node scripts/ci/job-times.ts';
 const ESCAPE = (base: string, head: string) =>
   `node scripts/ci/select-targets.ts --base ${base} --head ${head} --out dist/selection.json\n` +
   'node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports\n';
-// The gate's `db` step is the one list of what a database job runs.
-const database = (base: string): Expected => ({
-  runs: ['bash scripts/ci/db-integration.sh'],
-  env: { COMPOSE_PROJECT_NAME: 'aibos-ci', DB_CHECK_BASE: base },
-  history: true,
-});
+// The gate's `db` step is the one list of what the database jobs run.
+const database = (base: string): Record<DatabaseJob, Expected> => {
+  const job = (id: DatabaseJob, env: Record<string, string> = {}): Expected => ({
+    runs: [`bash scripts/ci/db-integration.sh ${id}`],
+    env: { COMPOSE_PROJECT_NAME: 'aibos-ci', ...env },
+    history: true,
+  });
+  return {
+    'db-tests': job('db-tests'),
+    'db-leak': job('db-leak', { DB_SHARD: '${{ matrix.shard }}' }),
+    'db-check': job('db-check', { DB_CHECK_BASE: base }),
+  };
+};
 const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, Expected> }> = {
   [POST_MERGE]: {
     on: { push: { branches: ['next', 'main'] } },
@@ -253,8 +322,8 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
         onFailure: 1,
         history: true,
       },
-      database: database('${{ github.event.before }}'),
-      'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', 'database'] },
+      ...database('${{ github.event.before }}'),
+      'job-times': { runs: [JOB_TIMES], needs: ['static', 'tests', ...DATABASE_JOBS] },
     },
   },
   [NIGHTLY]: {
@@ -262,7 +331,7 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
     group: 'nightly-${{ github.run_id }}',
     jobs: {
       static: STATIC,
-      database: database('HEAD~1'),
+      ...database('HEAD~1'),
       stability: {
         runs: [
           'bash scripts/ci/db-integration.sh --no-gate test:unstable',
@@ -279,7 +348,7 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
       },
       'job-times': {
         runs: [JOB_TIMES],
-        needs: ['static', 'database', 'stability', 'supply-chain', 'secret-history'],
+        needs: ['static', ...DATABASE_JOBS, 'stability', 'supply-chain', 'secret-history'],
       },
     },
   },
@@ -458,14 +527,7 @@ function problems(files: Files): string[] {
     found.push('promotion-guard: report step');
   }
 
-  const database = ci.jobs['db-integration'];
-  // The migration check needs the history, and the teardown deletes only a -ci project.
-  if (database?.steps?.[0]?.with?.['fetch-depth'] !== 0) found.push('db-integration: history');
-  if (!database?.env?.['COMPOSE_PROJECT_NAME']?.endsWith('-ci')) {
-    found.push('db-integration: project name');
-  }
-
-  if (database?.env?.['DB_CHECK_BASE'] !== DB_CHECK_BASE) found.push('db-integration: base');
+  found.push(...databaseProblems(files));
 
   const gate = ci.jobs['gate'];
   if (gate?.if !== 'always()') found.push('gate: must run always()');
@@ -650,46 +712,242 @@ describe('workflow structure', () => {
       'promotion-guard: history',
     ],
     [
-      'a shallow database checkout',
+      'a shallow checkout in db-tests',
       CI,
-      /(?<=\n {2}db-integration:[\s\S]*?)fetch-depth: 0/,
+      /( {2}db-tests:\n {4}name: [\s\S]*?)fetch-depth: 0/,
       'fetch-depth: 1',
-      'db-integration: history',
+      'ci.yml db-tests: database job shape',
+    ],
+    [
+      'db-tests on a developer project',
+      CI,
+      /( {2}db-tests:\n {4}name: [\s\S]*?)aibos-ci/,
+      'aibos',
+      'ci.yml db-tests: database job shape',
+    ],
+    [
+      'db-tests that checks nothing',
+      CI,
+      'run: bash scripts/ci/db-integration.sh db-tests',
+      "run: 'true'",
+      'db-tests: command',
+    ],
+    [
+      'db-tests dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)db-tests, /,
+      '',
+      'db-tests: missing from gate.needs',
+    ],
+    [
+      'db-tests that is gone',
+      CI,
+      / {2}db-tests:\n {4}name: [\s\S]*?db-integration\.sh db-tests\n/,
+      '',
+      'db-tests: job is gone',
+    ],
+    [
+      'a conditional db-tests',
+      CI,
+      '    name: db-tests\n',
+      '    name: db-tests\n    if: false\n',
+      'db-tests: conditional',
+    ],
+    [
+      'db-tests with its own limit after a merge',
+      POST_MERGE,
+      /( {2}db-tests:\n {4}name: [\s\S]*?)timeout-minutes: \d+/,
+      'timeout-minutes: 60',
+      'post-merge.yml db-tests: database job shape',
+    ],
+    [
+      'db-tests that differs at night',
+      NIGHTLY,
+      'db-integration.sh db-tests',
+      'db-integration.sh db-tests test:unstable',
+      'nightly.yml db-tests: database job shape',
+    ],
+    [
+      'a shallow checkout in db-leak',
+      CI,
+      /( {2}db-leak:\n {4}name: [\s\S]*?)fetch-depth: 0/,
+      'fetch-depth: 1',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'db-leak on a developer project',
+      CI,
+      /( {2}db-leak:\n {4}name: [\s\S]*?)aibos-ci/,
+      'aibos',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'db-leak that checks nothing',
+      CI,
+      'run: bash scripts/ci/db-integration.sh db-leak',
+      "run: 'true'",
+      'db-leak: command',
+    ],
+    [
+      'db-leak dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)db-leak, /,
+      '',
+      'db-leak: missing from gate.needs',
+    ],
+    [
+      'db-leak that is gone',
+      CI,
+      / {2}db-leak:\n {4}name: [\s\S]*?db-integration\.sh db-leak\n/,
+      '',
+      'db-leak: job is gone',
+    ],
+    [
+      'a conditional db-leak',
+      CI,
+      '    name: db-leak\n',
+      '    name: db-leak\n    if: false\n',
+      'db-leak: conditional',
+    ],
+    [
+      'db-leak with its own limit after a merge',
+      POST_MERGE,
+      /( {2}db-leak:\n {4}name: [\s\S]*?)timeout-minutes: \d+/,
+      'timeout-minutes: 60',
+      'post-merge.yml db-leak: database job shape',
+    ],
+    [
+      'db-leak that differs at night',
+      NIGHTLY,
+      'db-integration.sh db-leak',
+      'db-integration.sh db-leak test:unstable',
+      'nightly.yml db-leak: database job shape',
+    ],
+    [
+      'a shallow checkout in db-check',
+      CI,
+      /( {2}db-check:\n {4}name: [\s\S]*?)fetch-depth: 0/,
+      'fetch-depth: 1',
+      'ci.yml db-check: database job shape',
+    ],
+    [
+      'db-check on a developer project',
+      CI,
+      /( {2}db-check:\n {4}name: [\s\S]*?)aibos-ci/,
+      'aibos',
+      'ci.yml db-check: database job shape',
+    ],
+    [
+      'db-check that checks nothing',
+      CI,
+      'run: bash scripts/ci/db-integration.sh db-check',
+      "run: 'true'",
+      'db-check: command',
+    ],
+    [
+      'db-check dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)db-check, /,
+      '',
+      'db-check: missing from gate.needs',
+    ],
+    [
+      'db-check that is gone',
+      CI,
+      / {2}db-check:\n {4}name: [\s\S]*?db-integration\.sh db-check\n/,
+      '',
+      'db-check: job is gone',
+    ],
+    [
+      'a conditional db-check',
+      CI,
+      '    name: db-check\n',
+      '    name: db-check\n    if: false\n',
+      'db-check: conditional',
+    ],
+    [
+      'db-check with its own limit after a merge',
+      POST_MERGE,
+      /( {2}db-check:\n {4}name: [\s\S]*?)timeout-minutes: \d+/,
+      'timeout-minutes: 60',
+      'post-merge.yml db-check: database job shape',
+    ],
+    [
+      'db-check that differs at night',
+      NIGHTLY,
+      'db-integration.sh db-check',
+      'db-integration.sh db-check test:unstable',
+      'nightly.yml db-check: database job shape',
     ],
     [
       'a database check against its own commit',
       CI,
       /DB_CHECK_BASE: .*/,
       'DB_CHECK_BASE: HEAD',
-      'db-integration: base',
+      'ci.yml db-check: database job shape',
     ],
     [
       'a push to next compared with itself',
       CI,
       'github.event.before ||',
       'github.sha ||',
-      'db-integration: base',
+      'ci.yml db-check: database job shape',
     ],
     [
-      'a database job on a developer project',
+      'a shard removed from the matrix',
       CI,
-      'aibos-ci',
-      'aibos',
-      'db-integration: project name',
+      'shard: [mutation, catalog-and-behaviour]',
+      'shard: [mutation]',
+      'ci.yml db-leak: database job shape',
     ],
     [
-      'a database job that checks nothing',
-      CI,
-      'run: bash scripts/ci/db-integration.sh',
-      "run: 'true'",
-      'db-integration: command',
+      'a shard removed after a merge',
+      POST_MERGE,
+      '[mutation, catalog-and-behaviour]',
+      '[catalog-and-behaviour]',
+      'post-merge.yml db-leak: database job shape',
     ],
     [
-      'a database job dropped from gate.needs',
+      'a shard removed at night',
+      NIGHTLY,
+      '[mutation, catalog-and-behaviour]',
+      '[mutation]',
+      'nightly.yml db-leak: database job shape',
+    ],
+    [
+      'a shard the script does not know',
       CI,
-      ', db-integration, ',
-      ', ',
-      'db-integration: missing from gate.needs',
+      'catalog-and-behaviour]',
+      'catalog]',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'a matrix that excludes a shard',
+      CI,
+      'catalog-and-behaviour]\n',
+      'catalog-and-behaviour]\n        exclude:\n          - shard: mutation\n',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'shards that cancel each other',
+      CI,
+      'fail-fast: false',
+      'fail-fast: true',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'a shard that the job does not pass on',
+      CI,
+      'DB_SHARD: ${{ matrix.shard }}',
+      'DB_SHARD: mutation',
+      'ci.yml db-leak: database job shape',
+    ],
+    [
+      'a variable on the step that overrides the shard',
+      CI,
+      'run: bash scripts/ci/db-integration.sh db-leak\n',
+      'run: bash scripts/ci/db-integration.sh db-leak\n        env:\n          DB_SHARD: mutation\n',
+      'ci.yml db-leak: database job shape',
     ],
     ['a dropped trigger type', CI, ', unlabeled', '', 'triggers'],
     [
@@ -906,8 +1164,8 @@ describe('workflow structure', () => {
     [
       'a job that needs the record',
       CI,
-      'db-integration, test-tamper, select-targets]',
-      'db-integration, test-tamper, select-targets, selection-record]',
+      'db-check, test-tamper, select-targets]',
+      'db-check, test-tamper, select-targets, selection-record]',
       'selection-record: a job depends on it',
     ],
     [
@@ -1098,9 +1356,9 @@ describe('workflow structure', () => {
     [
       'a database job that skips the gate step',
       POST_MERGE,
-      'run: bash scripts/ci/db-integration.sh',
+      'run: bash scripts/ci/db-integration.sh db-leak',
       'run: bash scripts/ci/db-integration.sh --no-gate',
-      'database: commands',
+      'db-leak: commands',
     ],
     [
       'no audit at night',
@@ -1134,15 +1392,22 @@ describe('workflow structure', () => {
     [
       'a skippable nightly job',
       NIGHTLY,
-      '    name: database\n',
-      '    name: database\n    if: false\n',
-      'database: condition',
+      '    name: db-leak\n',
+      '    name: db-leak\n    if: false\n',
+      'db-leak: condition',
     ],
     [
       'a job missing from the timing record',
       NIGHTLY,
       'needs: [static, ',
       'needs: [',
+      'job-times: needs',
+    ],
+    [
+      'database shards missing from the timing record',
+      POST_MERGE,
+      'db-leak, db-check]',
+      'db-check]',
       'job-times: needs',
     ],
   ])('rejects %s', (_, file, from, to, message) => {

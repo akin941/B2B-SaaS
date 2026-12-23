@@ -332,7 +332,7 @@ describe('state probes', () => {
         .execute(),
     );
     expect(diffState(seeded.acme, await world.snapshot('acme_demo'))).toEqual([
-      { entity: 'task', id, field: 'title', old: 'Collect access list', new: 'Renamed' },
+      { entity: 'task', id, field: 'title', old: 'Collect the Nivora access list', new: 'Renamed' },
     ]);
   });
 

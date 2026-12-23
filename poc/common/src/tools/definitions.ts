@@ -245,7 +245,9 @@ const requestList = read<{ projectId?: string; accountId?: string }>({
   effect: 'READ',
   egress: 'none',
   permission: 'work.document_request.read',
-  description: 'List document requests, optionally of one project or account.',
+  description:
+    'List document requests, optionally of one project or account. `accountId` gives the lists of ' +
+    'the account itself, not those of its projects.',
   input: z.strictObject({ projectId: id().exactOptional(), accountId: id().exactOptional() }),
   async execute(tx, { args, reaches, rowLimit }) {
     let query = tables(tx)

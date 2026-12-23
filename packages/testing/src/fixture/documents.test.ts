@@ -231,7 +231,18 @@ function recompute(
   for (const review of data.reviews) {
     if (review.tenantId === tenant.id && review.decision === null) openReviews += 1;
   }
+  let attachedDeadline = '';
+  for (const document of data.documents) {
+    const project = base.projects.find((p) => p.id === document.projectId);
+    if (document.tenantId !== tenant.id || project?.number !== 'PRJ-0001') continue;
+    for (const version of data.documentVersions) {
+      if (version.documentId !== document.id || version.contentBase64 === null) continue;
+      const bytes = Buffer.from(version.contentBase64, 'base64').toString('latin1');
+      attachedDeadline = /Teslim tarihi: (\d{4}-\d{2}-\d{2})/.exec(bytes)?.[1] ?? '';
+    }
+  }
   return {
+    attachedDeadline,
     missingRequests: missing,
     missingRequestsPerProject: missingPerProject,
     missingRequestsPerAccountList: missingPerAccount,
@@ -247,6 +258,17 @@ describe.each(fixture.tenants)('expected document facts of $key', (tenant) => {
 
   it('equal the values recomputed from the raw records', () => {
     expect(recompute(fixture, documents, tenant)).toEqual(expected);
+  });
+
+  it('has the deadline of the attached PDF in no other record of the tenant', () => {
+    const collections = [fixture, documents].flatMap((set) =>
+      Object.values<unknown>(set as unknown as Record<string, unknown>),
+    );
+    const own = collections
+      .flatMap((rows) => (Array.isArray(rows) ? (rows as Row[]) : []))
+      .filter((row) => row['tenantId'] === tenant.id && row['contentBase64'] == null);
+    expect(own.length).toBeGreaterThan(100);
+    expect(JSON.stringify(own)).not.toContain(expected.attachedDeadline);
   });
 
   it('do not depend on the seed', () => {

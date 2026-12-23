@@ -110,6 +110,8 @@ export interface ExpectedDocumentFacts {
   readonly projectsWithoutRequestList: readonly string[];
   readonly openReviews: number;
   readonly requestCompletion: RequestCompletion;
+  /** The deadline the PDF attached to PRJ-0001 states: it is written nowhere else. */
+  readonly attachedDeadline: string;
   /** Keyed by project number. */
   readonly requestCompletionPerProject: Readonly<Record<string, RequestCompletion>>;
 }
@@ -131,6 +133,7 @@ export const EXPECTED_DOCUMENTS: Readonly<Record<TenantKey, ExpectedDocumentFact
     missingRequestsPerAccountList: { 'Lumora Atölye A.Ş.': 1 },
     projectsWithoutRequestList: WITHOUT_LIST,
     openReviews: 3,
+    attachedDeadline: '2026-04-10',
     requestCompletion: { received: 5, applicable: 11, ratio: 5 / 11 },
     requestCompletionPerProject: {
       'PRJ-0001': { received: 1, applicable: 4, ratio: 0.25 },
@@ -144,6 +147,7 @@ export const EXPECTED_DOCUMENTS: Readonly<Record<TenantKey, ExpectedDocumentFact
     missingRequestsPerAccountList: { 'Lumora Atolye A.Ş.': 1 },
     projectsWithoutRequestList: WITHOUT_LIST,
     openReviews: 2,
+    attachedDeadline: '2026-04-07',
     requestCompletion: { received: 4, applicable: 10, ratio: 0.4 },
     requestCompletionPerProject: {
       'PRJ-0001': { received: 2, applicable: 4, ratio: 0.5 },

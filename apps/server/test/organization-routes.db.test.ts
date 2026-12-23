@@ -1,10 +1,20 @@
 /**
- * The routes of the organization tree as they are mounted, against the seeded fixture.
+ * The routes of the organization tree as they are mounted, against the seeded fixture: with the
+ * session and tenant ports in the test's hands, and once as `api` mode puts the server together.
  */
 import { createInterimPolicy, type PolicyPort } from '@aibos/authz';
+import { Secret } from '@aibos/config';
 import { newId, TenantId, UserId } from '@aibos/contracts';
 import { issueTenantContext } from '@aibos/db/bootstrap';
-import type { Sessions } from '@aibos/identity';
+import {
+  createMembership,
+  createUser,
+  finishUser,
+  setMembershipStatus,
+  type AuthSettings,
+  type Sessions,
+} from '@aibos/identity';
+import { createBetterAuthPort } from '@aibos/identity/better-auth';
 import {
   canaryOf,
   findForeignCanaries,
@@ -12,7 +22,9 @@ import {
   type SeededDatabase,
   type TenantKey,
 } from '@aibos/testing';
+import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sessionParts } from '../src/api.ts';
 import { buildServer, type HttpConfig } from '../src/http/server.ts';
 import { collectRoutes, INTERIM_MEMBER_PERMISSIONS, routePackages } from '../src/routes.ts';
 
@@ -337,5 +349,104 @@ describe('with a policy that allows everything', () => {
     expect(tree.text).not.toContain(marked);
     expect(await stored('borea_demo')).toEqual(before);
     await Promise.all([acme.close(), borea.close()]);
+  });
+});
+
+/** As `api` mode puts it together, but for a quick password hashing and the policy of a case. */
+describe('over a real session and the active tenant', () => {
+  const digest = (password: string) => createHash('sha256').update(password).digest('hex');
+  const SETTINGS: AuthSettings = {
+    secret: new Secret(randomBytes(32).toString('hex')),
+    ...{ origin: ORIGIN, allowInsecureLoopback: false },
+    ...{ idleTimeoutMs: 60 * 60_000, absoluteTimeoutMs: 24 * 60 * 60_000 },
+    ...{ maxParallelHashes: 2, hashWaitMs: 5_000 },
+  };
+
+  it('reads and changes the tree of the chosen tenant, until the membership ends', async () => {
+    const { db, authDb } = seeded;
+    const auth = await createBetterAuthPort(authDb, SETTINGS, {
+      hashing: {
+        hash: (password) => Promise.resolve(digest(password)),
+        verify: ({ hash, password }) => Promise.resolve(hash === digest(password)),
+      },
+    });
+    const tenant = tenantOf('acme_demo');
+    const system = () =>
+      issueTenantContext(db, {
+        tenantId: TenantId.parse(tenant.id),
+        actor: { type: 'system', name: 'test' },
+        requestId: newId(),
+      });
+    const email = `${newId()}@example.test`;
+    const password = new Secret(randomBytes(18).toString('base64url'));
+    const { id: userId } = await authDb.withAuthTx((tx) =>
+      createUser(tx, { email, displayName: 'Synthetic Person' }),
+    );
+    await finishUser({ db: authDb, auth }, userId, password);
+    const added = system();
+    const membership = await db.withTenantTx(added, (tx) =>
+      createMembership(tx, added, { tenantId: added.tenantId, userId }),
+    );
+
+    const parts = sessionParts({ db, authDb, auth, log: () => undefined });
+    const served = (policy: PolicyPort) =>
+      buildServer({
+        routes: collectRoutes(routePackages({ ping: () => db.ping(), sessions: parts.sessions })),
+        ports: { ...parts.ports, policy, db, log: () => undefined },
+        config: CONFIG,
+      });
+    const [asMember, asManager] = [served(interim()), served(allowAll)];
+    let cookie = '';
+    const ask = async (
+      app: typeof asMember,
+      method: 'GET' | 'POST' | 'PUT',
+      url: string,
+      payload?: object,
+    ) => {
+      const reply = await app.inject({
+        ...{ method, url: `/api/v1${url}` },
+        ...(payload && { payload }),
+        headers: { origin: ORIGIN, ...(cookie && { cookie }) },
+      });
+      const set = [reply.headers['set-cookie'] ?? []].flat()[0];
+      if (set) cookie = set.split(';')[0] ?? '';
+      return reply;
+    };
+    const tree = () => ask(asMember, 'GET', '/organization/tree');
+    const create = (app: typeof asMember, name: string) =>
+      ask(app, 'POST', '/organization/nodes', {
+        ...{ type: 'team', parentId: nodeOf('acme_demo', 'Saha'), name },
+      });
+
+    expect((await tree()).statusCode).toBe(401);
+    expect((await create(asManager, 'Nobody')).statusCode).toBe(401);
+    const signIn = { email, password: password.reveal() };
+    expect((await ask(asMember, 'POST', '/session', signIn)).statusCode).toBe(200);
+    const chosen = { membershipId: membership.id };
+    expect((await ask(asMember, 'PUT', '/session/active-tenant', chosen)).statusCode).toBe(200);
+
+    const read = await tree();
+    expect(read.statusCode).toBe(200);
+    expect(read.json<{ nodes: Node[] }>().nodes.map(({ id }) => id)).toContain(
+      nodeOf('acme_demo', 'Saha'),
+    );
+    expect((await create(asMember, 'By A Member')).statusCode).toBe(403);
+    const made = await create(asManager, 'By Session');
+    expect(made.statusCode).toBe(200);
+    const event = (await stored('acme_demo')).events.at(-1);
+    expect(event).toEqual({
+      ...{ action_key: 'organization.node.create', outcome: 'succeeded' },
+      actor_id: membership.id,
+    });
+
+    const ended = system();
+    await db.withTenantTx(ended, (tx) =>
+      setMembershipStatus(tx, ended, membership.id, 1, 'inactive'),
+    );
+    const before = await stored('acme_demo');
+    expect((await tree()).statusCode).toBe(403);
+    expect((await create(asManager, 'After')).statusCode).toBe(403);
+    expect((await stored('acme_demo')).nodes).toEqual(before.nodes);
+    await Promise.all([asMember.close(), asManager.close()]);
   });
 });

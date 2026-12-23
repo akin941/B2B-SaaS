@@ -304,6 +304,9 @@ importers:
 
   packages/identity:
     dependencies:
+      '@aibos/config':
+        specifier: workspace:*
+        version: link:../config
       '@aibos/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -320,9 +323,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@aibos/config':
-        specifier: workspace:*
-        version: link:../config
       '@aibos/platform':
         specifier: workspace:*
         version: link:../platform

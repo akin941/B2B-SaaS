@@ -93,8 +93,8 @@ const SQL_TEXT_SELECTORS = [
 // under any name or in any wrapper. scripts/ci/__tests__/bootstrap-exports.test.ts checks the
 // entries of all packages by type.
 const BOOTSTRAP =
-  'createDb, createAuthDb and issueTenantContext are only called, never passed on or exported.';
-const BOOTSTRAP_NAMES = '/^(createDb|createAuthDb|issueTenantContext)$/';
+  'What opens a database or issues a tenant context is only called, never passed on or exported.';
+const BOOTSTRAP_NAMES = '/^(createDb|createAuthDb|createQueueDatabase|issueTenantContext)$/';
 const BOOTSTRAP_MODULE = '/^@aibos.db.bootstrap$/';
 const BOOTSTRAP_SELECTORS = [
   `ExportNamedDeclaration[source.value=${BOOTSTRAP_MODULE}]`,
@@ -104,6 +104,7 @@ const BOOTSTRAP_SELECTORS = [
   `CallExpression[callee.name='require'][arguments.0.value=${BOOTSTRAP_MODULE}]`,
   `ImportSpecifier[imported.name='createDb']:not([local.name='createDb'])`,
   `ImportSpecifier[imported.name='createAuthDb']:not([local.name='createAuthDb'])`,
+  `ImportSpecifier[imported.name='createQueueDatabase']:not([local.name='createQueueDatabase'])`,
   `ImportSpecifier[imported.name='issueTenantContext']:not([local.name='issueTenantContext'])`,
   `Identifier[name=${BOOTSTRAP_NAMES}]:not(CallExpression > .callee):not(ImportSpecifier > Identifier)`,
 ];

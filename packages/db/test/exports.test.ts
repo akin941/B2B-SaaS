@@ -48,11 +48,12 @@ describe('the exports', () => {
     const values = [
       ...['AllowedRoleSettingsError', 'DbCheckError', 'DbConfigError', 'RuntimeRoleError'],
       'POOL_WAIT_MS',
-      ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'issueTenantContext'],
+      ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'createQueueDatabase'],
+      'issueTenantContext',
     ];
     const types = [
       ...['DbCheck', 'DbConfig', 'RoleCheckClient', 'RoleViolation', 'RoleViolationProperty'],
-      ...['AuthDb', 'AuthTx', 'TenantContextInput'],
+      ...['AuthDb', 'AuthTx', 'QueueDatabase', 'QueueDatabaseConfig', 'TenantContextInput'],
     ];
     expect(exportsOf(entries.bootstrap)).toEqual([...values, ...types].sort());
     expect(Object.keys(bootstrap).sort()).toEqual(values.sort());

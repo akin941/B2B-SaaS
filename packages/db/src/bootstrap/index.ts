@@ -10,6 +10,11 @@ export { createDb } from '../gate/db.ts';
 export { DbConfigError, type DbConfig } from '../gate/runner.ts';
 export type { AuthTx } from '../gate/transaction.ts';
 export {
+  createQueueDatabase,
+  type QueueDatabase,
+  type QueueDatabaseConfig,
+} from '../queue-database.ts';
+export {
   AllowedRoleSettingsError,
   assertRuntimeRole,
   RuntimeRoleError,

@@ -10,6 +10,33 @@ export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
 /** Opens a transaction for one person before there is a tenant, for app_auth. */
 export const USER_OPENER = 'app.open_user_transaction(uuid)';
 
+/** The tables of the job library: jobs of every tenant (packages/events). It need not exist. */
+const QUEUE_SCHEMA = 'pgboss';
+/** What time it is, for the library: app_queue executes this and nothing else. */
+export const QUEUE_CLOCK = 'pgboss.job_now()';
+/**
+ * What app_runtime holds there, as `PRIVILEGE table`: it adds a job, and reads which queues want
+ * one. Which columns, the leak gate says.
+ */
+const PUBLISHES: readonly string[] = ['SELECT queue', 'SELECT subscription', 'INSERT job_common'];
+/** What app_queue holds there, to run the library. */
+const RUNS_QUEUE: readonly string[] = [
+  ...['SELECT version', 'UPDATE version', 'SELECT queue', 'UPDATE queue', 'SELECT subscription'],
+  ...['SELECT job', 'INSERT job'],
+  ...['SELECT job_common', 'INSERT job_common', 'UPDATE job_common', 'DELETE job_common'],
+  ...['SELECT job_dependency', 'DELETE job_dependency'],
+  ...['SELECT instance', 'UPDATE instance', 'DELETE instance'],
+];
+
+/** What a role has to do with the other schemas, told by the function that is its alone. */
+function reachOf(functions: readonly string[]): { closed: string[]; queue: readonly string[] } {
+  if (functions.includes(QUEUE_CLOCK)) {
+    return { closed: [APP_SCHEMA, AUTH_SCHEMA], queue: RUNS_QUEUE };
+  }
+  if (functions.includes(USER_OPENER)) return { closed: [QUEUE_SCHEMA], queue: [] };
+  return { closed: [AUTH_SCHEMA], queue: PUBLISHES };
+}
+
 /**
  * Built-ins that run a query given as text. PostgreSQL lets everyone execute them; the bootstrap
  * of our databases does not.
@@ -54,6 +81,7 @@ export type RoleViolationProperty =
   | 'maintain-privilege'
   | 'create-in-app'
   | 'create-in-public'
+  | 'create-in-pgboss'
   | 'create-in-database'
   | 'parameter-privilege'
   | 'server-file-function'
@@ -72,6 +100,9 @@ export type RoleViolationProperty =
   | 'rls-not-forced'
   | 'open-policy'
   | 'auth-schema-privilege'
+  | 'app-schema-privilege'
+  | 'pgboss-schema-privilege'
+  | 'queue-privilege'
   | 'predefined-role'
   | 'assumed-role'
   | 'schema-missing';
@@ -87,7 +118,7 @@ export interface RoleViolation {
    * The name of the stored setting (never its value) or of the function, with ` to <role>` where
    * another role than `role` holds it; for `schema-owner`, the owner; the table for `rls-…`, and
    * `<policy> on <table> for <command>` for `open-policy`; the schema, table or sequence for
-   * `auth-schema-privilege`.
+   * `…-schema-privilege`; `<privilege> on <table>` for `queue-privilege`.
    */
   detail?: string;
 }
@@ -189,7 +220,7 @@ violations(property, role) AS (
           END
   UNION ALL
   SELECT 'create-in-' OPERATOR(pg_catalog.||) n.nspname, roles.rolname
-    FROM roles JOIN pg_catalog.pg_namespace n ON n.nspname OPERATOR(pg_catalog.=) ANY (ARRAY[$1, 'public'])
+    FROM roles JOIN pg_catalog.pg_namespace n ON n.nspname OPERATOR(pg_catalog.=) ANY (ARRAY[$1, 'public', '${QUEUE_SCHEMA}'])
     WHERE pg_catalog.has_schema_privilege(roles.oid, n.oid, 'CREATE')
   UNION ALL
   SELECT 'create-in-database', rolname FROM roles JOIN db
@@ -350,12 +381,13 @@ drift(property, detail) AS (
 -- $7: the schemas this role has no business in, not even to look at what is there. Functions are
 -- judged above, wherever they are. Effective privileges, so PUBLIC and memberships count.
 closed(property, role, detail) AS (
-  SELECT 'auth-schema-privilege', roles.rolname, pg_catalog.quote_ident(n.nspname)
+  SELECT n.nspname OPERATOR(pg_catalog.||) '-schema-privilege', roles.rolname,
+         pg_catalog.quote_ident(n.nspname)
   FROM roles CROSS JOIN pg_catalog.pg_namespace n
   WHERE n.nspname OPERATOR(pg_catalog.=) ANY ($7::pg_catalog.text[])
     AND pg_catalog.has_schema_privilege(roles.oid, n.oid, 'USAGE, CREATE')
   UNION ALL
-  SELECT 'auth-schema-privilege', roles.rolname,
+  SELECT n.nspname OPERATOR(pg_catalog.||) '-schema-privilege', roles.rolname,
          pg_catalog.format('%I.%I', n.nspname, c.relname)
   FROM roles CROSS JOIN pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
@@ -369,12 +401,32 @@ closed(property, role, detail) AS (
           ELSE false
         END
 ),
+-- $8: of the job queue this role has these privileges at most, each on the table it names. The
+-- queue holds what every tenant has to do: a mistaken grant there would show it to all of them.
+queue(property, role, detail) AS (
+  SELECT 'queue-privilege', roles.rolname,
+         pg_catalog.format('%s on %I.%I', p.name, n.nspname, c.relname)
+  FROM roles CROSS JOIN pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+  CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('TRIGGER'),
+                     ('REFERENCES'), ('MAINTAIN')) AS p(name)
+  WHERE n.nspname OPERATOR(pg_catalog.=) '${QUEUE_SCHEMA}'
+    AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_catalog."char"[])
+    AND pg_catalog.format('%s %s', p.name, c.relname) OPERATOR(pg_catalog.<>)
+      ALL ($8::pg_catalog.text[])
+    AND CASE
+          WHEN p.name OPERATOR(pg_catalog.=) ANY (ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'])
+            THEN pg_catalog.has_any_column_privilege(roles.oid, c.oid, p.name)
+          ELSE pg_catalog.has_table_privilege(roles.oid, c.oid, p.name)
+        END
+),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
   UNION ALL SELECT property, role, detail FROM settings
   UNION ALL SELECT property, role::pg_catalog.text, detail::pg_catalog.text FROM calls
   UNION ALL SELECT property, current_user::pg_catalog.text, detail FROM drift
   UNION ALL SELECT property, role::pg_catalog.text, detail FROM closed
+  UNION ALL SELECT property, role::pg_catalog.text, detail FROM queue
 )
 SELECT current_user AS current_role, f.property, f.role, f.detail
 FROM (SELECT) AS one LEFT JOIN failed f ON true
@@ -437,13 +489,16 @@ interface Row {
  * `functions` lists every function outside `pg_catalog` that the role executes, as
  * `schema.name(types)`: each of them, without grant option, and no other; and no role but it and
  * the owner executes them. Without the list, what `app_runtime` holds: the tenant opener alone.
- * `app_auth` holds the user opener alone. So one role never passes for both.
+ * `app_auth` holds the user opener alone, and `app_queue` the clock of the job queue. So one role
+ * never passes for another.
  *
  * On every table of the application schema that the role holds any privilege on, row-level security
  * is enabled and forced, and no permissive policy that applies to it is just `true`, except the
  * `openPolicies`, each as `policy on schema.table for COMMAND`.
  *
- * A role that is not given the user opener holds no privilege on schema `auth` or anything in it.
+ * What the role holds in the other schemas follows from its function: `auth` is for `app_auth`
+ * alone, `app` is not for `app_queue`, and of the job queue in `pgboss` `app_runtime` can add a job
+ * and `app_queue` do what the library does. These two schemas need not exist.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
@@ -452,6 +507,7 @@ export async function assertRuntimeRole(
   openPolicies: readonly string[] = [],
 ): Promise<void> {
   const allowed = checkedSettings(allowedRoleSettings);
+  const reach = reachOf(functions);
   const { rows: result } = await client.query(QUERY, [
     APP_SCHEMA,
     allowed,
@@ -459,7 +515,8 @@ export async function assertRuntimeRole(
     [...SQL_TEXT_FUNCTIONS],
     OWNER,
     [...openPolicies],
-    functions.includes(USER_OPENER) ? [] : [AUTH_SCHEMA],
+    reach.closed,
+    [...reach.queue],
   ]);
   const rows = result as Row[];
   const [first] = rows;

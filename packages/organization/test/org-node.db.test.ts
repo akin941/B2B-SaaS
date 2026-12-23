@@ -197,6 +197,15 @@ describe('the shape of the tree, as the application role inserts', () => {
     expect(await outcome(half)).toMatch(/^23514 org_node_(parent_pair|root)_check$/);
   });
 
+  // Without a parent a legal entity is where the root rule wants it: only the pair is half there.
+  // The rank rule refuses it too; the pair rule is the one PostgreSQL checks first.
+  it('refuses a legal entity with the type of a parent and no parent', async () => {
+    const half = w.inTenant(w.a, () =>
+      w.insert(w.runtime, w.a, { type: 'legal_entity', parentType: 'branch' }),
+    );
+    expect(await outcome(half)).toBe('23514 org_node_parent_pair_check');
+  });
+
   it('refuses a node that is its own parent', async () => {
     const id = newId();
     const self = w.inTenant(w.a, () =>
@@ -278,6 +287,32 @@ describe('the shape of the tree, as the application role inserts', () => {
       expect(await outcome(named)).toBe('ok');
     }
   });
+
+  const named = (name: string) =>
+    outcome(w.inTenant(w.a, () => w.insert(w.runtime, w.a, { type: 'legal_entity', name })));
+
+  it.each([
+    ['nothing', ''],
+    ['spaces alone', '   '],
+    ['a leading space', ' Satış'],
+    ['a trailing space', 'Satış '],
+    ['a trailing tab', 'Satış\t'],
+    ['a leading line break', '\nSatış'],
+    ['a trailing no-break space', 'Satış\u00A0'],
+    ['a leading ideographic space', '\u3000Satış'],
+    ['201 characters', 'ş'.repeat(201)],
+    ['a megabyte', 'a'.repeat(1_000_000)],
+    ['a decomposed letter', 'Satı' + 's\u0327'],
+  ])('refuses a name of %s', async (_, name) => {
+    expect(await named(name)).toBe('23514 org_node_name_check');
+  });
+
+  it.each(['Şube İzmir Iğdır ısı ÇÖĞÜ', 'A B', 'ş'.repeat(200), 'x'])(
+    'accepts the name %j',
+    async (name) => {
+      expect(await named(name)).toBe('ok');
+    },
+  );
 
   it('shows a tenant its own nodes and nothing without a context', async () => {
     const count =
@@ -392,15 +427,15 @@ describe('moving a node and changing its type, once somebody may', () => {
   });
 
   it('refuses a two-node cycle', async () => {
-    const { legal_entity: entity, department } = w.nodesOf(w.a);
+    const { legal_entity: entity } = w.nodesOf(w.a);
     const branch = await fresh('branch', entity);
     const below = await fresh('department', branch);
-    // The branch under its own child: claimed truthfully it breaks the order, falsely the key.
+    // The branch under its own child. As a branch it breaks the order; as a team, which would be in
+    // order, the child still refers to it as a branch.
     const truthful = w.owner.query(MOVE, [w.a, branch.id, 'branch', below.id, 'department']);
     expect(await outcome(truthful)).toBe('23514 org_node_rank_check');
     const forged = w.owner.query(MOVE, [w.a, branch.id, 'team', below.id, 'department']);
     expect(await outcome(forged)).toBe('23503 org_node_parent_fkey');
-    expect(department.id).not.toBe(below.id);
     await assertTree();
   });
 

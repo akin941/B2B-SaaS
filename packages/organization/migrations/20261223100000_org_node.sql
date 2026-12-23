@@ -41,7 +41,14 @@ CREATE TABLE app.org_node (
   ),
   CONSTRAINT org_node_legal_entity_check
     CHECK (type = 'legal_entity' OR (tax_number IS NULL AND country IS NULL)),
-  CONSTRAINT org_node_name_check CHECK (name <> ''),
+  -- One spelling of a name as far as its form goes: 1 to 200 characters, composed (NFC), and no
+  -- white space (Unicode White_Space) at either end. Case and invisible characters are not ruled on.
+  CONSTRAINT org_node_name_check CHECK (
+    char_length(name) BETWEEN 1 AND 200
+    AND name IS NFC NORMALIZED
+    AND name !~ '^[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]'
+    AND name !~ '[\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]$'
+  ),
   CONSTRAINT org_node_status_check CHECK (status IN ('active', 'archived')),
   CONSTRAINT org_node_version_check CHECK (version > 0)
 );

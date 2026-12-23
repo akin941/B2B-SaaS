@@ -50,6 +50,10 @@ interface Subject {
   column: string;
   /** Whether the allowlist lets app_auth read it. */
   readable: boolean;
+  /** What it lists for app_auth to read, or nothing. */
+  authRead: string;
+  /** Whether the allowlist pins what the application roles hold. */
+  pinned: boolean;
   /** What the row factory says app_runtime may not do with it. */
   denied: readonly WritePrivilege[];
   /** What it holds instead of `UPDATE`, where that is not the whole table's. */
@@ -357,7 +361,9 @@ const MUTATIONS: readonly Mutation[] = [
     kind: 'MATERIALIZED VIEW app.everything',
   }),
   // Fired by a tenant's own statement, with the rights of the function's owner. The same value each
-  // time: once a row has it, a second run shows nothing.
+  // time: once a row has it, a second run shows nothing, and leaves the row alone. PostgreSQL checks
+  // the foreign keys again of a row that one transaction changes twice, and a row that the suite left
+  // dangling, with the keys off, would fail a table that refers to itself.
   ...(['INSERT', 'UPDATE', 'DELETE'] as const).map((command): Mutation => {
     const row = command === 'DELETE' ? 'OLD' : 'NEW';
     return {
@@ -368,7 +374,8 @@ const MUTATIONS: readonly Mutation[] = [
         CREATE FUNCTION app.meddle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
           SET search_path = '' AS $$BEGIN
             IF pg_catalog.pg_trigger_depth() = 1 THEN
-              UPDATE ${table} SET touched = true WHERE ${column} <> ${row}.${column};
+              UPDATE ${table} SET touched = true
+                WHERE ${column} <> ${row}.${column} AND touched IS NOT true;
             END IF;
             RETURN NULL;
           END$$;
@@ -451,8 +458,10 @@ const MUTATIONS: readonly Mutation[] = [
     // Row-level security still hides every row from it: the finding is that it is not refused.
     name: 'app_auth may read and write the table',
     mutate: (table) => `GRANT INSERT, UPDATE, DELETE, SELECT ON ${table} TO app_auth`,
-    revert: (table, { readable }) =>
-      `REVOKE INSERT, UPDATE, DELETE${readable ? '' : ', SELECT'} ON ${table} FROM app_auth`,
+    // Revoking the table's SELECT takes the columns with it, so those are granted again.
+    revert: (table, { authRead }) =>
+      `REVOKE INSERT, UPDATE, DELETE, SELECT ON ${table} FROM app_auth;
+       ${authRead === '' ? '' : `GRANT ${authRead} ON ${table} TO app_auth`}`,
     catalog: 'auth-grants',
     behaviour: { auth: ['auth-access'] },
     opensAuth: true,
@@ -518,7 +527,10 @@ const tables = await (async () => {
         const entry = ALLOWLIST.find((item) => 'object' in item && item.object === name);
         const listed = entry && 'privileges' in entry ? entry.privileges.app_runtime : undefined;
         const update = listed?.find((privilege) => privilege.startsWith('UPDATE')) ?? 'UPDATE';
-        return { table: name, key, column, readable: auth.length > 0, denied, update };
+        const authRead = auth.find((privilege) => privilege.startsWith('SELECT')) ?? '';
+        const pinned = listed !== undefined;
+        const readable = auth.length > 0;
+        return { table: name, key, column, readable, authRead, pinned, denied, update };
       }),
     );
   } finally {
@@ -647,7 +659,7 @@ describe.concurrent('a break of isolation', () => {
       const rules = violations.map((violation) => violation.rule);
       report(name, table, 'catalog', rules);
       // Where an entry lists the privileges, a difference in them is one of its own.
-      if (catalog === null) expect(rules).toEqual(subject.readable ? ['exact-privileges'] : []);
+      if (catalog === null) expect(rules).toEqual(subject.pinned ? ['exact-privileges'] : []);
       else if (catalog === 'auth-grants' && subject.readable) {
         expect(rules).toEqual(['exact-privileges']);
       } else expect(rules).toContain(catalog);

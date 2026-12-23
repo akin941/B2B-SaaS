@@ -64,6 +64,42 @@ async function ownTenant(tx: Tx, tenantId: string): Promise<void> {
   );
 }
 
+/** A node of the tenant under `parent`, or a legal entity where there is none. */
+async function node(
+  tx: Tx,
+  tenantId: string,
+  type: string,
+  parent?: { id: string; type: string },
+): Promise<{ id: string; type: string }> {
+  const id = randomUUID();
+  await tx.query(
+    `INSERT INTO app.org_node (tenant_id, id, type, name, parent_id, parent_type)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [tenantId, id, type, `node ${id}`, parent?.id ?? null, parent?.type ?? null],
+  );
+  return { id, type };
+}
+
+registerRowFactory('app.org_node', {
+  // A node ends by its status, and moving one is not granted.
+  denied: ['DELETE', 'MOVE'],
+  // A department under a branch: the suite gives the branch the type of a new row where no
+  // privilege stops it, and then the foreign key must be what refuses, not the rank of the two.
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    const root = await node(tx, tenantId, 'legal_entity');
+    const parent = await node(tx, tenantId, 'branch', root);
+    const id = randomUUID();
+    return {
+      values: {
+        ...{ id, type: 'department', name: `node ${id}` },
+        ...{ parent_id: parent.id, parent_type: parent.type },
+      },
+      change: { column: 'status', value: 'archived' },
+    };
+  },
+});
+
 /** Only `app_auth` may write a person. */
 async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
   const text = 'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3)';
@@ -77,7 +113,10 @@ registerRowFactory('app.membership', {
   row: async (tx, tenantId, auth) => {
     await ownTenant(tx, tenantId);
     return {
-      values: { id: randomUUID(), user_id: await person(auth), type: 'internal', status: 'active' },
+      values: {
+        ...{ id: randomUUID(), user_id: await person(auth), type: 'internal', status: 'active' },
+        home_node_id: (await node(tx, tenantId, 'legal_entity')).id,
+      },
       change: { column: 'status', value: 'inactive' },
     };
   },

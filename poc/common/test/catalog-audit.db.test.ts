@@ -1,0 +1,96 @@
+// The catalog leak gate on the PoC schema, with an allow-list of the PoC's own. Only this file of
+// `poc/` may import the gate's catalog audit and allow-list (.dependency-cruiser.cjs).
+import { createScratchDatabase, type ScratchDb } from '@aibos/db/test-support';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  ALLOWLIST,
+  type AllowlistItem,
+} from '../../../packages/testing/src/leak-gate/allowlist.ts';
+import { auditCatalog } from '../../../packages/testing/src/leak-gate/catalog.ts';
+import { TABLES } from '../src/tables.ts';
+import { POC_MIGRATIONS } from '../src/world.ts';
+
+/** The one thing the product list does not know: the schema itself. No table is exempted. */
+const POC_SCHEMA: AllowlistItem = {
+  object: 'poc',
+  exempts: ['unknown-schema'],
+  reason: 'Throwaway schema of the proof of concept; its tables follow the tenant table contract',
+  privileges: { app_runtime: ['USAGE'], app_auth: [] },
+};
+const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
+
+type Client = Awaited<ReturnType<ScratchDb['connect']>>;
+
+let scratch: ScratchDb;
+const clients: Client[] = [];
+let owner: Client;
+let roleClients: Record<'app_runtime' | 'app_auth', Client>;
+
+beforeAll(async () => {
+  scratch = await createScratchDatabase({ migrationRoots: [POC_MIGRATIONS] });
+  const connect = async (role: Parameters<ScratchDb['connect']>[0]) => {
+    const client = await scratch.connect(role);
+    clients.push(client);
+    return client;
+  };
+  owner = await connect('app_owner');
+  roleClients = { app_runtime: await connect('app_runtime'), app_auth: await connect('app_auth') };
+});
+afterAll(async () => {
+  await Promise.all(clients.map((client) => client.end()));
+  await scratch.drop();
+});
+
+const tables = Object.values(TABLES);
+const audit = (allowlist: readonly AllowlistItem[] = POC_ALLOWLIST) =>
+  auditCatalog(owner, allowlist, { roleClients, minTenantTables: tables.length });
+
+/** Runs `change`, audits, and takes it back with `undo`. */
+async function broken(change: string, undo: string) {
+  await owner.query(change);
+  try {
+    return (await audit()).violations.map(({ rule, object }) => `${rule} ${object}`);
+  } finally {
+    await owner.query(undo);
+  }
+}
+
+const CANONICAL = `(tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))`;
+
+describe('catalog audit of the PoC schema', () => {
+  it('finds every table and no violation', async () => {
+    const { tenantTables, violations } = await audit();
+    expect(violations).toEqual([]);
+    expect(tenantTables.map((t) => `${t.schema}.${t.name}`).sort()).toEqual(tables.toSorted());
+  });
+
+  it('is red without the entry for the schema', async () => {
+    const { violations } = await audit(ALLOWLIST);
+    expect(violations).toMatchObject([{ rule: 'unknown-schema', object: 'poc' }]);
+  });
+
+  it('is red when a policy is replaced by true', async () => {
+    expect(
+      await broken(
+        'ALTER POLICY tenant_isolation ON poc.task USING (true)',
+        `ALTER POLICY tenant_isolation ON poc.task USING ${CANONICAL}`,
+      ),
+    ).toEqual(['policy-exact poc.task']);
+  });
+
+  it('is red when row-level security is not forced, or a grant is wider', async () => {
+    expect(
+      await broken(
+        'ALTER TABLE poc.review NO FORCE ROW LEVEL SECURITY',
+        'ALTER TABLE poc.review FORCE ROW LEVEL SECURITY',
+      ),
+    ).toEqual(['rls-forced poc.review']);
+    expect(
+      await broken(
+        'GRANT TRUNCATE ON poc.review TO app_runtime',
+        'REVOKE TRUNCATE ON poc.review FROM app_runtime',
+      ),
+    ).toContain('runtime-grants poc.review');
+    expect((await audit()).violations).toEqual([]);
+  });
+});

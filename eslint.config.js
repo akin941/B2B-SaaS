@@ -179,8 +179,8 @@ export default defineConfig(
     // Generated output only: a source folder named coverage or .turbo is still linted.
     'coverage/',
     '.turbo/',
-    '{apps,packages,modules}/*/coverage/',
-    '{apps,packages,modules}/*/.turbo/',
+    '{apps,packages,modules,poc}/*/coverage/',
+    '{apps,packages,modules,poc}/*/.turbo/',
     '.superpowers',
   ]),
   js.configs.recommended,

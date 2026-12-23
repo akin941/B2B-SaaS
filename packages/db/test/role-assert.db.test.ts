@@ -7,7 +7,7 @@ import {
   RuntimeRoleError,
   type RoleViolation,
 } from '../src/bootstrap/index.ts';
-import { SQL_TEXT_FUNCTIONS, TENANT_OPENER } from '../src/role-assert.ts';
+import { SQL_TEXT_FUNCTIONS, TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import { connect, connectAs, password, prefix } from './database.ts';
 
 const run = prefix();
@@ -103,9 +103,13 @@ describe('assertRuntimeRole passes', () => {
   ] as const)('%s (pooled: %s)', async (role, pooled) => {
     const client = await connect(role, { pooled });
     try {
-      // app_auth has no opener: it works before there is a tenant.
-      const functions = role === 'app_auth' ? [[], []] : [];
-      await expect(assertRuntimeRole(client, ...functions)).resolves.toBeUndefined();
+      const [own, other] =
+        role === 'app_auth' ? [USER_OPENER, TENANT_OPENER] : [TENANT_OPENER, USER_OPENER];
+      await expect(assertRuntimeRole(client, [], [own])).resolves.toBeUndefined();
+      // As the other role it fails twice over.
+      const refused = assertRuntimeRole(client, [], [other]);
+      await expect(refused).rejects.toThrow(`missing-function [${other}]`);
+      await expect(refused).rejects.toThrow(`application-function [${own}]`);
     } finally {
       await client.end();
     }
@@ -173,6 +177,8 @@ describe('assertRuntimeRole fails', () => {
     const role = await temporaryRole('superuser', 'SUPERUSER');
     const violations = await violationsOfLogin(role);
     expect(violations.map((v) => v.property).sort()).toEqual([
+      // The opener of the other role.
+      'application-function',
       'authid-read',
       'create-in-app',
       'create-in-database',
@@ -322,6 +328,25 @@ describe('assertRuntimeRole fails', () => {
       ]);
     } finally {
       await admin.query(`REVOKE EXECUTE ON FUNCTION ${set} FROM app_auth`);
+    }
+  });
+
+  it('for a role that holds both openers, whichever pool it is meant for', async () => {
+    const role = await temporaryRole('both');
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO ${role}`);
+    const client = await connectAs({ user: role, password: secret });
+    try {
+      for (const [own, other] of [
+        [TENANT_OPENER, USER_OPENER],
+        [USER_OPENER, TENANT_OPENER],
+      ] as const) {
+        await expect(assertRuntimeRole(client, [], [own])).rejects.toThrow(
+          `application-function [${other}]`,
+        );
+      }
+    } finally {
+      await client.end();
+      await admin.query(`REVOKE EXECUTE ON FUNCTION ${USER_OPENER} FROM ${role}`);
     }
   });
 

@@ -47,11 +47,11 @@ describe('the exports', () => {
   it('of @aibos/db/bootstrap', () => {
     const values = [
       ...['AllowedRoleSettingsError', 'DbCheckError', 'DbConfigError', 'RuntimeRoleError'],
-      ...['assertRuntimeRole', 'createDb', 'issueTenantContext'],
+      ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'issueTenantContext'],
     ];
     const types = [
       ...['DbCheck', 'DbConfig', 'RoleCheckClient', 'RoleViolation', 'RoleViolationProperty'],
-      'TenantContextInput',
+      ...['AuthDb', 'AuthTx', 'TenantContextInput'],
     ];
     expect(exportsOf(entries.bootstrap)).toEqual([...values, ...types].sort());
     expect(Object.keys(bootstrap).sort()).toEqual(values.sort());

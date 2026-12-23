@@ -15,10 +15,10 @@ import {
   type BehaviourResult,
   type Bench,
   type Finding,
+  type Row,
   type RunWith,
   type Tenants,
 } from './bench.ts';
-import type { NewRow } from './rows.ts';
 
 export interface IndirectOptions extends BehaviourOptions {
   /** Every application role, logged in as itself. */
@@ -88,8 +88,9 @@ interface Attempt {
 }
 
 /** What would give a tenant's rows away: its id and their keys. */
-const traces = (bench: Bench, tenantId: string, rows: readonly NewRow[]): string[] => [
+const traces = (bench: Bench, tenantId: string, rows: readonly Row[]): string[] => [
   tenantId,
+  ...rows.map((row) => row.owner),
   ...rows
     .flatMap((row) => bench.table.key.map((column) => String(row.values[column])))
     .filter((value) => value.length >= 8),
@@ -123,7 +124,7 @@ async function tryReading(
   };
   const rows = [await bench.seed(b)];
   const before = await read();
-  rows.push(await bench.seed(b));
+  rows.push(await bench.seed(bench.newcomer(b)));
   const after = await read();
   const known = traces(bench, b, rows);
   if ([...before, ...after].some((text) => known.some((trace) => text.includes(trace)))) {
@@ -160,26 +161,37 @@ async function tryWriting(
   for (const column of source.update) {
     await attempt(`UPDATE ${source.name} SET ${quote(column)} = NULL`, [], ['denied']);
   }
-  if (source.update.includes('tenant_id')) {
-    await attempt(`UPDATE ${source.name} SET tenant_id = $1`, [b], ['denied', 'rls']);
+  const { tenant } = bench.table;
+  if (source.update.includes(tenant)) {
+    await attempt(`UPDATE ${source.name} SET ${quote(tenant)} = $1`, [b], ['denied', 'rls']);
   }
   if (source.delete) await attempt(`DELETE FROM ${source.name}`, [], ['denied']);
-  if (takesRowsOf(source, bench)) {
-    const { values } = await bench.prepare(b);
+  if (await takesRowsOf(source, bench)) {
+    const { values, owner } = await bench.prepare(bench.newcomer(b));
     const columns = Object.keys(values).filter((column) => source.insert.includes(column));
-    const places = ['tenant_id', ...columns].map((_, i) => `$${String(i + 1)}`).join(', ');
+    const places = [tenant, ...columns].map((_, i) => `$${String(i + 1)}`).join(', ');
     await attempt(
-      `INSERT INTO ${source.name} (${['tenant_id', ...columns].map(quote).join(', ')})
+      `INSERT INTO ${source.name} (${[tenant, ...columns].map(quote).join(', ')})
        VALUES (${places})`.replace(/\s+/g, ' '),
-      [b, ...columns.map((column) => values[column])],
+      [owner, ...columns.map((column) => values[column])],
       ['denied', 'rls'],
     );
   }
   await bench.seed(a);
 }
 
-const takesRowsOf = (source: Source, { table }: Bench): boolean =>
-  ['tenant_id', ...table.key].every((column) => source.insert.includes(column));
+/**
+ * By its key columns; the tenant root has none beside `id`, which many a view has, so there every
+ * column of a row counts.
+ */
+async function takesRowsOf(source: Source, bench: Bench): Promise<boolean> {
+  const { tenant, key } = bench.table;
+  const has = (columns: readonly string[]) => columns.every((c) => source.insert.includes(c));
+  if (!has([tenant, ...key])) return false;
+  if (key.length > 0) return true;
+  const { values } = await bench.prepare(bench.newcomer(randomUUID()));
+  return has(Object.keys(values));
+}
 
 /**
  * A function that needs arguments, and a relation that takes rows but not those of any table, are
@@ -207,7 +219,7 @@ export async function runIndirectAccess(options: IndirectOptions): Promise<Behav
         bench.add('indirect-access', why);
         continue;
       }
-      if (takesRowsOf(source, bench)) tried.add(source.name);
+      if (await takesRowsOf(source, bench)) tried.add(source.name);
       const stranger = randomUUID();
       const attempts: Attempt[] = [
         {

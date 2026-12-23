@@ -6,8 +6,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createDb } from '../src/bootstrap/index.ts';
-import { TENANT_OPENER } from '../src/role-assert.ts';
+import { createAuthDb, createDb } from '../src/bootstrap/index.ts';
+import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
 import { configFor, createSampleDatabase } from './gate.ts';
 
@@ -58,18 +58,25 @@ async function state(): Promise<unknown> {
 }
 
 /** The message of a refused start-up, or null when the application starts. */
-async function startUp(): Promise<string | null> {
+async function refusalOf(open: () => Promise<{ close(): Promise<void> }>): Promise<string | null> {
   try {
-    await (await createDb(configFor(scratch.name, { via: 'direct' }))).close();
+    await (await open()).close();
     return null;
   } catch (error) {
     return (error as Error).message;
   }
 }
+const startUp = () => refusalOf(() => createDb(configFor(scratch.name, { via: 'direct' })));
+/** The same for the pool of the pre-login role. */
+const authStartUp = () =>
+  refusalOf(() => createAuthDb(configFor(scratch.name, { role: 'app_auth', via: 'direct' })));
 
 const NAMES_THE_FILE = 'database.sql to this database as a superuser';
 const REPLACE = `CREATE OR REPLACE FUNCTION app.open_tenant_transaction(tenant uuid, actor text)
   RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`;
+const REPLACE_USER = `CREATE OR REPLACE FUNCTION app.open_user_transaction(user_id uuid)
+  RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`;
+const NOT_OPENED = '"opener" failed: no transaction could be opened (SQLSTATE 42501)';
 const SET_CONFIG = 'pg_catalog.set_config(text, text, boolean)';
 
 describe('running the bootstrap file again', () => {
@@ -78,52 +85,102 @@ describe('running the bootstrap file again', () => {
     await superuser.query(bootstrap);
     expect(await state()).toEqual(before);
     expect(await startUp()).toBeNull();
+    expect(await authStartUp()).toBeNull();
   });
 
-  /** `seen`: what start-up says before, or null where app_runtime cannot see it or need not. */
-  it.each<[title: string, drift: string, seen: string | null]>([
+  /**
+   * `seen`: what the start-up of app_runtime says before, and that of app_auth; null where the role
+   * cannot see it or need not.
+   */
+  it.each<[title: string, drift: string, runtime: string | null, auth: string | null]>([
+    // Each opener, with the other role as the one it is not for.
+    ...(
+      [
+        ['tenant opener', TENANT_OPENER, 'app_runtime', 'app_auth', REPLACE],
+        ['user opener', USER_OPENER, 'app_auth', 'app_runtime', REPLACE_USER],
+      ] as const
+    ).flatMap(([name, opener, holder, other, replace]) => {
+      /** In the order of the two start-ups, whoever holds this opener. */
+      const seen = (own: string | null, others: string | null) =>
+        holder === 'app_runtime' ? ([own, others] as const) : ([others, own] as const);
+      const rows: [string, string, readonly [string | null, string | null]][] = [
+        [
+          `granted to ${other}`,
+          `GRANT EXECUTE ON FUNCTION ${opener} TO ${other}`,
+          seen('shared-function', 'application-function'),
+        ],
+        [
+          'granted to PUBLIC',
+          `GRANT EXECUTE ON FUNCTION ${opener} TO PUBLIC`,
+          seen('shared-function', 'application-function'),
+        ],
+        [
+          'granted with grant option',
+          `GRANT EXECUTE ON FUNCTION ${opener} TO ${holder} WITH GRANT OPTION`,
+          seen('function-grant-option', null),
+        ],
+        [
+          `passed on by ${holder}`,
+          `GRANT EXECUTE ON FUNCTION ${opener} TO ${holder} WITH GRANT OPTION;
+           SET ROLE ${holder}; GRANT EXECUTE ON FUNCTION ${opener} TO ${other}; RESET ROLE`,
+          seen('shared-function', 'application-function'),
+        ],
+        [
+          `taken from ${holder}`,
+          `REVOKE EXECUTE ON FUNCTION ${opener} FROM ${holder}`,
+          seen('missing-function', null),
+        ],
+        ['gone', `DROP FUNCTION ${opener}`, seen('missing-function', null)],
+        ['of another owner', `ALTER FUNCTION ${opener} OWNER TO postgres`, seen(null, null)],
+        [
+          'with the rights of its caller',
+          `ALTER FUNCTION ${opener} SECURITY INVOKER`,
+          seen(NOT_OPENED, null),
+        ],
+        ['with another body', `${replace} AS 'BEGIN END'`, seen('"opener"', null)],
+        [
+          'with another configuration',
+          `ALTER FUNCTION ${opener} SET search_path = public`,
+          seen(null, null),
+        ],
+      ];
+      return rows.map(
+        ([title, drift, [runtime, auth]]): [string, string, string | null, string | null] => [
+          `the ${name} ${title}`,
+          drift,
+          runtime,
+          auth,
+        ],
+      );
+    }),
     [
-      'the opener granted to app_auth',
-      `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_auth`,
-      'shared-function',
+      'schema app owned by another role',
+      'ALTER SCHEMA app OWNER TO postgres',
+      'schema-owner',
+      'schema-owner',
     ],
     [
-      'the opener granted to PUBLIC',
-      `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO PUBLIC`,
-      'shared-function',
+      'USAGE on schema app taken from app_runtime',
+      'REVOKE USAGE ON SCHEMA app FROM app_runtime',
+      NOT_OPENED,
+      null,
     ],
     [
-      'the opener granted with grant option',
-      `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_runtime WITH GRANT OPTION`,
-      'function-grant-option',
+      'USAGE on schema app taken from app_auth',
+      'REVOKE USAGE ON SCHEMA app FROM app_auth',
+      null,
+      NOT_OPENED,
     ],
     [
-      'the opener passed on by app_runtime',
-      `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_runtime WITH GRANT OPTION;
-       SET ROLE app_runtime; GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_auth; RESET ROLE`,
-      'shared-function',
-    ],
-    [
-      'the opener taken from app_runtime',
-      `REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM app_runtime`,
-      'missing-function',
-    ],
-    ['no opener', `DROP FUNCTION ${TENANT_OPENER}`, 'missing-function'],
-    ['schema app owned by another role', 'ALTER SCHEMA app OWNER TO postgres', 'schema-owner'],
-    ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO app_runtime', 'create-in-app'],
-    [
-      'set_config granted to app_auth',
-      `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_auth`,
-      'shared-set-config',
-    ],
-    [
-      'set_config granted to app_runtime',
-      `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime`,
-      'set-config-function',
+      'USAGE on schema app with grant option',
+      'GRANT USAGE ON SCHEMA app TO app_auth WITH GRANT OPTION',
+      null,
+      null,
     ],
     [
       'set_config granted to PUBLIC',
       `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO PUBLIC`,
+      'set-config-function',
       'set-config-function',
     ],
     [
@@ -131,88 +188,148 @@ describe('running the bootstrap file again', () => {
       `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_owner WITH GRANT OPTION;
        SET ROLE app_owner; GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_auth; RESET ROLE`,
       'shared-set-config',
+      'set-config-function',
     ],
-    [
-      'a query-from-text function granted to app_runtime',
-      'GRANT EXECUTE ON FUNCTION ts_stat(text) TO app_runtime',
-      'sql-text-function',
-    ],
-    [
-      'UPDATE on pg_settings granted to app_runtime',
-      'GRANT UPDATE (setting) ON pg_settings TO app_runtime',
-      'settings-update',
-    ],
-    ['CREATE on schema public', 'GRANT CREATE ON SCHEMA public TO app_runtime', 'create-in-public'],
-    ...(['CREATE', 'TEMPORARY'] as const).map((privilege): [string, string, string | null] => [
-      `${privilege} on the database`,
-      `DO $$ BEGIN
-         EXECUTE format('GRANT ${privilege} ON DATABASE %I TO app_runtime', current_database());
-       END $$`,
-      privilege === 'CREATE' ? 'create-in-database' : null,
-    ]),
-    [
-      'the large-object functions',
-      `GRANT EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea),
-         lo_put(oid, bigint, bytea), lowrite(integer, bytea), lo_truncate(integer, integer),
-         lo_truncate64(integer, bigint) TO app_runtime`,
-      null,
-    ],
-    ['an opener of another owner', `ALTER FUNCTION ${TENANT_OPENER} OWNER TO postgres`, null],
-    [
-      'an opener with the rights of its caller',
-      `ALTER FUNCTION ${TENANT_OPENER} SECURITY INVOKER`,
-      '"opener" failed: no transaction could be opened (SQLSTATE 42501)',
-    ],
-    ['an opener with another body', `${REPLACE} AS 'BEGIN END'`, '"opener"'],
-    [
-      'an opener with another configuration',
-      `ALTER FUNCTION ${TENANT_OPENER} SET search_path = public`,
-      null,
-    ],
-  ])('restores: %s', async (_, drift, seen) => {
+    ...(['app_runtime', 'app_auth'] as const).flatMap((role) => {
+      const own = (seen: string | null, other: string | null = null) =>
+        role === 'app_runtime' ? ([seen, other] as const) : ([other, seen] as const);
+      const rows: [string, string, readonly [string | null, string | null]][] = [
+        ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO $role', own('create-in-app')],
+        [
+          'set_config',
+          `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO $role`,
+          own('set-config-function', 'shared-set-config'),
+        ],
+        [
+          'a query-from-text function',
+          'GRANT EXECUTE ON FUNCTION ts_stat(text) TO $role',
+          own('sql-text-function'),
+        ],
+        [
+          'UPDATE on pg_settings',
+          'GRANT UPDATE (setting) ON pg_settings TO $role',
+          own('settings-update'),
+        ],
+        [
+          'CREATE on schema public',
+          'GRANT CREATE ON SCHEMA public TO $role',
+          own('create-in-public'),
+        ],
+        ...(['CREATE', 'TEMPORARY'] as const).map((privilege): (typeof rows)[number] => [
+          `${privilege} on the database`,
+          `DO $$ BEGIN
+             EXECUTE format('GRANT ${privilege} ON DATABASE %I TO $role', current_database());
+           END $$`,
+          own(privilege === 'CREATE' ? 'create-in-database' : null),
+        ]),
+        [
+          'the large-object functions',
+          `GRANT EXECUTE ON FUNCTION lo_creat(integer), lo_create(oid), lo_from_bytea(oid, bytea),
+             lo_put(oid, bigint, bytea), lowrite(integer, bytea), lo_truncate(integer, integer),
+             lo_truncate64(integer, bigint) TO $role`,
+          own(null),
+        ],
+      ];
+      return rows.map(
+        ([title, drift, [runtime, auth]]): [string, string, string | null, string | null] => [
+          `${title} granted to ${role}`,
+          drift.replaceAll('$role', role),
+          runtime,
+          auth,
+        ],
+      );
+    }),
+  ])('restores: %s', async (_, drift, runtime, auth) => {
     const pinned = await state();
     await superuser.query(drift);
     expect(await state()).not.toEqual(pinned);
-    const message = await startUp();
-    if (seen === null) expect(message).toBeNull();
-    else expect(message).toContain(seen);
+    for (const [message, seen] of [
+      [await startUp(), runtime],
+      [await authStartUp(), auth],
+    ] as const) {
+      if (seen === null) expect(message).toBeNull();
+      else expect(message).toContain(seen);
+      // Except for CREATE, the remedy is named wherever the role check refuses.
+      const named = message?.includes('check "role"') === true && !message.includes('create-in-');
+      expect(message?.includes(NAMES_THE_FILE) ?? false).toBe(named);
+    }
 
     await superuser.query(bootstrap);
     expect(await state()).toEqual(pinned);
     expect(await startUp()).toBeNull();
+    expect(await authStartUp()).toBeNull();
   });
 
-  it.each<[string, string, boolean]>([
-    ['drift the file repairs', `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime`, true],
+  it.each<[string, string, boolean, typeof startUp]>([
+    [
+      'drift the file repairs',
+      `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime`,
+      true,
+      startUp,
+    ],
     [
       'several of them',
       `DROP FUNCTION ${TENANT_OPENER}; GRANT UPDATE ON pg_settings TO PUBLIC`,
       true,
+      startUp,
     ],
     [
       'an overload',
       `CREATE FUNCTION app.open_tenant_transaction(text, text) RETURNS int LANGUAGE sql RETURN 1`,
       false,
+      startUp,
     ],
     [
       'an overload beside drift the file repairs',
       `CREATE FUNCTION app.open_tenant_transaction(text, text) RETURNS int LANGUAGE sql RETURN 1;
        GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime`,
       false,
+      startUp,
     ],
     [
       'the opener granted to a role the file does not know',
       `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO pg_monitor`,
       false,
+      startUp,
     ],
-  ])('is named by start-up only where it helps: %s', async (_, drift, helps) => {
+    [
+      'the user opener gone and the tenant opener at app_auth',
+      `DROP FUNCTION ${USER_OPENER}; GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_auth`,
+      true,
+      authStartUp,
+    ],
+    [
+      'an overload of the user opener',
+      `CREATE FUNCTION app.open_user_transaction(text) RETURNS int LANGUAGE sql RETURN 1`,
+      false,
+      authStartUp,
+    ],
+    [
+      'the user opener granted to a role the file does not know',
+      `GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO pg_monitor`,
+      false,
+      authStartUp,
+    ],
+  ])('is named by start-up only where it helps: %s', async (_, drift, helps, start) => {
     await superuser.query(drift);
-    const message = await startUp();
+    const message = await start();
     expect(message).not.toBeNull();
     expect(message?.includes(NAMES_THE_FILE)).toBe(helps);
     await superuser.query(bootstrap);
     // Not repaired: the start-up stays refused.
-    expect((await startUp()) === null).toBe(helps);
+    expect((await start()) === null).toBe(helps);
+  });
+
+  it('is not named for a pool that was given the role of the other', async () => {
+    const swapped = [
+      await refusalOf(() => createAuthDb(configFor(scratch.name, { via: 'direct' }))),
+      await refusalOf(() => createDb(configFor(scratch.name, { role: 'app_auth', via: 'direct' }))),
+    ];
+    for (const message of swapped) {
+      expect(message).toContain('missing-function');
+      expect(message).toContain('application-function');
+      expect(message).not.toContain(NAMES_THE_FILE);
+    }
   });
 
   it('fails loudly, and changes nothing, on an opener with other argument names', async () => {

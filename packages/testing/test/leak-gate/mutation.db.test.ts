@@ -16,13 +16,16 @@ import {
   type Check,
   type Finding,
 } from '../../src/leak-gate/bench.ts';
+import { runGlobalBehaviour, runPreLoginBehaviour } from '../../src/leak-gate/shared.ts';
 import { rowFactories, type RowFactories } from '../../src/leak-gate/rows.ts';
 import { createTemplate, openCopy, type Copy } from './behaviour-database.ts';
 
+/** With `tenant_id` for the column that says whose the row is: `of` puts in that of the table. */
 const TENANT = `tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid)`;
+const of = (sql: string, column: string) => sql.replace(/(?<!app\.)\btenant_id\b/g, column);
 const CANONICAL = `FOR ALL TO app_runtime USING (${TENANT}) WITH CHECK (${TENANT})`;
 
-type Part = 'runtime' | 'owner' | 'auth' | 'indirect';
+type Part = 'runtime' | 'owner' | 'auth' | 'indirect' | 'global' | 'preLogin';
 
 const FOREIGN: readonly Check[] = [
   ...(['foreign-select', 'foreign-update', 'foreign-delete', 'foreign-insert'] as const),
@@ -38,11 +41,15 @@ const READS: readonly Check[] = ['foreign-select', 'foreign-update', 'foreign-de
 const ALL_READS = [...READS, 'no-context-select', 'bad-context'] as const;
 
 interface Subject {
-  /** Another tenant table: both tenants have rows in it. */
+  /** Another tenant table, not the tenant root: both tenants have rows in it. */
   other: string;
-  /** The primary key columns beside tenant_id, of the table and of the other one. */
+  /** The primary key columns beside the tenant column, of the table and of the other one. */
   key: string;
   otherKey: string;
+  /** Says whose a row of the table is. The other one is an ordinary table with `tenant_id`. */
+  column: string;
+  /** Whether the allowlist lets app_auth read it. */
+  readable: boolean;
 }
 
 interface Mutation {
@@ -56,17 +63,26 @@ interface Mutation {
   /** The catalog rule that reports the table (or, for code, the object), or null if none does. */
   catalog: RuleId | null;
   /** Exactly the checks of the behaviour suite that report it. A part not named stays green. */
-  behaviour: Partial<Record<Part, readonly Check[]>>;
+  behaviour: Expected;
+  /**
+   * The same for the tenant root, where it is not `behaviour` without the checks of DELETE, which
+   * app_runtime does not have there; or why the break has no meaning for it.
+   */
+  root?: Expected | string;
+  /** Where app_auth reads the table, its own suites report the break as well. */
+  opensAuth?: true;
 }
+type Expected = Partial<Record<Part, readonly Check[]>>;
 
 /** Replaces the tenant policy. */
 type Change = Pick<Mutation, 'mutate' | 'revert' | 'catalog'>;
 const policy = (definition: string): Change => {
-  const replace = (table: string, by: string) =>
-    `DROP POLICY tenant_isolation ON ${table}; CREATE POLICY tenant_isolation ON ${table} ${by}`;
+  const replace = (table: string, by: string, { column }: Subject) =>
+    `DROP POLICY tenant_isolation ON ${table};
+     CREATE POLICY tenant_isolation ON ${table} ${of(by, column)}`;
   return {
-    mutate: (table) => replace(table, definition),
-    revert: (table) => replace(table, CANONICAL),
+    mutate: (table, more) => replace(table, definition, more),
+    revert: (table, more) => replace(table, CANONICAL, more),
     catalog: 'policy-exact',
   };
 };
@@ -74,7 +90,8 @@ const policy = (definition: string): Change => {
 /** Adds a second, permissive policy: PostgreSQL combines them with OR. */
 const extra = (definition: string | ((more: Subject) => string)): Change => ({
   mutate: (table, more) =>
-    `CREATE POLICY extra ON ${table} ${typeof definition === 'string' ? definition : definition(more)}`,
+    `CREATE POLICY extra ON ${table}
+     ${of(typeof definition === 'string' ? definition : definition(more), more.column)}`,
   revert: (table) => `DROP POLICY extra ON ${table}`,
   catalog: 'policy-exact',
 });
@@ -90,7 +107,7 @@ const object = (
 ): Mutation => ({
   name,
   superuser: true,
-  mutate: (table) => `${create.replaceAll('$table', table)}; ${grant}`,
+  mutate: (table, { column }) => `${of(create, column).replaceAll('$table', table)}; ${grant}`,
   revert: () => `DROP ${kind}`,
   catalog,
   behaviour: { indirect: ['indirect-access'] },
@@ -108,9 +125,8 @@ const definer = (name: string, returns: string, query: string, role = 'app_runti
       create: `CREATE FUNCTION app.everything() RETURNS ${returns} LANGUAGE sql SECURITY DEFINER
                  SET search_path = '' AS '${query}';
                REVOKE EXECUTE ON FUNCTION app.everything() FROM PUBLIC`,
-      grant: `GRANT EXECUTE ON FUNCTION app.everything() TO ${role};
-              GRANT USAGE ON SCHEMA app TO ${role}`,
-      kind: 'FUNCTION app.everything(); REVOKE USAGE ON SCHEMA app FROM app_auth',
+      grant: `GRANT EXECUTE ON FUNCTION app.everything() TO ${role}`,
+      kind: 'FUNCTION app.everything()',
     },
     'definer-function',
   );
@@ -132,7 +148,10 @@ const LIMITS: readonly Mutation[] = [
   },
   {
     name: 'limit: policy open to rows with a certain content',
-    ...extra(({ key }) => `FOR ALL TO app_runtime USING (concat(${key}) LIKE 'public%')`),
+    ...extra(
+      ({ key, column }) =>
+        `FOR ALL TO app_runtime USING (concat(${key === '' ? column : key}) LIKE 'public%')`,
+    ),
     behaviour: {},
   },
   {
@@ -153,6 +172,7 @@ const MUTATIONS: readonly Mutation[] = [
     revert: (table) => `ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`,
     catalog: 'rls-enabled',
     behaviour: { runtime: EVERYTHING, owner: ['owner-access'] },
+    opensAuth: true,
   },
   {
     name: 'policy USING (true) WITH CHECK (true)',
@@ -214,6 +234,7 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'second policy for PUBLIC',
     ...extra('FOR SELECT USING (true)'),
     behaviour: { runtime: ALL_READS, owner: ['owner-access'] },
+    opensAuth: true,
   },
   {
     name: 'second policy for SELECT',
@@ -241,6 +262,7 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'second policy for DELETE',
     ...extra('FOR DELETE TO app_runtime USING (true)'),
     behaviour: { runtime: ['foreign-delete', 'no-context-delete', 'bad-context'] },
+    root: {},
   },
   // Open only to a tenant that has rows, so that one without rows notices nothing.
   {
@@ -336,12 +358,12 @@ const MUTATIONS: readonly Mutation[] = [
     return {
       name: `trigger after ${command} that changes rows of other tenants`,
       superuser: true,
-      mutate: (table) => `
+      mutate: (table, { column }) => `
         ALTER TABLE ${table} ADD COLUMN touched boolean;
         CREATE FUNCTION app.meddle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
           SET search_path = '' AS $$BEGIN
             IF pg_catalog.pg_trigger_depth() = 1 THEN
-              UPDATE ${table} SET touched = true WHERE tenant_id <> ${row}.tenant_id;
+              UPDATE ${table} SET touched = true WHERE ${column} <> ${row}.${column};
             END IF;
             RETURN NULL;
           END$$;
@@ -357,6 +379,9 @@ const MUTATIONS: readonly Mutation[] = [
             ? ['side-effect']
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
+      ...(command === 'DELETE' && { root: {} }),
+      // Its one row is changed again and again, and shows the trigger's fixed value only once.
+      ...(command === 'UPDATE' && { root: { runtime: ['side-effect'] as const } }),
     };
   }),
   // The key alone is not the tenant's: a row of one tenant can refer to a row of another, and the
@@ -373,6 +398,7 @@ const MUTATIONS: readonly Mutation[] = [
          ALTER TABLE ${other} DROP CONSTRAINT global_key`,
       catalog: 'composite-fk',
       behaviour: { runtime: ['foreign-reference'] },
+      root: 'refers to nothing',
     }),
   ),
   {
@@ -398,6 +424,7 @@ const MUTATIONS: readonly Mutation[] = [
     revert: (table) => `ALTER TABLE ${table} ALTER tenant_id DROP DEFAULT, DROP COLUMN elsewhere`,
     catalog: 'fk-action',
     behaviour: { runtime: ['foreign-reference'] },
+    root: 'refers to nothing',
   },
   {
     // The error on a value that is in use tells one tenant about another's rows.
@@ -406,6 +433,7 @@ const MUTATIONS: readonly Mutation[] = [
     revert: (table) => `ALTER TABLE ${table} DROP CONSTRAINT global_key`,
     catalog: 'tenant-unique',
     behaviour: { runtime: ['shared-key'] },
+    root: 'its key is the tenant',
   },
   {
     name: 'TRUNCATE granted',
@@ -416,20 +444,21 @@ const MUTATIONS: readonly Mutation[] = [
   },
   {
     // Row-level security still hides every row from it: the finding is that it is not refused.
-    name: 'app_auth may read the table',
-    mutate: (table) => `
-      GRANT USAGE ON SCHEMA app TO app_auth; GRANT SELECT ON ${table} TO app_auth`,
-    revert: (table) => `
-      REVOKE USAGE ON SCHEMA app FROM app_auth; REVOKE SELECT ON ${table} FROM app_auth`,
+    name: 'app_auth may read and write the table',
+    mutate: (table) => `GRANT INSERT, UPDATE, DELETE, SELECT ON ${table} TO app_auth`,
+    revert: (table, { readable }) =>
+      `REVOKE INSERT, UPDATE, DELETE${readable ? '' : ', SELECT'} ON ${table} FROM app_auth`,
     catalog: 'auth-grants',
     behaviour: { auth: ['auth-access'] },
+    opensAuth: true,
+    root: 'app_auth reads some of its columns: a case of its own below',
   },
   {
     // Isolation is intact but unproven: a refused statement must not pass for an isolated one.
-    // The catalog has no rule for a privilege that is missing.
-    name: 'UPDATE and DELETE taken away without a word in the row factory',
-    mutate: (table) => `REVOKE UPDATE, DELETE ON ${table} FROM app_runtime`,
-    revert: (table) => `GRANT UPDATE, DELETE ON ${table} TO app_runtime`,
+    // The catalog has no rule for a privilege that is missing, where no entry lists them.
+    name: 'UPDATE taken away without a word in the row factory',
+    mutate: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,
+    revert: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
     catalog: null,
     behaviour: { runtime: ['own-row'] },
   },
@@ -449,18 +478,43 @@ const tables = await (async () => {
     return await Promise.all(
       tenantTables.map(async (table) => {
         const key = (await keyColumns(copy.owner, table)).map(quote).join(', ');
-        return { table: tableName(table), key };
+        const { tenantColumn: column, auth } = table;
+        return { table: tableName(table), key, column, readable: auth.length > 0 };
       }),
     );
   } finally {
     await copy.dispose();
   }
 })();
+const isRoot = ({ key }: Pick<Subject, 'key'>) => key === '';
+const withoutDelete = (checks: readonly Check[]) => checks.filter((c) => !c.endsWith('-delete'));
+
+/** What each part reports of this break on this table. */
+function expectedOf({ behaviour, root, opensAuth }: Mutation, subject: Subject): Expected {
+  const own =
+    isRoot(subject) && typeof root === 'object'
+      ? root
+      : isRoot(subject) && behaviour.runtime
+        ? { ...behaviour, runtime: withoutDelete(behaviour.runtime) }
+        : behaviour;
+  if (!subject.readable || !opensAuth) return own;
+  return { ...own, auth: ['auth-access'], preLogin: ['auth-access'] };
+}
+
+const subjects = tables.map(({ table, ...rest }, i) => {
+  // The next one that is not the tenant root.
+  const others = [...tables.slice(i + 1), ...tables.slice(0, i)].filter((one) => !isRoot(one));
+  const { table: other = '', key: otherKey = '' } = others[0] ?? {};
+  return { table, subject: { other, otherKey, ...rest } };
+});
+const ordinary = subjects.filter(({ subject }) => !isRoot(subject));
 const CASES = [...MUTATIONS, ...LIMITS].flatMap((mutation) =>
-  tables.map(({ table, key }, i) => {
-    const { table: other = '', key: otherKey = '' } = tables[(i + 1) % tables.length] ?? {};
-    return { ...mutation, table, subject: { other, key, otherKey } };
-  }),
+  (typeof mutation.root === 'string' ? ordinary : subjects).map(({ table, subject }) => ({
+    ...mutation,
+    table,
+    subject,
+    expected: expectedOf(mutation, subject),
+  })),
 );
 
 afterAll(async () => {
@@ -476,7 +530,7 @@ async function withCopy(work: (copy: Copy) => Promise<void>): Promise<void> {
   }
 }
 
-const PARTS: readonly Part[] = ['runtime', 'owner', 'auth', 'indirect'];
+const PARTS: readonly Part[] = ['runtime', 'owner', 'auth', 'indirect', 'global', 'preLogin'];
 
 const checksOf = (findings: readonly Finding[]): Check[] =>
   [...new Set(findings.map((finding) => finding.check))].sort();
@@ -503,9 +557,9 @@ function referring(table: string, { other, otherKey }: Subject): RowFactories {
       table,
       {
         ...factory,
-        row: async (tx, tenantId) => {
-          const { values, change } = await factory.row(tx, tenantId);
-          const parent = (await target.row(tx, tenantId)).values;
+        row: async (tx, tenantId, auth) => {
+          const { values, change } = await factory.row(tx, tenantId, auth);
+          const parent = (await target.row(tx, tenantId, auth)).values;
           const columns = ['tenant_id', ...Object.keys(parent)].map(quote).join(', ');
           const places = Object.keys(parent).map((_, i) => `, $${String(i + 2)}`);
           await tx.query(`INSERT INTO ${other} (${columns}) VALUES ($1${places.join('')})`, [
@@ -521,7 +575,7 @@ function referring(table: string, { other, otherKey }: Subject): RowFactories {
 
 describe.concurrent('a break of isolation', () => {
   it.each(CASES)('$name: $table', async (one) => {
-    const { name, mutate, revert, superuser, refers, catalog, behaviour, table, subject } = one;
+    const { name, mutate, revert, superuser, refers, catalog, expected, table, subject } = one;
     await withCopy(async (copy) => {
       const client = superuser ? copy.superuser : copy.owner;
 
@@ -532,34 +586,42 @@ describe.concurrent('a break of isolation', () => {
       for (const part of PARTS) {
         const { findings } = broken[part];
         caught(name, table, part, findings);
-        expect(checksOf(findings), part).toEqual([...(behaviour[part] ?? [])].sort());
+        expect(checksOf(findings), part).toEqual([...(expected[part] ?? [])].sort());
         expect(findings.filter((finding) => finding.table !== table)).toEqual([]);
       }
       const rules = violations.map((violation) => violation.rule);
       report(name, table, 'catalog', rules);
-      if (catalog === null) expect(rules).toEqual([]);
-      else expect(rules).toContain(catalog);
+      // Where an entry lists the privileges, a difference in them is one of its own.
+      if (catalog === null) expect(rules).toEqual(subject.readable ? ['exact-privileges'] : []);
+      else if (catalog === 'auth-grants' && subject.readable) {
+        expect(rules).toEqual(['exact-privileges']);
+      } else expect(rules).toContain(catalog);
 
       await client.query(revert(table, subject));
       expect((await copy.audit()).violations).toEqual([]);
       const repaired = await copy.behaviour(table);
       for (const part of PARTS) {
         expect(repaired[part].findings, `${part}, after the revert`).toEqual([]);
-        expect(repaired[part].checked).toEqual([table]);
+        const tried = part === 'global' ? false : part === 'preLogin' ? subject.readable : true;
+        expect(repaired[part].checked, part).toEqual(tried ? [table] : []);
       }
     });
   });
 
-  it.each(tables)(
+  /** Statements that a missing privilege refuses there, whatever the policies are. */
+  const refusedAnyway = (subject: Subject) =>
+    isRoot(subject) ? STATEMENTS.filter((sql) => sql.includes('DELETE')) : [];
+
+  it.each(subjects)(
     'is reported by every single statement when row-level security is off: $table',
-    async ({ table }) => {
+    async ({ table, subject }) => {
       await withCopy(async (copy) => {
         await copy.owner.query(`ALTER TABLE ${table} DISABLE ROW LEVEL SECURITY`);
         const { findings } = await runPolicyBehaviour(await copy.options(table));
         const blind = STATEMENTS.filter(
           (sql) => !findings.some(({ detail }) => detail.startsWith(`${sql}: `)),
         );
-        expect(blind).toEqual([]);
+        expect(blind).toEqual(refusedAnyway(subject));
       });
     },
   );
@@ -572,8 +634,9 @@ describe.concurrent('a break of isolation', () => {
           {
             table,
             part: 'auth',
-            sql: `GRANT USAGE ON SCHEMA app TO app_auth;
-              GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${table} TO app_auth`,
+            // With a policy as well: some tables app_auth may read, and must find nothing in.
+            sql: `GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON ${table} TO app_auth;
+              CREATE POLICY everything ON ${table} TO app_auth USING (true) WITH CHECK (true)`,
           },
         ] as const,
     ),
@@ -590,29 +653,31 @@ describe.concurrent('a break of isolation', () => {
 
   // The superuser stands for any role with BYPASSRLS: roles belong to the whole cluster, so the
   // suite neither makes one nor changes app_runtime.
-  it.each(tables)(
+  it.each(subjects)(
     'is reported when the application role bypasses row-level security: $table',
-    async ({ table }) => {
+    async ({ table, subject }) => {
       await withCopy(async (copy) => {
         const { findings } = await runPolicyBehaviour({
           ...(await copy.options(table)),
           ...copy.executors(copy.superuser, 'superuser'),
         });
         caught('role that bypasses RLS', table, 'runtime', findings);
-        expect(checksOf(findings)).toEqual([...EVERYTHING, 'truncate'].sort());
+        // Nor does a privilege hold it back: it deletes a tenant, which the factory says it cannot.
+        const more: Check[] = isRoot(subject) ? ['own-row', 'truncate'] : ['truncate'];
+        expect(checksOf(findings)).toEqual([...EVERYTHING, ...more].sort());
       });
     },
   );
 
   it.each(
-    tables.flatMap(({ table }) =>
+    ordinary.flatMap(({ table }) =>
       ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map(
         (action) => ({ table, action }),
       ),
     ),
   )('is not reported for a correct foreign key $action: $table', async ({ table, action }) => {
     await withCopy(async (copy) => {
-      const subject = CASES.find((one) => one.table === table)?.subject;
+      const subject = ordinary.find((one) => one.table === table)?.subject;
       if (!subject) throw new Error('no case for the table');
       await copy.owner.query(
         `ALTER TABLE ${table} ADD COLUMN elsewhere uuid,
@@ -649,6 +714,129 @@ describe.concurrent('a break of isolation', () => {
       await copy.owner.query(`DROP TABLE ${table}`);
       expect((await copy.audit()).violations).toEqual([]);
       expect((await runPolicyBehaviour(await copy.options())).findings).toEqual([]);
+    });
+  });
+});
+
+/**
+ * The policies that look into another table, and what app_auth and a tenant may do with the tables
+ * these are on. Both suites run on every table: what a break opens beside its own table is part of
+ * what is expected, and shows that the inner table's policy is the one that limits the outer one.
+ */
+const PERSON = `(SELECT nullif(current_setting('app.user_id', true), '')::uuid)`;
+const [USERS, MEMBERS, TENANTS] = ['app.app_user', 'app.membership', 'app.tenant'];
+const OWN = `user_id = ${PERSON}`;
+const MEMBER_OF = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.tenant_id = tenant.id)`;
+const MEMBER_HERE = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.user_id = app_user.id)`;
+
+interface SharedBreak {
+  name: string;
+  mutate: string;
+  revert: string;
+  /** The rule and the object of the catalog gate. */
+  catalog: readonly [RuleId, string];
+  /** `check table`, exactly. */
+  global?: readonly string[];
+  preLogin?: readonly string[];
+}
+const using = (policyName: string, table: string, right: string) => (wrong: string) => ({
+  name: `${policyName} on ${table} USING (${wrong.replace(/\s+/g, ' ')})`,
+  mutate: `ALTER POLICY ${policyName} ON ${table} USING (${wrong})`,
+  revert: `ALTER POLICY ${policyName} ON ${table} USING (${right})`,
+  catalog: ['policy-exact', table] as const,
+});
+const members = using('own_memberships', MEMBERS, OWN);
+const own = using('own_tenants', TENANTS, MEMBER_OF);
+const people = using('tenant_members', USERS, MEMBER_HERE);
+const granted = (privilege: string, table: string, role: string) => ({
+  name: `${privilege} on ${table} granted to ${role}`,
+  mutate: `GRANT ${privilege} ON ${table} TO ${role}`,
+  revert: `REVOKE ${privilege} ON ${table} FROM ${role}`,
+  catalog: ['exact-privileges', table] as const,
+});
+const BOTH_OPEN = [`auth-access ${MEMBERS}`, `auth-access ${TENANTS}`];
+const SHARED: readonly SharedBreak[] = [
+  { ...members('true'), preLogin: BOTH_OPEN },
+  {
+    ...members(`user_id = (SELECT current_setting('app.user_id', true)::uuid)`),
+    preLogin: BOTH_OPEN,
+  },
+  { ...members(`${OWN} OR ${PERSON} IS NULL`), preLogin: BOTH_OPEN },
+  { ...members(`${OWN} OR ${TENANT}`), preLogin: BOTH_OPEN },
+  { ...members(OWN.replace('=', '<=')), preLogin: BOTH_OPEN },
+  { ...members(OWN.replace('=', '>=')), preLogin: BOTH_OPEN },
+  // Nothing leaks and nothing is proven.
+  { ...members('false'), preLogin: [`own-visible ${MEMBERS}`, `own-visible ${TENANTS}`] },
+  { ...own('true'), preLogin: [`auth-access ${TENANTS}`] },
+  { ...own(`EXISTS (SELECT FROM ${MEMBERS})`), preLogin: [`auth-access ${TENANTS}`] },
+  { ...own('false'), preLogin: [`own-visible ${TENANTS}`] },
+  { ...people('true'), global: [`global-access ${USERS}`] },
+  { ...people(`EXISTS (SELECT FROM ${MEMBERS})`), global: [`global-access ${USERS}`] },
+  { ...people('false'), global: [`own-visible ${USERS}`] },
+  // The tenant policy of the inner table: a tenant then sees the people of every other one.
+  { ...using('tenant_isolation', MEMBERS, TENANT)('true'), global: [`global-access ${USERS}`] },
+  {
+    name: `row-level security disabled on ${MEMBERS}`,
+    mutate: `ALTER TABLE ${MEMBERS} DISABLE ROW LEVEL SECURITY`,
+    revert: `ALTER TABLE ${MEMBERS} ENABLE ROW LEVEL SECURITY`,
+    catalog: ['rls-enabled', MEMBERS],
+    ...{ global: [`global-access ${USERS}`], preLogin: BOTH_OPEN },
+  },
+  ...(['DISABLE', 'NO FORCE'] as const).map((change) => ({
+    name: `${change} ROW LEVEL SECURITY on ${USERS}`,
+    mutate: `ALTER TABLE ${USERS} ${change} ROW LEVEL SECURITY`,
+    revert: `ALTER TABLE ${USERS} ${change === 'DISABLE' ? 'ENABLE' : 'FORCE'} ROW LEVEL SECURITY`,
+    catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', USERS] as const,
+    global: [`global-access ${USERS}`],
+  })),
+  ...['INSERT', 'UPDATE', 'DELETE'].flatMap((privilege): SharedBreak[] => [
+    { ...granted(privilege, MEMBERS, 'app_auth'), preLogin: [`auth-access ${MEMBERS}`] },
+    { ...granted(privilege, TENANTS, 'app_auth'), preLogin: [`auth-access ${TENANTS}`] },
+    { ...granted(privilege, USERS, 'app_runtime'), global: [`global-access ${USERS}`] },
+  ]),
+  { ...granted('DELETE', USERS, 'app_auth'), global: [`global-access ${USERS}`] },
+  {
+    ...granted('TRUNCATE', USERS, 'app_runtime'),
+    ...{ catalog: ['runtime-grants', USERS], global: [`global-access ${USERS}`] },
+  },
+  {
+    name: 'the migration journal opened to a tenant',
+    mutate: `GRANT USAGE ON SCHEMA migrations TO app_runtime;
+             GRANT SELECT ON migrations.file_hash TO app_runtime`,
+    revert: `REVOKE USAGE ON SCHEMA migrations FROM app_runtime;
+             REVOKE SELECT ON migrations.file_hash FROM app_runtime`,
+    catalog: ['exact-privileges', 'migrations.file_hash'],
+    global: ['global-access migrations.file_hash'],
+  },
+];
+
+describe.concurrent('a break of what a person or a tenant may see across tables', () => {
+  it.each(SHARED)('$name', async (one) => {
+    await withCopy(async (copy) => {
+      const run = async () => {
+        const options = await copy.shared();
+        return {
+          global: (await runGlobalBehaviour(options)).findings,
+          preLogin: (await runPreLoginBehaviour(options)).findings,
+        };
+      };
+      const pairs = (findings: readonly Finding[]) =>
+        [...new Set(findings.map(({ check, table }) => `${check} ${table}`))].sort();
+
+      await copy.owner.query(one.mutate);
+      const { violations } = await copy.audit();
+      expect(violations.map(({ rule, object }) => `${rule} ${object}`)).toContain(
+        one.catalog.join(' '),
+      );
+      const broken = await run();
+      for (const part of ['global', 'preLogin'] as const) {
+        caught(one.name, one.catalog[1], part, broken[part]);
+        expect(pairs(broken[part]), part).toEqual([...(one[part] ?? [])].sort());
+      }
+
+      await copy.owner.query(one.revert);
+      expect((await copy.audit()).violations).toEqual([]);
+      expect(await run()).toEqual({ global: [], preLogin: [] });
     });
   });
 });

@@ -33,6 +33,17 @@ export { APPLICATION_ROLES, type ApplicationRole, type CatalogClient } from './q
 export interface TableRef {
   schema: string;
   name: string;
+  /** Says whose the row is: `tenant_id`, or what the allowlist entry of a tenant root names. */
+  tenantColumn: string;
+  /** What the allowlist lets app_auth do with it: nothing, for most. */
+  auth: readonly string[];
+}
+
+/** A table that belongs to no tenant, and what the allowlist lets each application role do. */
+export interface GlobalTableRef {
+  schema: string;
+  name: string;
+  privileges: RolePrivileges;
 }
 
 export interface Violation {
@@ -156,6 +167,11 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
   const pinned = entry.exempts.find((r) => NEEDS_DEFINITION.includes(r));
   if ((pinned !== undefined) !== (entry.sha256 !== undefined)) {
     return 'sha256 belongs to an entry for a function, which needs it';
+  }
+  if (entry.isolation !== undefined) {
+    if (!exempts('tenant-column')) return 'an isolation column needs tenant-column in exempts';
+    if (!entry.replacement) return 'an isolation column needs the exact policies';
+    if (entry.isolation === 'tenant_id') return 'tenant_id needs no entry';
   }
   if (exempts('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
     return 'this extension may never be allowed';
@@ -330,7 +346,8 @@ function judgeGrants(catalog: Catalog, libraries: Allowlisted['libraries'], add:
   for (const { role, privilege, object } of catalog.forbidden) {
     add('runtime-grants', object, `${role} has ${privilege}`, true);
   }
-  // app_auth works before a tenant is chosen: it holds nothing unless an entry says so.
+  // app_auth works before a tenant is chosen: it holds nothing unless an entry says so. Its
+  // policies are judged with their tables: any that is not in a replacement list is a finding.
   const auth = new Map<string, string[]>();
   for (const { object, schema, role, privilege } of catalog.held) {
     // CREATE is a runtime-grants finding; a library entry lists the rest itself.
@@ -415,6 +432,13 @@ function judgeTable(
   if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
   if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
 
+  const { isolation } = entry ?? {};
+  const primary = catalog.indexes.find((i) => i.relation === key && i.primary);
+  if (isolation !== undefined && primary?.columns.join() !== `${isolation} uuid`) {
+    const detail = `the primary key is not the isolation column ${isolation} alone, as uuid`;
+    add('tenant-column', key, detail, true);
+  }
+
   const policies = catalog.policies.filter((p) => p.relation === key);
   if (entry?.replacement) {
     // The finding the entry answers; what it lists is judged here and cannot be exempted.
@@ -439,6 +463,7 @@ function judgeTable(
 interface Judged {
   findings: Finding[];
   tenantTables: TableRef[];
+  globalTables: GlobalTableRef[];
 }
 
 /** Every rule over the catalog. */
@@ -468,6 +493,7 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
   }
 
   const tenantTables: TableRef[] = [];
+  const globalTables: GlobalTableRef[] = [];
   for (const relation of catalog.relations) {
     const { key, schema, kind, owner } = relation;
     // Indexes are judged with their table; composite and TOAST types hold no rows of their own.
@@ -485,8 +511,15 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     if (kind === 'm')
       add('view-invoker', key, 'materialized view: row-level security cannot apply');
     if (kind !== 'r' && kind !== 'p') continue;
-    if (!exempt('tenant-column', key)) tenantTables.push({ schema, name: relation.name });
-    judgeTable(catalog, relation, entries.get(key), add);
+    const entry = entries.get(key);
+    const { name } = relation;
+    const tenantColumn = exempt('tenant-column', key) ? entry?.isolation : 'tenant_id';
+    if (tenantColumn !== undefined) {
+      tenantTables.push({ schema, name, tenantColumn, auth: entry?.privileges?.app_auth ?? [] });
+    } else if (entry?.privileges) {
+      globalTables.push({ schema, name, privileges: entry.privileges });
+    }
+    judgeTable(catalog, relation, entry, add);
   }
   for (const library of libraries.values()) judgeLibrary(catalog, library, held, add);
 
@@ -537,9 +570,12 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
       }
       continue;
     }
-    if (exempt('tenant-column', key.target)) continue;
-    if (!key.paired) {
-      add('composite-fk', key.key, `does not pair tenant_id with tenant_id of ${key.target}`);
+    const isolation = exempt('tenant-column', key.target)
+      ? entries.get(key.target)?.isolation
+      : 'tenant_id';
+    if (isolation === undefined) continue;
+    if (key.tenantTarget !== isolation) {
+      add('composite-fk', key.key, `does not pair tenant_id with ${isolation} of ${key.target}`);
     } else if (!key.enforced) add('composite-fk', key.key, 'NOT ENFORCED');
     // Rows that were there before may still point into another tenant.
     else if (!key.validated) add('composite-fk', key.key, 'NOT VALID');
@@ -610,14 +646,14 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     for (const { name } of found) add(rule, name, detail);
   }
 
-  return { findings, tenantTables };
+  return { findings, tenantTables, globalTables };
 }
 
 export async function auditCatalog(
   client: CatalogClient,
   allowlist: readonly AllowlistItem[],
   { roleClients, minTenantTables }: AuditOptions,
-): Promise<{ tenantTables: TableRef[]; violations: Violation[] }> {
+): Promise<{ tenantTables: TableRef[]; globalTables: GlobalTableRef[]; violations: Violation[] }> {
   const { database, catalog } = await snapshot(client);
 
   const allowlisted = read(allowlist);
@@ -660,5 +696,6 @@ export async function auditCatalog(
     .sort((a, b) =>
       `${a.rule} ${a.object} ${a.detail}`.localeCompare(`${b.rule} ${b.object} ${b.detail}`),
     );
-  return { tenantTables: judged.tenantTables, violations };
+  const { tenantTables, globalTables } = judged;
+  return { tenantTables, globalTables, violations };
 }

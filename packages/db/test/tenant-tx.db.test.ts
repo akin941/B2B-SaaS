@@ -583,6 +583,7 @@ describe('the handle', () => {
     'SELECT ts_rewrite($1::tsquery, $2)',
     "UPDATE pg_settings SET setting = 'off' WHERE name = 'row_security'",
     "SELECT app.open_tenant_transaction($1, 'x')",
+    'SELECT app.open_user_transaction($1)',
     '',
   ])('refuses to send %j, and goes on', async (text) => {
     const code = newId();

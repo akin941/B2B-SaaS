@@ -36,7 +36,7 @@ FROM PUBLIC, app_runtime, app_auth CASCADE;
 
 -- The tenant is a setting, and `set_config` is the one way to change a setting from inside a SELECT.
 -- Built-ins that run a query given as text would carry such a SELECT past every check of the
--- statement itself. app_owner alone keeps it: `open_tenant_transaction` below runs with its rights.
+-- statement itself. app_owner alone keeps it: the two openers below run with its rights.
 REVOKE EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean)
   FROM PUBLIC, app_owner, app_runtime, app_auth CASCADE;
 GRANT EXECUTE ON FUNCTION pg_catalog.set_config(text, text, boolean) TO app_owner;
@@ -59,7 +59,7 @@ ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUB
 CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION app_owner;
 ALTER SCHEMA app OWNER TO app_owner;
 REVOKE ALL ON SCHEMA app FROM PUBLIC, app_runtime, app_auth CASCADE;
-GRANT USAGE ON SCHEMA app TO app_runtime;
+GRANT USAGE ON SCHEMA app TO app_runtime, app_auth;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
@@ -91,3 +91,25 @@ ALTER FUNCTION app.open_tenant_transaction(uuid, text) OWNER TO app_owner;
 REVOKE ALL ON FUNCTION app.open_tenant_transaction(uuid, text)
   FROM PUBLIC, app_runtime, app_auth CASCADE;
 GRANT EXECUTE ON FUNCTION app.open_tenant_transaction(uuid, text) TO app_runtime;
+
+-- The same for the pre-login role: names the one person whose memberships app_auth may read in this
+-- transaction. The two openers are the only SECURITY DEFINER functions (ADR-0025), and neither role
+-- may execute the other's.
+CREATE OR REPLACE FUNCTION app.open_user_transaction(user_id uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF user_id IS NULL THEN
+    RAISE EXCEPTION 'a user is required' USING ERRCODE = 'null_value_not_allowed';
+  END IF;
+  IF pg_catalog.current_setting('app.user_id', true) <> '' THEN
+    RAISE EXCEPTION 'this transaction already has a user'
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  PERFORM pg_catalog.set_config('app.user_id', user_id::pg_catalog.text, true);
+END
+$$;
+ALTER FUNCTION app.open_user_transaction(uuid) OWNER TO app_owner;
+REVOKE ALL ON FUNCTION app.open_user_transaction(uuid)
+  FROM PUBLIC, app_runtime, app_auth CASCADE;
+GRANT EXECUTE ON FUNCTION app.open_user_transaction(uuid) TO app_auth;

@@ -17,6 +17,8 @@ export interface ConnectionOptions {
   readonly poolSize: number;
   readonly recheckIntervalMs: number;
   readonly allowedRoleSettings: readonly string[];
+  /** What the role must execute, and nothing else. */
+  readonly functions: readonly string[];
 }
 
 /** For opening a connection, and for waiting until one of the pool is free. */
@@ -79,7 +81,8 @@ export class Connections {
       return client;
     }
     try {
-      await checkConnection(client, this.#options.allowedRoleSettings);
+      const { allowedRoleSettings, functions } = this.#options;
+      await checkConnection(client, allowedRoleSettings, functions);
       this.#checkedAt.set(client, now);
       return client;
     } catch (error) {

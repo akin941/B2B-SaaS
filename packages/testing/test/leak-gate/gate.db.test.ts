@@ -1,5 +1,5 @@
 /**
- * The gate tested both ways on the sample schema: green as it is, red on every violation created
+ * The gate tested both ways on the real schema with the sample tables: green as it is, red on every violation created
  * in a scratch database, naming the rule and the object.
  */
 import { randomBytes } from 'node:crypto';
@@ -13,13 +13,26 @@ import {
   type RuleId,
 } from '../../src/leak-gate/allowlist.ts';
 import { auditCatalog, type Violation } from '../../src/leak-gate/catalog.ts';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { repositoryRoot } from '@aibos/db/test-support';
 import { migratedDatabase, sampleRoot, type Database } from './database.ts';
 
 const SETTING = `nullif(current_setting('app.tenant_id', true), '')::uuid`;
 const TENANT = `tenant_id = (SELECT ${SETTING})`;
+const PERSON = `user_id = (SELECT nullif(current_setting('app.user_id', true), '')::uuid)`;
 const SAMPLE = 'app.leak_sample';
 const OPENER = 'app.open_tenant_transaction(uuid, text)';
+const USER_OPENER = 'app.open_user_transaction(uuid)';
 const CHILD = 'app.leak_sample_child';
+const TENANTS = 'app.tenant';
+const USERS = 'app.app_user';
+const MEMBERS = 'app.membership';
+/** What every database here holds beside what a case adds. */
+const TABLES = [
+  ...[SAMPLE, CHILD].map((name) => ({ name, tenantColumn: 'tenant_id', auth: [] as string[] })),
+  { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT'] },
+  { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
+].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
 interface TableShape {
   columns?: string;
@@ -475,9 +488,20 @@ const RED: Red[] = [
     expected: only('auth-grants', SAMPLE),
   },
   {
-    name: 'USAGE on the application schema granted to app_auth',
-    owner: 'GRANT USAGE ON SCHEMA app TO app_auth',
-    expected: only('auth-grants', 'app'),
+    name: 'USAGE on the application schema taken from app_auth',
+    owner: 'REVOKE USAGE ON SCHEMA app FROM app_auth',
+    expected: [
+      ['exact-privileges', 'app'],
+      ['stale-allowlist', 'app'],
+    ],
+  },
+  {
+    name: 'USAGE on another schema granted to app_auth',
+    owner: 'CREATE SCHEMA side; GRANT USAGE ON SCHEMA side TO app_auth',
+    expected: [
+      ['auth-grants', 'side'],
+      ['unknown-schema', 'side'],
+    ],
   },
   {
     name: 'a function granted to app_auth',
@@ -599,10 +623,7 @@ const RED: Red[] = [
   {
     name: 'USAGE on a schema granted to PUBLIC',
     owner: 'GRANT USAGE ON SCHEMA app TO PUBLIC',
-    expected: [
-      ['auth-grants', 'app'],
-      ['runtime-grants', 'app'],
-    ],
+    expected: only('runtime-grants', 'app'),
   },
   {
     name: 'a grant option held by app_runtime',
@@ -618,6 +639,7 @@ const RED: Red[] = [
     name: 'CREATE on the application schema granted to app_runtime',
     owner: 'GRANT CREATE ON SCHEMA app TO app_runtime',
     expected: [
+      ['exact-privileges', 'app'],
       ['runtime-grants', 'app'],
       ['runtime-role', 'app_runtime'],
     ],
@@ -705,6 +727,96 @@ const RED: Red[] = [
               USING (${TENANT}) WITH CHECK (${TENANT})`,
     expected: only('unknown-relation', 'app.child'),
   },
+  // app_auth: every policy and every grant that is not on the allowlist.
+  ...[SAMPLE, MEMBERS, TENANTS, USERS].map((name): Red => ({
+    name: `a policy for app_auth that nobody listed on ${name}`,
+    owner: `CREATE POLICY more ON ${name} FOR SELECT TO app_auth USING (true)`,
+    expected: only('policy-exact', name),
+  })),
+  ...[
+    [MEMBERS, 'INSERT'],
+    [MEMBERS, 'UPDATE (status)'],
+    [MEMBERS, 'DELETE'],
+    [TENANTS, 'SELECT (base_currency)'],
+    [TENANTS, 'SELECT'],
+    [TENANTS, 'UPDATE'],
+    [USERS, 'DELETE'],
+  ].map(([name = '', privilege = '']): Red => ({
+    name: `${privilege} on ${name} granted to app_auth`,
+    owner: `GRANT ${privilege} ON ${name} TO app_auth`,
+    expected: only('exact-privileges', name),
+  })),
+  ...[
+    [TENANTS, 'DELETE'],
+    [USERS, 'INSERT'],
+    [USERS, 'UPDATE (email)'],
+    [USERS, 'DELETE'],
+  ].map(([name = '', privilege = '']): Red => ({
+    name: `${privilege} on ${name} granted to app_runtime`,
+    owner: `GRANT ${privilege} ON ${name} TO app_runtime`,
+    expected: only('exact-privileges', name),
+  })),
+  ...[
+    [MEMBERS, 'own_memberships', 'true'],
+    [MEMBERS, 'own_memberships', `${PERSON} OR type = 'external'`],
+    [MEMBERS, 'own_memberships', `user_id = (SELECT current_setting('app.user_id', true)::uuid)`],
+    [TENANTS, 'own_tenants', 'true'],
+    [TENANTS, 'own_tenants', `EXISTS (SELECT FROM ${MEMBERS})`],
+    [TENANTS, 'tenant_isolation', 'true'],
+    [USERS, 'tenant_members', 'true'],
+    [USERS, 'tenant_members', `EXISTS (SELECT FROM ${MEMBERS})`],
+  ].map(([name = '', which = '', using = '']): Red => ({
+    name: `${which} on ${name} USING (${using})`,
+    owner: `ALTER POLICY ${which} ON ${name} USING (${using})`,
+    expected: only('policy-exact', name),
+  })),
+  ...[TENANTS, USERS, MEMBERS].map((name): Red => ({
+    name: `row-level security not forced on ${name}`,
+    owner: `ALTER TABLE ${name} NO FORCE ROW LEVEL SECURITY`,
+    expected: only('rls-forced', name),
+  })),
+  {
+    name: 'a tenant root whose isolation column is not the whole key',
+    owner: `ALTER TABLE ${MEMBERS} DROP CONSTRAINT membership_tenant_fkey;
+            ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
+              ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
+    expected: only('tenant-column', TENANTS),
+  },
+  {
+    name: 'a foreign key to the tenant root from another column than tenant_id',
+    owner: `ALTER TABLE ${SAMPLE} ADD COLUMN seller uuid CONSTRAINT sold REFERENCES ${TENANTS} (id)`,
+    expected: only('composite-fk', `${SAMPLE}.sold`),
+  },
+  {
+    name: 'a foreign key to the tenant root that was never validated',
+    owner: `ALTER TABLE ${SAMPLE} ADD CONSTRAINT owned FOREIGN KEY (tenant_id)
+              REFERENCES ${TENANTS} (id) NOT VALID`,
+    expected: only('composite-fk', `${SAMPLE}.owned`),
+  },
+  {
+    name: 'the user opener with another body',
+    owner: `CREATE OR REPLACE FUNCTION app.open_user_transaction(user_id uuid)
+              RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS 'BEGIN END'`,
+    expected: only('exact-definition', USER_OPENER),
+  },
+  {
+    name: 'the user opener granted to app_runtime',
+    owner: `GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO app_runtime`,
+    expected: [
+      ['exact-privileges', USER_OPENER],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'no user opener',
+    owner: `DROP FUNCTION ${USER_OPENER}`,
+    expected: [
+      ['exact-privileges', USER_OPENER],
+      ['runtime-role', 'app_auth'],
+      ['stale-allowlist', USER_OPENER],
+    ],
+  },
   {
     name: 'a relation kind the gate does not know',
     owner: 'CREATE SEQUENCE app.odd',
@@ -718,23 +830,28 @@ const pairs = (violations: Violation[]) =>
 const expectedPairs = (expected: Expected[]) =>
   expected.map(([rule, object]) => `${rule} ${object}`).sort();
 
+const realRoots = await findMigrationRoots(repositoryRoot);
 let database: Database;
 
 beforeEach(async () => {
-  database = await migratedDatabase([sampleRoot]);
+  database = await migratedDatabase([...realRoots, sampleRoot]);
 });
 
 afterEach(async () => {
   await database.dispose();
 });
 
-describe('the sample schema', () => {
-  it('has no violation and exactly two tenant tables', async () => {
-    const { tenantTables, violations } = await database.audit();
+describe('the schema', () => {
+  it('has no violation and exactly these tenant and global tables', async () => {
+    const { tenantTables, globalTables, violations } = await database.audit();
     expect(violations).toEqual([]);
-    expect(tenantTables).toEqual([
-      { schema: 'app', name: 'leak_sample' },
-      { schema: 'app', name: 'leak_sample_child' },
+    const byName = (x: { name: string }, y: { name: string }) => x.name.localeCompare(y.name);
+    expect(tenantTables.sort(byName)).toEqual([...TABLES].sort(byName));
+    expect(globalTables.map(({ schema, name }) => `${schema}.${name}`).sort()).toEqual([
+      USERS,
+      'migrations.file_hash',
+      'migrations.kysely_migration',
+      'migrations.kysely_migration_lock',
     ]);
   });
 
@@ -759,7 +876,7 @@ describe('the sample schema', () => {
     }
     const { tenantTables, violations } = await database.audit();
     expect(violations).toEqual([]);
-    expect(tenantTables).toHaveLength(4);
+    expect(tenantTables).toHaveLength(TABLES.length + 2);
   });
 });
 
@@ -818,8 +935,8 @@ describe('red', () => {
   });
 
   it('fewer tenant tables than MIN_TENANT_TABLES', async () => {
-    expect((await database.audit(ALLOWLIST, 2)).violations).toEqual([]);
-    const { violations } = await database.audit(ALLOWLIST, 3);
+    expect((await database.audit(ALLOWLIST, TABLES.length)).violations).toEqual([]);
+    const { violations } = await database.audit(ALLOWLIST, TABLES.length + 1);
     expect(pairs(violations)).toEqual(['min-tenant-tables tenant tables']);
   });
 
@@ -997,7 +1114,7 @@ describe('the allowlist', () => {
     await database.owner.query(GLOBAL_TABLE);
     const { tenantTables, violations } = await database.audit([...ALLOWLIST, ...GLOBAL_ENTRIES]);
     expect(violations).toEqual([]);
-    expect(tenantTables).toHaveLength(2);
+    expect(tenantTables).toHaveLength(TABLES.length);
   });
 
   it('rejects a foreign key from a global table into a tenant table', async () => {
@@ -1430,6 +1547,41 @@ describe('an allowlisted table', () => {
   });
 });
 
+describe('an isolation column', () => {
+  const root = ALLOWLIST.find(
+    (item): item is AllowlistEntry => 'object' in item && item.object === TENANTS,
+  );
+  const rest = ALLOWLIST.filter((item) => item !== root);
+  it.each<[string, Partial<AllowlistEntry>, string[]]>([
+    ['is accepted as it is', {}, []],
+    [
+      'must be the key',
+      { isolation: 'slug' },
+      [`composite-fk ${MEMBERS}.membership_tenant_fkey`, `tenant-column ${TENANTS}`],
+    ],
+    ['is not tenant_id', { isolation: 'tenant_id' }, [`stale-allowlist ${TENANTS}`]],
+    [
+      'needs tenant-column in exempts',
+      { exempts: ['policy-exact', 'auth-grants'] },
+      [`stale-allowlist ${TENANTS}`],
+    ],
+  ])('%s', async (_name, change, expected) => {
+    if (!root) throw new Error('no entry for the tenant root');
+    const { violations } = await database.audit([...rest, { ...root, ...change }]);
+    expect(pairs(violations)).toEqual(expect.arrayContaining(expected));
+    if (expected.length === 0) expect(violations).toEqual([]);
+  });
+
+  it('makes the table a tenant table; without it the table is global', async () => {
+    if (!root) throw new Error('no entry for the tenant root');
+    const { isolation, ...global } = root;
+    expect(isolation).toBe('id');
+    const { tenantTables, globalTables } = await database.audit([...rest, global]);
+    expect(tenantTables).toHaveLength(TABLES.length - 1);
+    expect(globalTables.map(({ name }) => name)).toContain('tenant');
+  });
+});
+
 describe('replacement policies', () => {
   const tenantPolicy = async (): Promise<ReplacementPolicy> => {
     const [using] = await printed('tenant_isolation');
@@ -1571,7 +1723,7 @@ describe('a library schema', () => {
   it('is accepted with exact privileges, date-named partition included', async () => {
     const { tenantTables, violations } = await database.audit([...ALLOWLIST, library]);
     expect(violations).toEqual([]);
-    expect(tenantTables).toHaveLength(2);
+    expect(tenantTables).toHaveLength(TABLES.length);
   });
 
   it.each<[string, string, string[]]>([

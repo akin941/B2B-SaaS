@@ -273,7 +273,13 @@ const violations: Violation[] = [
     rule: 'db-bootstrap-restricted',
     files: { 'packages/db/src/index.ts': reexports('./bootstrap/index.ts') },
   },
-  ...['gate/db.ts', 'gate/connections.ts', 'gate/context.ts'].map((file): Violation => ({
+  ...[
+    'gate/db.ts',
+    'gate/auth-db.ts',
+    'gate/runner.ts',
+    'gate/connections.ts',
+    'gate/context.ts',
+  ].map((file): Violation => ({
     title: `package allowed at bootstrap -> packages/db/src/${file}`,
     rule: 'no-deep-import',
     files: { 'packages/identity/src/violation.ts': imports(`@aibos/db/src/${file}`) },

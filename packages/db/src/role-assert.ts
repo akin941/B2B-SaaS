@@ -3,8 +3,10 @@
 const APP_SCHEMA = 'app';
 const OWNER = 'app_owner';
 
-/** Opens a tenant transaction (infra/compose/initdb/per-database/database.sql). */
+/** Opens a tenant transaction, for app_runtime (infra/compose/initdb/per-database/database.sql). */
 export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
+/** Opens a transaction for one person before there is a tenant, for app_auth. */
+export const USER_OPENER = 'app.open_user_transaction(uuid)';
 
 /**
  * Built-ins that run a query given as text. PostgreSQL lets everyone execute them; the bootstrap
@@ -360,7 +362,8 @@ interface Row {
  *
  * `functions` lists every function outside `pg_catalog` that the role executes, as
  * `schema.name(types)`: each of them, without grant option, and no other; and no role but it and
- * the owner executes them. For `app_runtime` that is the opener alone.
+ * the owner executes them. Without the list, what `app_runtime` holds: the tenant opener alone.
+ * `app_auth` holds the user opener alone. So one role never passes for both.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,

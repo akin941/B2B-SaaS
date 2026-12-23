@@ -2,9 +2,12 @@
  * What only trusted code may use: whoever can issue a context can act as any tenant. The boundary
  * rule `db-bootstrap-restricted` says who that is.
  */
+export { createAuthDb, type AuthDb } from '../gate/auth-db.ts';
 export { DbCheckError, type DbCheck } from '../gate/checks.ts';
 export { issueTenantContext, type TenantContextInput } from '../gate/context.ts';
-export { createDb, DbConfigError, type DbConfig } from '../gate/db.ts';
+export { createDb } from '../gate/db.ts';
+export { DbConfigError, type DbConfig } from '../gate/runner.ts';
+export type { AuthTx } from '../gate/transaction.ts';
 export {
   AllowedRoleSettingsError,
   assertRuntimeRole,

@@ -2,6 +2,7 @@
  * What the parts of the behaviour leak gate share: the tables, the statements' templates, what an
  * outcome means, and the rows of the two tenants.
  */
+import { randomUUID } from 'node:crypto';
 import type { TableRef } from './catalog.ts';
 import {
   rowFactories,
@@ -47,6 +48,8 @@ export const CHECKS = [
   'no-context-delete',
   'no-context-insert',
   'bad-context',
+  // A table of no tenant: what a tenant sees of it, and that it changes nothing.
+  'global-access',
   // Ways around row-level security.
   'truncate',
   'owner-access',
@@ -80,6 +83,8 @@ export interface BehaviourOptions {
   runWith: RunWith;
   /** As `app_runtime`, without a context, on a session that has served tenants before. */
   runUnset: <T>(work: (tx: Tx) => Promise<T>) => Promise<T>;
+  /** As `app_auth`: each statement on its own, for rows that only it may write. */
+  auth: Tx;
   /** Turns the enforcement of every foreign key in this scratch database on or off. */
   enforceForeignKeys: (on: boolean) => Promise<void>;
   /** Every one from `auditCatalog`, never written by hand. */
@@ -96,19 +101,20 @@ export interface BehaviourOptions {
 
 export const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 
-export const tableName = ({ schema, name }: TableRef): string => `${schema}.${name}`;
-export const tableSql = ({ schema, name }: TableRef): string => `${quote(schema)}.${quote(name)}`;
+type Named = Pick<TableRef, 'schema' | 'name'>;
+export const tableName = ({ schema, name }: Named): string => `${schema}.${name}`;
+export const tableSql = ({ schema, name }: Named): string => `${quote(schema)}.${quote(name)}`;
 
-/** The columns of the primary key beside `tenant_id`, in its order. */
+/** The columns of the primary key beside the one that says whose the row is, in its order. */
 export async function keyColumns(tx: Tx, table: TableRef): Promise<string[]> {
   const { rows } = await tx.query(
     `SELECT a.attname::text AS name
      FROM pg_catalog.pg_index i
      CROSS JOIN LATERAL pg_catalog.unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
      JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-     WHERE i.indisprimary AND i.indrelid = $1::pg_catalog.regclass AND a.attname <> 'tenant_id'
+     WHERE i.indisprimary AND i.indrelid = $1::pg_catalog.regclass AND a.attname <> $2
      ORDER BY k.position`,
-    [tableSql(table)],
+    [tableSql(table), table.tenantColumn],
   );
   return rows.map((row) => String(row['name']));
 }
@@ -119,39 +125,50 @@ export async function keyColumns(tx: Tx, table: TableRef): Promise<string[]> {
 export interface Table {
   name: string;
   sql: string;
+  /** Says whose the row is. */
+  tenant: string;
+  /** Beside it. Empty for the tenant root, of which a tenant has one row and no other. */
   key: string[];
   factory: RowFactory;
+  /** What app_auth may do, as the allowlist says. */
+  auth: readonly string[];
+}
+
+/** A row and the tenant it is for. */
+export interface Row extends NewRow {
+  owner: string;
 }
 
 export const INSERT = 'INSERT INTO $table ($columns) VALUES ($values)';
 
-/** Fills in `$table`, `$where` (the key), `$set`, `$tenant`, `$columns`, `$values` and `$key`. */
-function render(
-  template: string,
-  table: Table,
-  tenantId: string,
-  row: NewRow,
-): [string, unknown[]] {
+/**
+ * Fills in `$table`, `$where` (the key), `$set`, `$owner` (the column that says whose the row is),
+ * `$tenant`, `$columns`, `$values` and `$key`.
+ */
+function render(template: string, table: Table, tenantId: string, row: Row): [string, unknown[]] {
   const values: unknown[] = [];
   const bind = (value: unknown) => `$${String(values.push(value))}`;
   const text = template.replace(
-    /\$(table|where|set|tenant|columns|values|key)/g,
+    /\$(table|where|set|owner|tenant|columns|values|key)/g,
     (_, part: string) => {
       switch (part) {
         case 'table':
           return table.sql;
         case 'where':
+          if (table.key.length === 0) return `${quote(table.tenant)} = ${bind(row.owner)}`;
           return table.key.map((c) => `${quote(c)} = ${bind(row.values[c])}`).join(' AND ');
+        case 'owner':
+          return quote(table.tenant);
         case 'set':
           return `${quote(row.change.column)} = ${bind(row.change.value)}`;
         case 'tenant':
           return bind(tenantId);
         case 'columns':
-          return ['tenant_id', ...Object.keys(row.values)].map(quote).join(', ');
+          return [table.tenant, ...Object.keys(row.values)].map(quote).join(', ');
         case 'values':
           return [tenantId, ...Object.values(row.values)].map(bind).join(', ');
         default:
-          return ['tenant_id', ...table.key].map(quote).join(', ');
+          return [table.tenant, ...table.key].map(quote).join(', ');
       }
     },
   );
@@ -171,6 +188,7 @@ export type Refusal =
   | 'denied' // no privilege
   | 'malformed' // the setting is no UUID
   | 'reference' // a foreign key does not find the row
+  | 'duplicate' // a unique constraint knows the value
   | 'copy-refused'; // COPY FROM is not possible where row-level security applies
 
 export type Outcome = { rows: number } | { refused: Refusal | 'other'; text: string };
@@ -182,6 +200,7 @@ const REFUSALS: readonly [Refusal, string, RegExp][] = [
   ['denied', '42501', /^permission denied for /],
   ['malformed', '22P02', /^invalid input syntax for type uuid/],
   ['reference', '23503', /violates (foreign key|RESTRICT setting of foreign key) constraint/],
+  ['duplicate', '23505', /^duplicate key value violates unique constraint/],
   ['copy-refused', '0A000', /^COPY FROM not supported with row-level security/],
 ];
 
@@ -222,10 +241,20 @@ export class Bench {
   readonly findings: Finding[] = [];
   readonly table: Table;
   private readonly runAs: RunAs;
+  private readonly auth: Tx;
 
-  constructor(table: Table, runAs: RunAs) {
+  constructor(table: Table, { runAs, auth }: Pick<BehaviourOptions, 'runAs' | 'auth'>) {
     this.table = table;
     this.runAs = runAs;
+    this.auth = auth;
+  }
+
+  /**
+   * A tenant that can still get a new row: the tenant itself, but for the tenant root one that has
+   * none yet, on the same side of the other tenant.
+   */
+  newcomer(tenantId: string): string {
+    return this.table.key.length > 0 ? tenantId : `${tenantId.charAt(0)}${randomUUID().slice(1)}`;
   }
 
   add(check: Check, detail: string, kind: Finding['kind'] = 'violation'): void {
@@ -246,28 +275,35 @@ export class Bench {
   }
 
   /** A new row of the tenant, checked but not inserted. */
-  prepare(tenantId: string): Promise<NewRow> {
+  prepare(tenantId: string): Promise<Row> {
     return this.runAs(tenantId, (tx) => this.made(tx, tenantId));
   }
 
-  /** A new row of the tenant, inserted by the tenant itself. */
-  seed(tenantId: string): Promise<NewRow> {
+  /**
+   * A new row of the tenant, inserted by the tenant itself. Of the tenant root it has at most one:
+   * where it is there already, only the key and the change of the result stand for it.
+   */
+  seed(tenantId: string): Promise<Row> {
+    const root = this.table.key.length === 0;
     return this.runAs(tenantId, async (tx) => {
       const row = await this.made(tx, tenantId);
       const { rowCount } = await setup('the tenant cannot insert its own row', () =>
-        tx.query(...this.render(INSERT, tenantId, row)),
+        tx.query(...this.render(root ? `${INSERT} ON CONFLICT DO NOTHING` : INSERT, tenantId, row)),
       );
-      if (rowCount !== 1) throw new SetupError('inserting an own row inserted nothing');
+      if (rowCount !== 1 && !root) throw new SetupError('inserting an own row inserted nothing');
       return row;
     });
   }
 
-  private async made(tx: Tx, tenantId: string): Promise<NewRow> {
-    const row = await setup('the row factory failed', () => this.table.factory.row(tx, tenantId));
+  private async made(tx: Tx, tenantId: string): Promise<Row> {
+    const { tenant } = this.table;
+    const row = await setup('the row factory failed', () =>
+      this.table.factory.row(tx, tenantId, this.auth),
+    );
     const { values, change } = row;
     const problem =
-      'tenant_id' in values || change.column === 'tenant_id'
-        ? 'names tenant_id, which the suite sets itself'
+      tenant in values || change.column === tenant
+        ? `names ${tenant}, which the suite sets itself`
         : this.table.key.some((c) => values[c] === undefined || values[c] === null)
           ? `lacks a primary key column (${this.table.key.join(', ')})`
           : this.table.key.includes(change.column)
@@ -276,10 +312,10 @@ export class Bench {
               ? 'changes nothing'
               : undefined;
     if (problem !== undefined) throw new SetupError(`the row factory ${problem}`);
-    return row;
+    return { ...row, owner: tenantId };
   }
 
-  render(sql: string, tenantId: string, row: NewRow): [string, unknown[]] {
+  render(sql: string, tenantId: string, row: Row): [string, unknown[]] {
     return render(sql, this.table, tenantId, row);
   }
 
@@ -292,7 +328,7 @@ export class Bench {
       tx.query(
         `SELECT count(*) || ' ' || coalesce(md5(string_agg(r, ',' ORDER BY r)), '') AS contents
          FROM (SELECT pg_catalog.to_jsonb(t)::text AS r FROM ${this.table.sql} AS t
-               WHERE tenant_id = $1) AS all_rows`,
+               WHERE ${quote(this.table.tenant)} = $1) AS all_rows`,
         [tenantId],
       ),
     );
@@ -325,7 +361,7 @@ async function ownVisible(bench: Bench, runAs: RunAs, [a, b]: Tenants) {
     const { rows } = await runAs(tenant, (tx) =>
       tx.query(...bench.render('SELECT * FROM $table WHERE $where', tenant, row)),
     );
-    if (rows.length !== 1 || rows[0]?.['tenant_id'] !== tenant) {
+    if (rows.length !== 1 || rows[0]?.[bench.table.tenant] !== tenant) {
       bench.add('own-visible', 'a tenant does not see the row it has just inserted');
       return false;
     }
@@ -339,10 +375,12 @@ async function ownVisible(bench: Bench, runAs: RunAs, [a, b]: Tenants) {
 async function openTable(
   ref: TableRef,
   factory: RowFactory,
-  { runAs, tenants }: BehaviourOptions,
+  options: BehaviourOptions,
 ): Promise<Bench> {
-  const key = await runAs(tenants[0], (tx) => keyColumns(tx, ref));
-  return new Bench({ name: tableName(ref), sql: tableSql(ref), key, factory }, runAs);
+  const key = await options.runAs(options.tenants[0], (tx) => keyColumns(tx, ref));
+  const { tenantColumn: tenant, auth } = ref;
+  const table = { name: tableName(ref), sql: tableSql(ref), tenant, key, factory, auth };
+  return new Bench(table, options);
 }
 
 /**
@@ -398,7 +436,7 @@ export async function eachTable(
       continue;
     }
     const bench = await openTable(ref, factory, options);
-    if (bench.table.key.length === 0) {
+    if (bench.table.key.length === 0 && bench.table.tenant === 'tenant_id') {
       add('invalid-factory', name, 'no primary key column beside tenant_id: extend the suite');
       continue;
     }

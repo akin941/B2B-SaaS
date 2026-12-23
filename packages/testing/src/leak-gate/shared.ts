@@ -1,0 +1,331 @@
+/**
+ * Tables of which a reader sees a share that is not simply its tenant's:
+ * - the global tables of the allowlist, of which a tenant sees what its rows elsewhere allow;
+ * - the tenant tables that `app_auth` reads before a tenant is chosen, where the reader is a person.
+ * Their policies look into other tables, so the rows are made for the case (rows.ts), and what each
+ * reader sees is compared with its whole share: too few rows are a finding as well as too many.
+ */
+import { randomUUID } from 'node:crypto';
+import type { GlobalTableRef, TableRef } from './catalog.ts';
+import {
+  describeOutcome,
+  oneLine,
+  outcomeOf,
+  quote,
+  tableName,
+  tableSql,
+  type BehaviourOptions,
+  type BehaviourResult,
+  type Check,
+  type Finding,
+  type Outcome,
+  type Refusal,
+  type RunWith,
+} from './bench.ts';
+import {
+  globalFactories,
+  preLoginFactories,
+  type GlobalFactory,
+  type Hands,
+  type PreLoginFactory,
+  type SharedRows,
+  type Tx,
+} from './rows.ts';
+
+const MALFORMED = 'not-a-uuid';
+
+/** One role, with the setting that names its reader: a tenant, or a person. */
+export type Reader = Pick<BehaviourOptions, 'runAs' | 'runWith' | 'runUnset'>;
+
+/** None of them may do anything to a table the role only reads. `$key` is the key column. */
+const WRITES = [
+  'SELECT $key FROM $table FOR UPDATE',
+  'INSERT INTO $table DEFAULT VALUES',
+  'UPDATE $table SET $key = $key',
+  'UPDATE $table SET $key = $key WHERE $key = $1',
+  'DELETE FROM $table',
+  'DELETE FROM $table WHERE $key = $1',
+  'MERGE INTO $table USING (SELECT 1) AS one ON $key = $1 WHEN MATCHED THEN DELETE',
+  'MERGE INTO $table USING (SELECT 1) AS one ON $key = $1 WHEN MATCHED THEN UPDATE SET $key = $1',
+  'MERGE INTO $table USING (SELECT 1) AS one ON false WHEN NOT MATCHED THEN INSERT DEFAULT VALUES',
+  'TRUNCATE $table',
+  'COPY $table FROM STDIN',
+] as const;
+/** What the application's own path refuses to send. */
+const RAW_ONLY = /^(TRUNCATE|COPY)/;
+
+/** One table under test and its findings. */
+class Subject {
+  readonly findings: Finding[] = [];
+  private readonly ref: Pick<TableRef, 'schema' | 'name'>;
+  private readonly key: string;
+  private readonly check: Check;
+
+  constructor(ref: Pick<TableRef, 'schema' | 'name'>, key: string, check: Check) {
+    this.ref = ref;
+    this.key = key;
+    this.check = check;
+  }
+
+  add(detail: string, check = this.check, kind: Finding['kind'] = 'violation'): void {
+    this.findings.push({ check, table: tableName(this.ref), kind, detail });
+  }
+
+  get isBlind(): boolean {
+    return this.findings.some(({ check }) => check === 'own-visible');
+  }
+
+  sql(template: string): string {
+    return template
+      .replaceAll('$table', tableSql(this.ref))
+      .replaceAll('$key', this.key === '*' ? '*' : quote(this.key));
+  }
+
+  judge(who: string, template: string, outcome: Outcome, accepted: number | Refusal): void {
+    const actual = 'rows' in outcome ? outcome.rows : outcome.refused;
+    if (actual === accepted) return;
+    const text = `${who}: ${oneLine(template)}: ${describeOutcome(outcome)}, expected ${String(accepted)}`;
+    this.add(text, this.check, actual === 'other' ? 'unexpected-error' : 'violation');
+  }
+
+  /** Every way of reading shows exactly `own`, whatever else of `all` there is. */
+  async sees(
+    who: string,
+    run: (work: (tx: Tx) => Promise<unknown>) => Promise<unknown>,
+    own: readonly string[],
+    all: readonly string[],
+  ): Promise<void> {
+    const read = (template: string, values: unknown[] = []) => {
+      let keys: string[] = [];
+      const work = async (tx: Tx) => {
+        const result = await tx.query(this.sql(template), values);
+        keys = result.rows.map((row) => String(row['key']));
+        return result;
+      };
+      return outcomeOf(run(work) as ReturnType<Tx['query']>).then((outcome) => ({ outcome, keys }));
+    };
+    const list = 'SELECT $key::text AS key FROM $table';
+    const { outcome: listed, keys: seen } = await read(list);
+    if ('refused' in listed) {
+      this.judge(who, list, listed, own.length);
+      return;
+    }
+    const foreign = seen.filter((key) => !own.includes(key));
+    const missing = own.filter((key) => !seen.includes(key));
+    if (foreign.length > 0) this.add(`${who}: sees ${String(foreign.length)} row(s) of others`);
+    if (missing.length > 0) {
+      this.add(`${who}: does not see ${String(missing.length)} own row(s)`, 'own-visible');
+      // The rest would only say so again.
+      if (foreign.length === 0) return;
+    }
+    const counted = 'SELECT pg_catalog.generate_series(1, (SELECT count(*) FROM $table))';
+    this.judge(who, counted, (await read(counted)).outcome, own.length);
+    for (const key of all) {
+      for (const template of [
+        'SELECT $key FROM $table WHERE $key = $1',
+        'SELECT 1 WHERE EXISTS (SELECT FROM $table WHERE $key = $1)',
+      ]) {
+        const { outcome } = await read(template, [key]);
+        this.judge(who, template, outcome, own.includes(key) ? 1 : 0);
+      }
+    }
+  }
+
+  /** Nothing is shown to a reader that is none. */
+  async hidden(reader: Reader, all: readonly string[]): Promise<void> {
+    await this.sees('a reader without rows', (work) => reader.runAs(randomUUID(), work), [], all);
+    await this.sees('no reader', (work) => reader.runWith(null, work), [], all);
+    await this.sees('no reader on a used connection', reader.runUnset, [], all);
+    await this.sees('an empty reader', (work) => reader.runWith('', work), [], all);
+    const template = 'SELECT $key FROM $table';
+    const malformed = await outcomeOf(
+      reader.runWith(MALFORMED, (tx) => tx.query(this.sql(template))),
+    );
+    this.judge('a malformed reader', template, malformed, 'malformed');
+  }
+
+  /** Not even the own row can be written, nor locked. */
+  async readOnly(reader: Reader, who: string, own: string, setting: string): Promise<void> {
+    for (const template of WRITES) {
+      const values = template.includes('$1') ? [own] : [];
+      const attempt = (tx: Tx) => tx.query(this.sql(template), values);
+      const raw = RAW_ONLY.test(template);
+      const outcome = await outcomeOf(
+        raw ? reader.runWith(setting, attempt) : reader.runAs(setting, attempt),
+      );
+      this.judge(who, template, outcome, 'denied');
+    }
+  }
+}
+
+/** Two readers nobody has used before; the first sorts before the second. */
+const pair = () => [`0${randomUUID().slice(1)}`, `f${randomUUID().slice(1)}`] as const;
+
+/** Rows of which someone sees nothing, or everyone the same, would prove nothing. */
+function unusable({ visible, all }: SharedRows, readers: readonly string[]): string | undefined {
+  const shares = readers.map((reader) => visible.get(reader) ?? []);
+  if (shares.some((share) => share.length === 0)) return 'a reader without a row of its own';
+  if (shares.some((share) => share.some((key) => !all.includes(key)))) return 'an unknown key';
+  if (shares.every((share) => share.length === all.length)) return 'every reader sees every row';
+  return undefined;
+}
+
+export interface SharedOptions {
+  hands: Hands;
+  /** `app_runtime` with a tenant, and `app_auth` with a person. */
+  runtime: Reader;
+  person: Reader;
+  /** `app_auth` with a tenant, which names nobody to it. */
+  authWithTenant: RunWith;
+  owner: RunWith;
+  /** Every one from `auditCatalog`, never written by hand. */
+  tables: readonly TableRef[];
+  globals: readonly GlobalTableRef[];
+  globalFactories?: typeof globalFactories;
+  preLoginFactories?: typeof preLoginFactories;
+  /** Judge this table alone. */
+  only?: string;
+}
+
+/** What the two suites do with the tables they are given. */
+async function eachShared<Ref extends Pick<TableRef, 'schema' | 'name'>>(
+  options: SharedOptions,
+  refs: readonly Ref[],
+  factories: ReadonlyMap<string, GlobalFactory | PreLoginFactory>,
+  check: Check,
+  work: (
+    subject: Subject,
+    ref: Ref,
+    rows: SharedRows,
+    readers: readonly [string, string],
+  ) => Promise<void>,
+): Promise<BehaviourResult> {
+  const findings: Finding[] = [];
+  const checked: string[] = [];
+  const add = (name: Check, table: string, detail: string) => {
+    findings.push({ check: name, table, kind: 'violation', detail });
+  };
+  const names = refs.map(tableName);
+  for (const name of factories.keys()) {
+    if (!names.includes(name)) add('stale-factory', name, `a factory for no such table (${check})`);
+  }
+  for (const ref of refs) {
+    const name = tableName(ref);
+    if (options.only !== undefined && options.only !== name) continue;
+    const factory = factories.get(name);
+    if (!factory) {
+      add('missing-factory', name, `no factory says who sees which of its rows (${check})`);
+      continue;
+    }
+    const readers = pair();
+    let rows: SharedRows;
+    try {
+      rows = await factory.rows(options.hands, readers);
+    } catch (error) {
+      add('invalid-factory', name, `the factory failed: ${(error as Error).message}`);
+      continue;
+    }
+    const problem = unusable(rows, readers);
+    if (problem !== undefined) {
+      add('invalid-factory', name, `the factory made ${problem}`);
+      continue;
+    }
+    const subject = new Subject(ref, factory.key, check);
+    await work(subject, ref, rows, readers);
+    findings.push(...subject.findings);
+    checked.push(name);
+  }
+  return { checked, findings };
+}
+
+/**
+ * The global tables: `app_runtime` sees the share of its tenant and writes nothing, `app_auth` sees
+ * every row and removes none, `app_owner` is held back by `FORCE`. One that no role may use, as the
+ * migration journal, is only shown to be refused.
+ */
+export async function runGlobalBehaviour(options: SharedOptions): Promise<BehaviourResult> {
+  const { globals, runtime, person, owner, only } = options;
+  const used = ({ privileges }: GlobalTableRef) =>
+    privileges.app_runtime.length > 0 || privileges.app_auth.length > 0;
+  const result = await eachShared(
+    options,
+    globals.filter(used),
+    options.globalFactories ?? globalFactories,
+    'global-access',
+    async (subject, { privileges }, { visible, all }, tenants) => {
+      if (privileges.app_runtime.join() !== 'SELECT' || !privileges.app_auth.includes('SELECT')) {
+        subject.add('other privileges than this suite knows: extend it', 'invalid-factory');
+      }
+      for (const tenant of tenants) {
+        const own = visible.get(tenant) ?? [];
+        await subject.sees('a tenant', (work) => runtime.runAs(tenant, work), own, all);
+        await subject.readOnly(runtime, 'a tenant', own[0] ?? '', tenant);
+      }
+      // Where a reader misses its own rows, hiding them from others proves nothing.
+      if (subject.isBlind) return;
+      await subject.hidden(runtime, all);
+      for (const key of all) {
+        const text = 'SELECT $key FROM $table WHERE $key = $1';
+        const found = await outcomeOf(person.runUnset((tx) => tx.query(subject.sql(text), [key])));
+        subject.judge('app_auth', text, found, 1);
+      }
+      for (const text of ['DELETE FROM $table', 'TRUNCATE $table']) {
+        const outcome = await outcomeOf(person.runWith(null, (tx) => tx.query(subject.sql(text))));
+        subject.judge('app_auth', text, outcome, 'denied');
+      }
+      const text = 'SELECT $key FROM $table';
+      const forced = await outcomeOf(owner(tenants[0], (tx) => tx.query(subject.sql(text))));
+      subject.judge('app_owner', text, forced, 0);
+    },
+  );
+  for (const ref of globals.filter((each) => !used(each))) {
+    const name = tableName(ref);
+    if (only !== undefined && only !== name) continue;
+    const subject = new Subject(ref, '*', 'global-access');
+    const text = 'SELECT $key FROM $table';
+    for (const [role, reader] of Object.entries({ app_runtime: runtime, app_auth: person })) {
+      const outcome = await outcomeOf(
+        reader.runWith(randomUUID(), (tx) => tx.query(subject.sql(text))),
+      );
+      subject.judge(role, text, outcome, 'denied');
+    }
+    result.findings.push(...subject.findings);
+    result.checked.push(name);
+  }
+  return result;
+}
+
+/**
+ * The tenant tables `app_auth` may read: exactly what belongs to the person its transaction was
+ * opened for, nothing without one, also with a tenant instead, and no write.
+ */
+export const runPreLoginBehaviour = (options: SharedOptions): Promise<BehaviourResult> => {
+  const { tables, person, authWithTenant } = options;
+  return eachShared(
+    options,
+    tables.filter(({ auth }) => auth.length > 0),
+    options.preLoginFactories ?? preLoginFactories,
+    'auth-access',
+    async (subject, { auth, tenantColumn }, { visible, all }, people) => {
+      if (!auth.every((privilege) => privilege.startsWith('SELECT'))) {
+        subject.add('app_auth may write it: extend this suite', 'invalid-factory');
+      }
+      for (const who of people) {
+        const own = visible.get(who) ?? [];
+        await subject.sees('a person', (work) => person.runAs(who, work), own, all);
+        await subject.readOnly(person, 'a person', own[0] ?? '', who);
+      }
+      // Where a reader misses its own rows, hiding them from others proves nothing.
+      if (subject.isBlind) return;
+      await subject.hidden(person, all);
+      // Every tenant of these rows, taken from the rows a person does see.
+      const column = quote(tenantColumn);
+      const { rows } = await person.runAs(people[0], (tx) =>
+        tx.query(subject.sql(`SELECT DISTINCT ${column}::text AS t FROM $table`)),
+      );
+      for (const { t } of rows) {
+        await subject.sees('a tenant', (work) => authWithTenant(String(t), work), [], all);
+      }
+    },
+  );
+};

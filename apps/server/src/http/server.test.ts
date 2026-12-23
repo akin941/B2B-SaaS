@@ -1,7 +1,12 @@
 /** The guard, the bypasses and what leaves the server, with stub ports and no database. */
 import { createInterimPolicy } from '@aibos/authz';
 import { AppError, ErrorBody, newId, TenantContext, type ErrorCode } from '@aibos/contracts';
-import { TenantTxAbortedError, TenantTxRefusedError, type Db } from '@aibos/db';
+import {
+  TenantTxAbortedError,
+  TenantTxOutcomeUnknownError,
+  TenantTxRefusedError,
+  type Db,
+} from '@aibos/db';
 import { DbCheckError, POOL_WAIT_MS } from '@aibos/db/bootstrap';
 import { defineRoute, type RouteDefinition } from '@aibos/registry';
 import { connect } from 'node:net';
@@ -698,6 +703,12 @@ describe('what leaves the server', () => {
       500,
     ],
     ['a lost connection', new TenantTxAbortedError('canary'), 500],
+    // 503 would say that nothing was done.
+    [
+      'a COMMIT whose outcome nobody knows',
+      new TenantTxOutcomeUnknownError('canary', { cause: limit('25P04') }),
+      500,
+    ],
   ])('answers %s of the gate with its status', async (_, thrown, status) => {
     const { app } = serving(
       open(() => {

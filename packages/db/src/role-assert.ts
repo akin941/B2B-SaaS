@@ -336,8 +336,14 @@ open_policies(name) AS (
   WHERE p.polpermissive
     AND (0::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (p.polroles)
          OR EXISTS (SELECT FROM roles WHERE roles.oid OPERATOR(pg_catalog.=) ANY (p.polroles)))
-    AND (pg_catalog.pg_get_expr(p.polqual, p.polrelid) OPERATOR(pg_catalog.=) 'true'
-         OR pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid) OPERATOR(pg_catalog.=) 'true')
+    -- Told the table, pg_get_expr() locks it: one migration's exclusive lock would hold up every
+    -- check. Without a table it locks nothing, and raises an error where there is a column. With a
+    -- column or a subquery an expression is never just "true", so only the others are read. Should
+    -- a later version write its trees in another way, that error fails the check.
+    AND EXISTS (
+      SELECT FROM (VALUES (p.polqual), (p.polwithcheck)) AS e(expr)
+      WHERE CASE WHEN e.expr::pg_catalog.text OPERATOR(pg_catalog.~) '[{](VAR|SUBLINK) ' THEN false
+                 ELSE pg_catalog.pg_get_expr(e.expr, 0) OPERATOR(pg_catalog.=) 'true' END)
 ),
 drift(property, detail) AS (
   SELECT 'rls-disabled', name FROM tables WHERE NOT relrowsecurity

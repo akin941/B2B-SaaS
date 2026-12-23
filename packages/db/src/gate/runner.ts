@@ -7,15 +7,24 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Secret } from '@aibos/config';
 import type { Transaction } from 'kysely';
 import type pg from 'pg';
+import { answerWithin, destroy, Unanswered } from './answer.ts';
 import { connectionFailure, DbCheckError } from './checks.ts';
 import { Connections } from './connections.ts';
 import {
   NestedTenantTxError,
   TenantTxAbortedError,
   TenantTxClosedError,
+  TenantTxOutcomeUnknownError,
   TenantTxRefusedError,
 } from './errors.ts';
-import { connectionClosed, described, send, Session } from './transaction.ts';
+import {
+  commitRefused,
+  connectionClosed,
+  described,
+  saidByServer,
+  send,
+  Session,
+} from './transaction.ts';
 import { handOver, watchUnawaited } from './unawaited.ts';
 
 export interface DbConfig {
@@ -49,6 +58,15 @@ export interface DbConfig {
    * connection, and the locks and old row versions behind it, for good.
    */
   readonly transactionTimeoutMs?: number;
+  /**
+   * For how long the gate waits for the server beyond the time that the server itself may take, in
+   * milliseconds. Then it closes the connection: the limits above are the server's, and say nothing
+   * once the connection is silent. BEGIN, the opener and ROLLBACK take the server no time; a
+   * statement, a pause of the callback and the COMMIT may take what those limits leave them. Default
+   * 5 seconds, from 100 milliseconds to 30 seconds: less than an ordinary delay would strike
+   * healthy transactions.
+   */
+  readonly answerTimeoutMs?: number;
   /** Stored role or database settings that the deployment expects, for `assertRuntimeRole`. */
   readonly allowedRoleSettings?: readonly string[];
 }
@@ -64,6 +82,8 @@ const MAX_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_STATEMENT_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_IDLE_TIMEOUT_MS = 60 * 1000;
 const MAX_TRANSACTION_TIMEOUT_MS = 10 * 60 * 1000;
+const MIN_ANSWER_TIMEOUT_MS = 100;
+const MAX_ANSWER_TIMEOUT_MS = 30 * 1000;
 /** Read by the driver, and no option of ours can override them. */
 const FOREIGN_SETTINGS = ['PGOPTIONS', 'PGREPLICATION', 'PGBINARY'];
 
@@ -75,10 +95,10 @@ function checkedConfig(config: DbConfig, defaultPoolSize: number) {
     allowedRoleSettings = [],
   } = config;
   const { statementTimeoutMs = 30_000, idleInTransactionTimeoutMs = 5_000 } = config;
-  const { transactionTimeoutMs = 60_000 } = config;
+  const { transactionTimeoutMs = 60_000, answerTimeoutMs = 5_000 } = config;
   const text = (value: unknown) => typeof value === 'string' && value !== '';
-  const integer = (value: number, max: number) =>
-    Number.isInteger(value) && value >= 1 && value <= max;
+  const integer = (value: number, max: number, min = 1) =>
+    Number.isInteger(value) && value >= min && value <= max;
   const valid = {
     host: text(host),
     port: integer(port, 65_535),
@@ -91,6 +111,7 @@ function checkedConfig(config: DbConfig, defaultPoolSize: number) {
     statementTimeoutMs: integer(statementTimeoutMs, MAX_STATEMENT_TIMEOUT_MS),
     idleInTransactionTimeoutMs: integer(idleInTransactionTimeoutMs, MAX_IDLE_TIMEOUT_MS),
     transactionTimeoutMs: integer(transactionTimeoutMs, MAX_TRANSACTION_TIMEOUT_MS),
+    answerTimeoutMs: integer(answerTimeoutMs, MAX_ANSWER_TIMEOUT_MS, MIN_ANSWER_TIMEOUT_MS),
   };
   const wrong = Object.entries(valid).flatMap(([name, ok]) => (ok ? [] : [name]));
   if (wrong.length > 0) throw new DbConfigError(`Invalid database config: ${wrong.join(', ')}`);
@@ -103,7 +124,10 @@ function checkedConfig(config: DbConfig, defaultPoolSize: number) {
       ...{ host, port, database, user, password },
       ...{ poolSize, recheckIntervalMs, allowedRoleSettings },
     },
-    limits: { statementTimeoutMs, idleInTransactionTimeoutMs, transactionTimeoutMs },
+    limits: {
+      ...{ statementTimeoutMs, idleInTransactionTimeoutMs, transactionTimeoutMs },
+      answerTimeoutMs,
+    },
   };
 }
 
@@ -142,12 +166,28 @@ const begin = (searchPath: string, limits: Limits): string =>
    SET LOCAL idle_in_transaction_session_timeout = ${String(limits.idleInTransactionTimeoutMs)};
    SET LOCAL transaction_timeout = ${String(limits.transactionTimeoutMs)}`;
 
-async function rolledBack(client: pg.PoolClient): Promise<boolean> {
+async function rolledBack(client: pg.PoolClient, { answerTimeoutMs }: Limits): Promise<boolean> {
   try {
-    await send(client, 'ROLLBACK');
+    await send(answerTimeoutMs, client, 'ROLLBACK');
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Rejects with what the server said where it refused, else with what is true of every other
+ * failure: nobody knows.
+ */
+async function commit(client: pg.PoolClient, limitMs: number): Promise<string> {
+  try {
+    return (await send(limitMs, client, 'COMMIT')).command;
+  } catch (error) {
+    if (commitRefused(error)) throw described(error);
+    throw new TenantTxOutcomeUnknownError(
+      'The connection was lost during the COMMIT: the transaction may or may not be committed',
+      { cause: error },
+    );
   }
 }
 
@@ -163,24 +203,31 @@ const openTransaction = () => {
 
 /**
  * Rejects when the connection is gone and the callback does not end by itself: the server ends a
- * transaction in which nothing happens, but it cannot end the callback.
+ * transaction in which nothing happens, but it cannot end the callback. A server that has not said
+ * so long after its limit is one that cannot be heard any more.
  */
-function abandoned(client: pg.PoolClient, session: Session, limitMs: number) {
+function abandoned(client: pg.PoolClient, session: Session, limits: Limits) {
   const { promise, reject } = Promise.withResolvers<never>();
   let timer: NodeJS.Timeout | undefined;
   const check = () => {
-    const left = limitMs - session.idleFor;
+    clearTimeout(timer);
+    const grace = session.lost ? 0 : limits.answerTimeoutMs;
+    const left = limits.idleInTransactionTimeoutMs + grace - session.idleFor;
     if (left > 0) {
       timer = setTimeout(check, left);
       return;
     }
+    if (!session.lost) {
+      session.connectionLost(new Unanswered());
+      destroy(client);
+    }
     reject(connectionClosed(session.lost?.cause));
   };
   const onLost = (error?: unknown) => {
-    if (session.lost) return;
     session.connectionLost(error);
     check();
   };
+  check();
   client.on('error', onLost);
   client.on('end', onLost);
   return {
@@ -231,10 +278,13 @@ export class Runner {
   async #open(client: pg.PoolClient, { text, values, expected }: Opening): Promise<void> {
     let row: Record<string, unknown> | undefined;
     try {
-      await client.query(begin(this.#searchPath, this.#limits));
-      [row] = (await send(client, text, values)).rows;
+      const { answerTimeoutMs } = this.#limits;
+      const started = client.query(begin(this.#searchPath, this.#limits));
+      await answerWithin(answerTimeoutMs, client, started);
+      [row] = (await send(answerTimeoutMs, client, text, values)).rows;
     } catch (error) {
-      throw described(error);
+      // Lost, however: as for a connection that could not be had, there was no transaction to abort.
+      throw saidByServer(error) ? described(error) : connectionFailure(error);
     }
     const wanted = Object.entries({ ...expected, path: this.#searchPath });
     if (!wanted.every(([column, value]) => row?.[column] === value)) {
@@ -248,7 +298,7 @@ export class Runner {
     let reusable = false;
     try {
       await this.#open(client, opening);
-      reusable = await rolledBack(client);
+      reusable = await rolledBack(client, this.#limits);
     } catch (error) {
       if (error instanceof DbCheckError || error instanceof TenantTxAbortedError) throw error;
       // The SQLSTATE alone: the server's text may quote values.
@@ -271,15 +321,22 @@ export class Runner {
     let reusable = false;
     try {
       await this.#open(client, opening);
-      const session = new Session(client);
-      const lost = abandoned(client, session, this.#limits.idleInTransactionTimeoutMs);
+      const { statementTimeoutMs, transactionTimeoutMs, answerTimeoutMs } = this.#limits;
+      // The server counts from BEGIN, so it is never the later one.
+      const end = performance.now() + transactionTimeoutMs;
+      const left = () => Math.max(0, end - performance.now());
+      const session = new Session(
+        client,
+        () => Math.min(statementTimeoutMs, left()) + answerTimeoutMs,
+      );
+      const lost = abandoned(client, session, this.#limits);
       let result: T;
       try {
         const running = current.run({ runner: this, session }, async () => fn(session.tx));
         result = await Promise.race([running, lost.promise]);
       } catch (error) {
         await session.close();
-        reusable = await rolledBack(client);
+        reusable = !session.lost && (await rolledBack(client, this.#limits));
         handOver(error);
         throw error;
       } finally {
@@ -288,7 +345,7 @@ export class Runner {
       const { pending } = await session.close();
       const { failure } = session;
       if (failure || pending) {
-        reusable = await rolledBack(client);
+        reusable = !session.lost && (await rolledBack(client, this.#limits));
         if (failure) {
           throw new TenantTxAbortedError(
             'A statement failed and the callback resolved: nothing was committed',
@@ -301,7 +358,9 @@ export class Runner {
       }
       // Known before the COMMIT is sent: nothing can have been committed.
       if (session.lost) throw connectionClosed(session.lost.cause);
-      const { command } = await send(client, 'COMMIT');
+      // The server's limit for a statement does not hold for the deferred constraints that a COMMIT
+      // checks; only the one for the transaction does.
+      const command = await commit(client, left() + answerTimeoutMs);
       reusable = true;
       // How PostgreSQL answers a COMMIT in a transaction that has failed without our noticing.
       if (command !== 'COMMIT') throw new TenantTxAbortedError('Nothing was committed');
@@ -335,12 +394,8 @@ export class Runner {
     const client = await this.#connections.acquire();
     let reusable = false;
     try {
-      // The driver's own limit: a connection that has gone silent would never answer at all.
-      const query: pg.QueryConfig & { query_timeout: number } = {
-        text: 'SELECT 1',
-        query_timeout: PING_TIMEOUT_MS,
-      };
-      await client.query(query).catch((error: unknown) => {
+      const answer = answerWithin(PING_TIMEOUT_MS, client, client.query('SELECT 1'));
+      await answer.catch((error: unknown) => {
         throw connectionFailure(error);
       });
       reusable = true;

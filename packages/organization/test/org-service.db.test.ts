@@ -1,0 +1,600 @@
+/** The commands, the query and `getSubtreeIds` against the seeded fixture. */
+import { newId } from '@aibos/contracts';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  archiveNode,
+  createNode,
+  getSubtreeIds,
+  readTree,
+  renameNode,
+  type OrgNodeType,
+} from '../src/index.ts';
+import { openWorld, rejectsWith, type World } from './world.ts';
+
+let world: World;
+let acme: ReturnType<World['tenant']>;
+let borea: ReturnType<World['tenant']>;
+
+beforeAll(async () => {
+  world = await openWorld();
+  acme = world.tenant('acme_demo');
+  borea = world.tenant('borea_demo');
+});
+
+afterAll(async () => {
+  await world.close();
+});
+
+const storedNode = async (id: string) => (await world.stored()).find((node) => node.id === id);
+
+const events = async (resourceId: string) =>
+  (
+    await world.superuser.query<{
+      action_key: string;
+      action_version: number;
+      resource_type: string;
+      outcome: string;
+      actor_id: string;
+      field_changes: unknown;
+    }>(
+      `SELECT action_key, action_version, resource_type, outcome, actor_id, field_changes
+       FROM app.audit_event WHERE resource_id = $1 ORDER BY occurred_at, id`,
+      [resourceId],
+    )
+  ).rows;
+
+const eventCount = async () =>
+  (await world.superuser.query<{ n: number }>('SELECT count(*)::int AS n FROM app.audit_event'))
+    .rows[0]?.n;
+
+/** Refused with this error, and neither the tree nor the audit is any different. */
+async function refusedUnchanged(
+  call: () => Promise<unknown>,
+  code: Parameters<typeof rejectsWith>[1],
+  reason?: string,
+) {
+  const before = [await world.stored(), await eventCount()];
+  await rejectsWith(call(), code, reason);
+  expect([await world.stored(), await eventCount()]).toEqual(before);
+}
+
+describe('organization.node.create', () => {
+  it('builds legal entity, branch, department and team', async () => {
+    const root = await acme.create('legal_entity', null, 'Second Entity');
+    const branch = await acme.create('branch', root.id);
+    const department = await acme.create('department', branch.id);
+    const team = await acme.create('team', department.id);
+    expect(team).toMatchObject({
+      type: 'team',
+      parentId: department.id,
+      status: 'active',
+      version: 1,
+    });
+    expect((await storedNode(team.id))?.parent_type).toBe('department');
+    expect(root.parentId).toBeNull();
+  });
+
+  it.each<[OrgNodeType, OrgNodeType]>([
+    ['department', 'legal_entity'],
+    ['team', 'legal_entity'],
+    ['team', 'branch'],
+  ])('creates a %s directly under a %s, skipping levels', async (type, parentType) => {
+    const parent = {
+      legal_entity: acme.node('Demo Tüzel Kişiliği'),
+      branch: acme.node('Kuzey Şube'),
+      department: acme.node('Destek'),
+      team: acme.node('Cedar Ekibi'),
+    }[parentType];
+    await expect(acme.create(type, parent)).resolves.toMatchObject({ type, parentId: parent });
+  });
+
+  const TYPES = ['legal_entity', 'branch', 'department', 'team'] as const;
+  const PARENT = {
+    legal_entity: 'Demo Tüzel Kişiliği',
+    branch: 'Kuzey Şube',
+    department: 'Destek',
+    team: 'Cedar Ekibi',
+  };
+  // Every child type under a parent type that does not rank strictly above it.
+  const WRONG = TYPES.flatMap((type, rank) =>
+    TYPES.filter((_, parentRank) => parentRank >= rank).map((parent) => [type, parent] as const),
+  );
+
+  it('has ten wrong pairs in its matrix', () => {
+    expect(WRONG).toHaveLength(10);
+  });
+
+  it.each(WRONG)('refuses a %s under a %s', async (type, parentType) => {
+    const parent = acme.node(PARENT[parentType]);
+    await refusedUnchanged(() => acme.create(type, parent), 'VALIDATION_FAILED', 'org.parent_rank');
+  });
+
+  it.each(['branch', 'department', 'team'] as const)('refuses a %s at the top', async (type) => {
+    await refusedUnchanged(
+      () => acme.create(type, null),
+      'VALIDATION_FAILED',
+      'org.parent_required',
+    );
+  });
+
+  it('keeps tax number and country on a legal entity, trimmed, and nowhere else', async () => {
+    const root = await acme.inTx((tx, ctx) =>
+      createNode.execute(tx, ctx, {
+        ...{ type: 'legal_entity', parentId: null, name: 'Taxed Entity' },
+        ...{ taxNumber: '  INVALID-TAX-9 ', country: ' TR ' },
+      }),
+    );
+    const { rows } = await world.superuser.query(
+      'SELECT tax_number, country FROM app.org_node WHERE id = $1',
+      [root.id],
+    );
+    expect(rows).toEqual([{ tax_number: 'INVALID-TAX-9', country: 'TR' }]);
+    const create = (extra: object, type: OrgNodeType = 'legal_entity') =>
+      acme.inTx((tx, ctx) =>
+        createNode.execute(tx, ctx, {
+          type,
+          parentId: type === 'legal_entity' ? null : root.id,
+          name: `n ${newId()}`,
+          ...extra,
+        }),
+      );
+    for (const [extra, reason, type] of [
+      [{ taxNumber: 'x' }, 'org.legal_entity_only', 'branch'],
+      [{ country: 'TR' }, 'org.legal_entity_only', 'branch'],
+      [{ taxNumber: '   ' }, 'org.tax_number'],
+      [{ taxNumber: 'a\u0000b' }, 'org.tax_number'],
+      [{ taxNumber: 'x'.repeat(51) }, 'org.tax_number'],
+      [{ country: 'tr' }, 'org.country'],
+      [{ country: 'Turkey' }, 'org.country'],
+    ] as const) {
+      await refusedUnchanged(() => create(extra, type), 'VALIDATION_FAILED', reason);
+    }
+  });
+
+  it('refuses a node of another tenant as one that does not exist', async () => {
+    const answers = [];
+    for (const parent of [borea.node('Kuzey Şube'), newId()]) {
+      const error: unknown = await acme.create('team', parent).catch((thrown: unknown) => thrown);
+      answers.push(error);
+      await refusedUnchanged(() => acme.create('team', parent), 'NOT_FOUND');
+      // Not the rank of what is there: a legal entity under a foreign node says nothing either.
+      await refusedUnchanged(() => acme.create('legal_entity', parent), 'NOT_FOUND');
+    }
+    expect(answers[0]).toEqual(answers[1]);
+  });
+
+  it('refuses an input that does not fit, naming the fields and no value', async () => {
+    const call = acme.inTx((tx, ctx) =>
+      createNode.execute(tx, ctx, { type: 'squad', parentId: 'x', name: 'n' } as never),
+    );
+    await expect(call).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { fields: 'type,parentId' },
+    });
+  });
+});
+
+describe('names', () => {
+  it('are stored trimmed and composed', async () => {
+    const team = await acme.create('team', acme.node('Saha'), '  Bakim s\u0327  ');
+    expect(team.name).toBe('Bakim ş');
+    expect((await storedNode(team.id))?.name).toBe('Bakim ş');
+  });
+
+  it.each(['', '   ', 'a\nb', 'a\u200Bb', 'a\u202Eb', 'x'.repeat(201)])(
+    'refuses %j at creation and at renaming',
+    async (name) => {
+      const delta = acme.node('Delta Ekibi');
+      await refusedUnchanged(
+        () => acme.create('team', acme.node('Saha'), name),
+        'VALIDATION_FAILED',
+        'org.name',
+      );
+      await refusedUnchanged(() => acme.rename(delta, 1, name), 'VALIDATION_FAILED', 'org.name');
+    },
+  );
+
+  it('are not shared by two active siblings, whatever the case', async () => {
+    const parent = (await acme.create('branch', acme.node('Demo Tüzel Kişiliği'))).id;
+    const sales = await acme.create('department', parent, 'Satış');
+    const heat = await acme.create('department', parent, 'ısı');
+    for (const name of ['Satış', 'SATIŞ', ' satış ', 'ISI', 'Satıs\u0327']) {
+      await refusedUnchanged(
+        () => acme.create('department', parent, name),
+        'VALIDATION_FAILED',
+        'org.name_taken',
+      );
+    }
+    await refusedUnchanged(
+      () => acme.rename(heat.id, 1, 'SATIŞ'),
+      'VALIDATION_FAILED',
+      'org.name_taken',
+    );
+    // A node may change the case of its own name, and another parent may have the same.
+    await expect(acme.rename(sales.id, 1, 'SATIŞ')).resolves.toMatchObject({ name: 'SATIŞ' });
+    await expect(
+      acme.create('department', acme.node('Güney Şube'), 'Satış'),
+    ).resolves.toBeDefined();
+    const mover = await acme.create('department', acme.node('Güney Şube'), 'Isı');
+    await refusedUnchanged(
+      () => acme.move(mover.id, 1, parent),
+      'VALIDATION_FAILED',
+      'org.name_taken',
+    );
+  });
+
+  it('are not shared by two legal entities, and are free again after archiving', async () => {
+    const root = await acme.create('legal_entity', null, 'Liman');
+    await refusedUnchanged(
+      () => acme.create('legal_entity', null, 'LİMAN'),
+      'VALIDATION_FAILED',
+      'org.name_taken',
+    );
+    // Another tenant's names are no concern of this one.
+    await expect(borea.create('legal_entity', null, 'Liman')).resolves.toBeDefined();
+    await acme.archive(root.id, 1);
+    await expect(acme.create('legal_entity', null, 'Liman')).resolves.toBeDefined();
+  });
+});
+
+describe('organization.node.rename', () => {
+  it('changes the name and counts the version up', async () => {
+    const team = await acme.create('team', acme.node('Saha'), 'Old Name');
+    await expect(acme.rename(team.id, 1, 'New Name')).resolves.toEqual({
+      ...team,
+      name: 'New Name',
+      version: 2,
+    });
+    expect(await storedNode(team.id)).toMatchObject({ name: 'New Name', version: 2 });
+  });
+
+  it('refuses a stale version and changes nothing', async () => {
+    const team = await acme.create('team', acme.node('Saha'));
+    await acme.rename(team.id, 1, `renamed ${team.id}`);
+    for (const expected of [1, 3]) {
+      await refusedUnchanged(() => acme.rename(team.id, expected, 'x'), 'VERSION_CONFLICT');
+      await refusedUnchanged(
+        () => acme.move(team.id, expected, acme.node('Destek')),
+        'VERSION_CONFLICT',
+      );
+      await refusedUnchanged(() => acme.archive(team.id, expected), 'VERSION_CONFLICT');
+    }
+  });
+
+  it('answers for a foreign node as for none, whatever version is named', async () => {
+    const foreign = borea.node('Delta Ekibi');
+    for (const id of [foreign, newId()]) {
+      for (const version of [1, 7]) {
+        await refusedUnchanged(() => acme.rename(id, version, 'x'), 'NOT_FOUND');
+        await refusedUnchanged(() => acme.move(id, version, acme.node('Destek')), 'NOT_FOUND');
+        await refusedUnchanged(() => acme.archive(id, version), 'NOT_FOUND');
+      }
+    }
+  });
+
+  it('takes an id written in upper case', async () => {
+    const team = await acme.create('team', acme.node('Saha'));
+    await expect(acme.rename(team.id.toUpperCase(), 1, `u ${team.id}`)).resolves.toMatchObject({
+      id: team.id,
+    });
+  });
+});
+
+describe('organization.node.move', () => {
+  it('moves a node with its subtree, and reads the parent type from the parent', async () => {
+    const north = (await borea.create('branch', borea.node('Demo Tüzel Kişiliği'))).id;
+    const department = await borea.create('department', north);
+    const team = await borea.create('team', department.id);
+    const south = borea.node('Güney Şube');
+    await expect(borea.move(department.id, 1, south)).resolves.toMatchObject({
+      parentId: south,
+      version: 2,
+    });
+    expect(await storedNode(team.id)).toMatchObject({ parent_id: department.id, version: 1 });
+    const under = await borea.inTx((tx) => getSubtreeIds(tx, south));
+    expect(under).toContain(team.id);
+    expect(await borea.inTx((tx) => getSubtreeIds(tx, north))).toEqual([north]);
+    // To a parent of another type: the stored parent type follows.
+    const root = borea.node('Demo Tüzel Kişiliği');
+    await borea.move(department.id, 2, root);
+    expect(await storedNode(department.id)).toMatchObject({
+      ...{ parent_id: root, parent_type: 'legal_entity', version: 3 },
+    });
+  });
+
+  it('refuses a parent that does not rank above, its own descendant included', async () => {
+    const delivery = acme.node('Delivery');
+    for (const parent of [delivery, acme.node('Atlas Ekibi'), acme.node('Destek')]) {
+      await refusedUnchanged(
+        () => acme.move(delivery, 1, parent),
+        'VALIDATION_FAILED',
+        'org.parent_rank',
+      );
+    }
+    await refusedUnchanged(
+      () => acme.move(acme.node('Kuzey Şube'), 1, delivery),
+      'VALIDATION_FAILED',
+      'org.parent_rank',
+    );
+  });
+
+  it('never moves a legal entity, and leaves nothing else without a parent', async () => {
+    const root = acme.node('Demo Tüzel Kişiliği');
+    for (const parent of [null, acme.node('Kuzey Şube'), root]) {
+      await refusedUnchanged(
+        () => acme.move(root, 1, parent),
+        'VALIDATION_FAILED',
+        'org.root_fixed',
+      );
+    }
+    await refusedUnchanged(
+      () => acme.move(acme.node('Delivery'), 1, null),
+      'VALIDATION_FAILED',
+      'org.parent_required',
+    );
+  });
+
+  it('refuses a node of another tenant as the new parent, as one that does not exist', async () => {
+    for (const parent of [borea.node('Güney Şube'), newId()]) {
+      await refusedUnchanged(() => acme.move(acme.node('Delivery'), 1, parent), 'NOT_FOUND');
+    }
+  });
+});
+
+describe('organization.node.archive', () => {
+  /** A member whose home is the node, written as no command of this package can. */
+  async function member(nodeId: string, status: 'active' | 'inactive') {
+    const userId = newId();
+    await world.superuser.query(
+      `INSERT INTO app.app_user (id, email, display_name, status)
+       VALUES ($1, $2, 'Synthetic Person', 'active')`,
+      [userId, `${userId}@example.test`],
+    );
+    await world.superuser.query(
+      `INSERT INTO app.membership (tenant_id, id, user_id, type, status, home_node_id)
+       VALUES ($1, $2, $3, 'internal', $4, $5)`,
+      [acme.id, newId(), userId, status, nodeId],
+    );
+  }
+
+  it('refuses a node with active children', async () => {
+    await refusedUnchanged(
+      () => acme.archive(acme.node('Destek'), 1),
+      'VALIDATION_FAILED',
+      'org.has_active_children',
+    );
+  });
+
+  it('refuses the home node of an active membership', async () => {
+    await refusedUnchanged(
+      () => acme.archive(acme.node('Delta Ekibi'), 1),
+      'VALIDATION_FAILED',
+      'org.has_active_members',
+    );
+  });
+
+  it('archives a node whose members and children are all gone', async () => {
+    const department = await acme.create('department', acme.node('Güney Şube'));
+    const team = await acme.create('team', department.id);
+    await member(team.id, 'inactive');
+    await expect(acme.archive(team.id, 1)).resolves.toMatchObject({
+      status: 'archived',
+      version: 2,
+    });
+    await expect(acme.archive(department.id, 1)).resolves.toMatchObject({ status: 'archived' });
+  });
+
+  it('leaves an archived node readable and unchangeable, and without new children', async () => {
+    const department = await acme.create('department', acme.node('Güney Şube'), 'Closed Dept');
+    const team = await acme.create('team', acme.node('Saha'), 'Stays');
+    await acme.archive(department.id, 1);
+    for (const call of [
+      () => acme.rename(department.id, 2, 'x'),
+      () => acme.move(department.id, 2, acme.node('Kuzey Şube')),
+      () => acme.archive(department.id, 2),
+    ]) {
+      await refusedUnchanged(call, 'VALIDATION_FAILED', 'org.node_archived');
+    }
+    await refusedUnchanged(
+      () => acme.create('team', department.id),
+      'VALIDATION_FAILED',
+      'org.parent_archived',
+    );
+    await refusedUnchanged(
+      () => acme.move(team.id, 1, department.id),
+      'VALIDATION_FAILED',
+      'org.parent_archived',
+    );
+    const read = (includeArchived?: boolean) =>
+      acme.inTx((tx, ctx) =>
+        readTree.execute(tx, ctx, includeArchived === undefined ? {} : { includeArchived }),
+      );
+    const byDefault = (await read()).nodes;
+    expect(byDefault.map(({ id }) => id)).not.toContain(department.id);
+    expect(byDefault.every(({ status }) => status === 'active')).toBe(true);
+    expect((await read(false)).nodes).toEqual(byDefault);
+    expect((await read(true)).nodes).toContainEqual({
+      ...department,
+      status: 'archived',
+      version: 2,
+    });
+  });
+});
+
+describe('the audit', () => {
+  it('has one event per command, with old and new values', async () => {
+    const north = acme.node('Kuzey Şube');
+    const south = acme.node('Güney Şube');
+    const created = await acme.create('department', north, 'Audited');
+    await acme.rename(created.id, 1, 'Audited Too');
+    await acme.move(created.id, 2, south);
+    await acme.archive(created.id, 3);
+    const rows = await events(created.id);
+    expect(rows.map((row) => row.action_key)).toEqual(
+      ['create', 'rename', 'move', 'archive'].map((verb) => `organization.node.${verb}`),
+    );
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        ...{ action_version: 1, resource_type: 'org_node', outcome: 'succeeded' },
+        actor_id: 'system:org-test',
+      });
+    }
+    expect(rows.map((row) => row.field_changes)).toEqual([
+      [
+        { field: 'name', old: null, new: 'Audited' },
+        { field: 'parentId', old: null, new: north },
+        { field: 'status', old: null, new: 'active' },
+        { field: 'type', old: null, new: 'department' },
+        { field: 'version', old: null, new: 1 },
+      ],
+      [
+        { field: 'name', old: 'Audited', new: 'Audited Too' },
+        { field: 'version', old: 1, new: 2 },
+      ],
+      [
+        { field: 'parentId', old: north, new: south },
+        { field: 'version', old: 2, new: 3 },
+      ],
+      [
+        { field: 'status', old: 'active', new: 'archived' },
+        { field: 'version', old: 3, new: 4 },
+      ],
+    ]);
+    console.log(`audit row of a move: ${JSON.stringify(rows[2])}`);
+  });
+
+  it('says of a tax number only that it was set', async () => {
+    const root = await acme.inTx((tx, ctx) =>
+      createNode.execute(tx, ctx, {
+        ...{ type: 'legal_entity', parentId: null, name: 'Masked Entity' },
+        ...{ taxNumber: 'INVALID-TAX-SECRET', country: 'TR' },
+      }),
+    );
+    const [row] = await events(root.id);
+    expect(row?.field_changes).toContainEqual({ field: 'taxNumber', masked: true });
+    expect(row?.field_changes).toContainEqual({ field: 'country', old: null, new: 'TR' });
+    expect(JSON.stringify(row)).not.toContain('INVALID-TAX-SECRET');
+  });
+
+  it('has none after a command that the caller rolled back', async () => {
+    const team = await acme.create('team', acme.node('Saha'));
+    const before = [await world.stored(), await eventCount()];
+    const call = acme.inTx(async (tx, ctx) => {
+      await renameNode.execute(tx, ctx, { id: team.id, expectedVersion: 1, name: 'never' });
+      throw new Error('after the command');
+    });
+    await expect(call).rejects.toThrow('after the command');
+    expect([await world.stored(), await eventCount()]).toEqual(before);
+  });
+
+  it.each([false, true])(
+    'takes the change back where it cannot be written (error swallowed: %s)',
+    async (swallowed) => {
+      const team = await acme.create('team', acme.node('Saha'));
+      const before = await world.stored();
+      await world.superuser.query('REVOKE INSERT ON app.audit_event FROM app_runtime');
+      try {
+        const call = acme.inTx(async (tx, ctx) => {
+          const done = archiveNode.execute(tx, ctx, { id: team.id, expectedVersion: 1 });
+          await (swallowed ? done.catch(() => undefined) : done);
+        });
+        await expect(call).rejects.toThrow();
+        expect(await world.stored()).toEqual(before);
+      } finally {
+        await world.superuser.query(
+          `GRANT INSERT (tenant_id, id, actor_type, on_behalf_of, action_key, action_version,
+             resource_type, resource_id, outcome, reason, field_changes, content_refs, request_id,
+             idempotency_key) ON app.audit_event TO app_runtime`,
+        );
+      }
+    },
+  );
+
+  it('commits nothing for a context that the transaction was not opened with', async () => {
+    const team = await acme.create('team', acme.node('Saha'));
+    const before = [await world.stored(), await eventCount()];
+    const call = acme.inTx((tx) =>
+      renameNode.execute(tx, acme.contextOf(), { id: team.id, expectedVersion: 1, name: 'n' }),
+    );
+    await expect(call).rejects.toMatchObject({ problem: 'context' });
+    expect([await world.stored(), await eventCount()]).toEqual(before);
+  });
+});
+
+describe('getSubtreeIds', () => {
+  it.each<['acme_demo' | 'borea_demo', string, string[]]>([
+    [
+      'acme_demo',
+      'Kuzey Şube',
+      ['Delivery', 'Destek', 'Atlas Ekibi', 'Boreal Ekibi', 'Cedar Ekibi'],
+    ],
+    ['borea_demo', 'Güney Şube', ['Saha', 'Delta Ekibi']],
+  ])('gives the branch of %s: %s and what is below it', async (key, name, below) => {
+    // A database that no other test has changed.
+    const fresh = await openWorld();
+    try {
+      const tenant = fresh.tenant(key);
+      const ids = await tenant.inTx((tx) => getSubtreeIds(tx, tenant.node(name)));
+      expect(ids[0]).toBe(tenant.node(name));
+      expect(ids.toSorted()).toEqual([name, ...below].map(tenant.node).toSorted());
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  it('gives nothing for a node of another tenant or of none', async () => {
+    for (const id of [borea.node('Kuzey Şube'), newId()]) {
+      expect(await acme.inTx((tx) => getSubtreeIds(tx, id))).toEqual([]);
+    }
+  });
+
+  it('keeps archived nodes', async () => {
+    const department = await acme.create('department', acme.node('Güney Şube'));
+    await acme.archive(department.id, 1);
+    expect(await acme.inTx((tx) => getSubtreeIds(tx, acme.node('Güney Şube')))).toContain(
+      department.id,
+    );
+  });
+
+  it('fails loudly on a tree that no constraint let in', async () => {
+    const broken = await openWorld();
+    try {
+      const tenant = broken.tenant('acme_demo');
+      const [branch, team] = [tenant.node('Kuzey Şube'), tenant.node('Atlas Ekibi')];
+      // Only the superuser can store a cycle: without the rank check and the parent key.
+      await broken.superuser.query(
+        `ALTER TABLE app.org_node DROP CONSTRAINT org_node_rank_check,
+           DROP CONSTRAINT org_node_parent_fkey`,
+      );
+      await broken.superuser.query('UPDATE app.org_node SET parent_id = $1 WHERE id = $2', [
+        team,
+        branch,
+      ]);
+      await expect(tenant.inTx((tx) => getSubtreeIds(tx, branch))).rejects.toThrow(
+        'deeper than its ranks allow',
+      );
+    } finally {
+      await broken.close();
+    }
+  });
+});
+
+describe('the database behind the service', () => {
+  // The red control of the service's checks: without them the same pairs are still refused.
+  const insert = (parentName: string, type: OrgNodeType, parentType: OrgNodeType) =>
+    acme.inTx((tx) =>
+      sql`INSERT INTO app.org_node (tenant_id, id, type, name, parent_id, parent_type)
+          VALUES (${acme.id}, ${newId()}, ${type}, ${newId()}, ${acme.node(parentName)},
+                  ${parentType})`.execute(tx),
+    );
+
+  it('refuses a wrong pair that goes round the service', async () => {
+    await expect(insert('Atlas Ekibi', 'branch', 'team')).rejects.toMatchObject({
+      constraint: 'org_node_rank_check',
+    });
+    await expect(insert('Atlas Ekibi', 'team', 'department')).rejects.toMatchObject({
+      constraint: 'org_node_parent_fkey',
+    });
+  });
+});

@@ -187,7 +187,7 @@ describe('the audit of provisionTenant', () => {
   });
 
   it('creates no tenant where its own event cannot be written', async () => {
-    await superuser.query('REVOKE INSERT (action_key) ON app.audit_event FROM app_runtime');
+    await superuser.query('REVOKE INSERT ON app.audit_event FROM app_runtime');
     try {
       const before = await all();
       const { result, rows } = await eventsOf(() => provisionTenant(db, audit, input()));
@@ -198,7 +198,7 @@ describe('the audit of provisionTenant', () => {
       ]);
       expect(await all()).toEqual(before);
     } finally {
-      await superuser.query('GRANT INSERT (action_key) ON app.audit_event TO app_runtime');
+      await superuser.query('GRANT INSERT ON app.audit_event TO app_runtime');
     }
   });
 });

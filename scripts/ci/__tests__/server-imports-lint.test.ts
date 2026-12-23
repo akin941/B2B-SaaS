@@ -32,6 +32,20 @@ const RED: [title: string, rule: string, code: string][] = [
   ['the whole of node:net', IMPORTS, whole('node:net')],
   ['import() of fastify', SYNTAX, "export const load = () => import('fastify');\n"],
   ['require of node:http', SYNTAX, "export const x: unknown = require('node:http');\n"],
+  [
+    'a file of fastify',
+    IMPORTS,
+    "import Fastify from 'fastify/fastify.js';\nexport const a = Fastify;\n",
+  ],
+  ['a re-export of a file of fastify', IMPORTS, "export * from 'fastify/fastify.js';\n"],
+  [
+    'import() of a file of fastify',
+    SYNTAX,
+    "export const load = () => import('fastify/fastify.js');\n",
+  ],
+  ['a server of node:tls', IMPORTS, imported('node:tls')],
+  ['the whole of tls', IMPORTS, whole('tls')],
+  ['require of node:tls', SYNTAX, "export const x: unknown = require('node:tls');\n"],
   // The loaders stay refused where this rule replaces the one that refuses them.
   ['node:vm, as before', IMPORTS, whole('node:vm')],
 ];
@@ -45,6 +59,8 @@ const GREEN: [file: string, code: string][] = [
   ['apps/server/src/green.ts', imported('node:net', 'isIP')],
   ['apps/server/src/http/green.test.ts', imported('node:net', 'connect')],
   ['apps/server/test/green.ts', imported('node:net')],
+  ['packages/red/test/green.ts', imported('node:tls')],
+  ['apps/server/src/client.ts', imported('node:tls', 'connect')],
 ];
 
 describe('the imports of a server', () => {
@@ -55,6 +71,9 @@ describe('the imports of a server', () => {
       ['apps/server/src/http/other.ts', imported('node:http')],
       ['packages/red/src/index.ts', imported('node:http')],
       ['modules/red/src/index.ts', "import Fastify from 'fastify';\nexport const a = Fastify;\n"],
+      // A directory named test inside the sources is production code.
+      ['apps/server/src/test/red.ts', imported('node:http')],
+      ['packages/red/src/test/red.ts', imported('node:http')],
       ...GREEN,
     ]);
     found = lintFiles(scratch, files);
@@ -71,6 +90,8 @@ describe('the imports of a server', () => {
     'apps/server/src/http/other.ts',
     'packages/red/src/index.ts',
     'modules/red/src/index.ts',
+    'apps/server/src/test/red.ts',
+    'packages/red/src/test/red.ts',
   ])('refuses it in %s', (file) => {
     expect(found.get(file)).toContain(IMPORTS);
   });

@@ -549,9 +549,67 @@ describe('a table that has drifted', () => {
       (privilege): [string, Pool, string] => [
         `GRANT ${privilege} ON ${JOBS} TO app_runtime`,
         'runtime',
-        `queue-privilege [${privilege.split(' ')[0] ?? ''} on ${JOBS}]`,
+        `queue-privilege [${privilege} on ${JOBS}]`,
       ],
     ),
+    [
+      `GRANT INSERT (state, priority, start_after) ON ${JOBS} TO app_runtime`,
+      'runtime',
+      `queue-privilege [INSERT (priority, state, start_after) on ${JOBS}]`,
+    ],
+    [`GRANT INSERT ON ${JOBS} TO app_runtime`, 'runtime', `queue-privilege [INSERT on ${JOBS}]`],
+    [
+      'GRANT SELECT (queued_count) ON pgboss.queue TO app_runtime',
+      'runtime',
+      'queue-privilege [SELECT (queued_count) on pgboss.queue]',
+    ],
+    // The two policies that hold a job to its tenant and to its queue.
+    [
+      `ALTER POLICY publish_own ON ${JOBS} WITH CHECK (true)`,
+      'runtime',
+      `open-policy [publish_own on ${JOBS} for INSERT]`,
+    ],
+    [
+      `DROP POLICY publish_own ON ${JOBS}`,
+      'runtime',
+      `missing-policy [publish_own on ${JOBS} for INSERT]`,
+    ],
+    ...[
+      `DROP POLICY publish_as_queue ON ${JOBS}`,
+      `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (true)`,
+      `ALTER POLICY publish_as_queue ON ${JOBS} TO app_queue`,
+      `DROP POLICY publish_as_queue ON ${JOBS};
+       CREATE POLICY publish_as_queue ON ${JOBS} FOR INSERT TO app_runtime
+         WITH CHECK (policy = 'standard')`,
+    ].map((drift): [string, Pool, string] => [
+      drift,
+      'runtime',
+      `missing-policy [restrictive publish_as_queue on ${JOBS} for INSERT]`,
+    ]),
+    [
+      `CREATE POLICY more ON ${JOBS} FOR INSERT TO PUBLIC WITH CHECK (true)`,
+      'runtime',
+      `open-policy [more on ${JOBS} for INSERT]`,
+    ],
+    ...(['runtime', 'queue'] as const).flatMap((pool): [string, Pool, string][] => [
+      [`ALTER TABLE ${JOBS} DISABLE ROW LEVEL SECURITY`, pool, `rls-disabled [${JOBS}]`],
+      [`ALTER TABLE ${JOBS} NO FORCE ROW LEVEL SECURITY`, pool, `rls-not-forced [${JOBS}]`],
+    ]),
+    [
+      `CREATE POLICY more ON ${JOBS} TO app_queue USING (true)`,
+      'queue',
+      `open-policy [more on ${JOBS} for ALL]`,
+    ],
+    [
+      'GRANT UPDATE ON pgboss.queue TO app_queue',
+      'queue',
+      'queue-privilege [UPDATE on pgboss.queue]',
+    ],
+    [
+      'GRANT UPDATE (retry_limit) ON pgboss.queue TO app_queue',
+      'queue',
+      'queue-privilege [UPDATE (retry_limit) on pgboss.queue]',
+    ],
     [
       'GRANT SELECT ON pgboss.job TO app_runtime',
       'runtime',

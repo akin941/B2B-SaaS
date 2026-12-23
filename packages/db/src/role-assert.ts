@@ -14,26 +14,73 @@ export const USER_OPENER = 'app.open_user_transaction(uuid)';
 const QUEUE_SCHEMA = 'pgboss';
 /** What time it is, for the library: app_queue executes this and nothing else. */
 export const QUEUE_CLOCK = 'pgboss.job_now()';
-/**
- * What app_runtime holds there, as `PRIVILEGE table`: it adds a job, and reads which queues want
- * one. Which columns, the leak gate says.
- */
-const PUBLISHES: readonly string[] = ['SELECT queue', 'SELECT subscription', 'INSERT job_common'];
-/** What app_queue holds there, to run the library. */
-const RUNS_QUEUE: readonly string[] = [
-  ...['SELECT version', 'UPDATE version', 'SELECT queue', 'UPDATE queue', 'SELECT subscription'],
-  'INSERT job',
-  ...['SELECT job_common', 'INSERT job_common', 'UPDATE job_common', 'DELETE job_common'],
-  ...['SELECT job_dependency', 'DELETE job_dependency'],
-  ...['SELECT instance', 'UPDATE instance', 'DELETE instance'],
-];
+const JOBS = 'job_common';
+const columns = (privilege: string, table: string, names: string): string[] =>
+  names.split(' ').map((name) => `${privilege} ${table}.${name}`);
+
+/** What a role may do in the queue at most: `PRIVILEGE table`, or `PRIVILEGE table.column`. */
+interface QueueReach {
+  readonly privileges: readonly string[];
+  /** Its policies there that are just `true`, on purpose, as a violation prints them. */
+  readonly openPolicies: readonly string[];
+  /** Policies that have to be there, and say more than `true`, where it can add a job. */
+  readonly neededPolicies: readonly string[];
+}
+const NO_REACH: QueueReach = { privileges: [], openPolicies: [], neededPolicies: [] };
+/** app_runtime: it adds a job, and reads which queues want one and with what settings. */
+const PUBLISHES: QueueReach = {
+  privileges: [
+    ...columns('SELECT', 'subscription', 'event name'),
+    ...columns(
+      'SELECT',
+      'queue',
+      'name policy retry_limit retry_delay retry_backoff retry_delay_max expire_seconds ' +
+        'retention_seconds deletion_seconds dead_letter heartbeat_seconds',
+    ),
+    ...columns(
+      'INSERT',
+      JOBS,
+      'id name data policy retry_limit retry_delay retry_backoff retry_delay_max expire_seconds ' +
+        'deletion_seconds keep_until dead_letter heartbeat_seconds',
+    ),
+  ],
+  openPolicies: ['queue', 'subscription'].map(
+    (table) => `read_settings on ${QUEUE_SCHEMA}.${table} for SELECT`,
+  ),
+  // The boundary between tenants in the queue, and what keeps one job from stopping all others.
+  neededPolicies: [
+    `publish_own on ${QUEUE_SCHEMA}.${JOBS} for INSERT`,
+    `restrictive publish_as_queue on ${QUEUE_SCHEMA}.${JOBS} for INSERT`,
+  ],
+};
+/** app_queue: what the library does. */
+const RUNS_QUEUE: QueueReach = {
+  privileges: [
+    ...['SELECT version', 'UPDATE version.flow_on', 'SELECT subscription', 'SELECT queue'],
+    ...columns(
+      'UPDATE',
+      'queue',
+      'monitor_claim_on monitor_on maintain_on deferred_count blocked_count queued_count ' +
+        'ready_count active_count failed_count total_count retained_count retained_on ' +
+        'singletons_active ready_history',
+    ),
+    'INSERT job',
+    ...['SELECT', 'INSERT', 'UPDATE', 'DELETE'].map((privilege) => `${privilege} ${JOBS}`),
+    ...['SELECT job_dependency', 'DELETE job_dependency'],
+    ...['SELECT instance', 'UPDATE instance.stopped_on', 'DELETE instance'],
+  ],
+  openPolicies: [
+    ...['version', 'queue', 'subscription', 'job', JOBS, 'job_dependency', 'instance'],
+  ].map((table) => `queue_worker on ${QUEUE_SCHEMA}.${table} for ALL`),
+  neededPolicies: [],
+};
 
 /** What a role has to do with the other schemas, told by the function that is its alone. */
-function reachOf(functions: readonly string[]): { closed: string[]; queue: readonly string[] } {
+function reachOf(functions: readonly string[]): { closed: string[]; queue: QueueReach } {
   if (functions.includes(QUEUE_CLOCK)) {
     return { closed: [APP_SCHEMA, AUTH_SCHEMA], queue: RUNS_QUEUE };
   }
-  if (functions.includes(USER_OPENER)) return { closed: [QUEUE_SCHEMA], queue: [] };
+  if (functions.includes(USER_OPENER)) return { closed: [QUEUE_SCHEMA], queue: NO_REACH };
   return { closed: [AUTH_SCHEMA], queue: PUBLISHES };
 }
 
@@ -99,6 +146,7 @@ export type RoleViolationProperty =
   | 'rls-disabled'
   | 'rls-not-forced'
   | 'open-policy'
+  | 'missing-policy'
   | 'auth-schema-privilege'
   | 'app-schema-privilege'
   | 'pgboss-schema-privilege'
@@ -117,8 +165,9 @@ export interface RoleViolation {
   /**
    * The name of the stored setting (never its value) or of the function, with ` to <role>` where
    * another role than `role` holds it; for `schema-owner`, the owner; the table for `rls-…`, and
-   * `<policy> on <table> for <command>` for `open-policy`; the schema, table or sequence for
-   * `…-schema-privilege`; `<privilege> on <table>` for `queue-privilege`.
+   * `<policy> on <table> for <command>` for `open-policy` and `missing-policy`; the schema, table or sequence for
+   * `…-schema-privilege`; `<privilege> on <table>` for `queue-privilege`, with the
+   * columns behind the privilege where it is not on the whole table.
    */
   detail?: string;
 }
@@ -351,38 +400,44 @@ tables AS (
   SELECT DISTINCT c.oid, c.relrowsecurity, c.relforcerowsecurity, pg_catalog.format(
            '%I.%I', n.nspname, c.relname) AS name
   FROM roles
-  CROSS JOIN app_schema s
-  JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) s.oid
+  JOIN pg_catalog.pg_namespace n ON n.nspname OPERATOR(pg_catalog.=) ANY (ARRAY[$1, '${QUEUE_SCHEMA}'])
   JOIN pg_catalog.pg_class c
-    ON c.relnamespace OPERATOR(pg_catalog.=) s.oid
+    ON c.relnamespace OPERATOR(pg_catalog.=) n.oid
    AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p']::pg_catalog."char"[])
   WHERE pg_catalog.has_table_privilege(roles.oid, c.oid, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
      OR pg_catalog.has_any_column_privilege(roles.oid, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
 ),
-open_policies(name) AS (
-  SELECT pg_catalog.format('%I on %s for %s', p.polname, t.name,
+policies(name, permissive, open) AS (
+  SELECT pg_catalog.format('%s%I on %s for %s', CASE WHEN NOT p.polpermissive THEN 'restrictive ' END,
+           p.polname, t.name,
            CASE p.polcmd WHEN '*' THEN 'ALL' WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT'
-                         WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' END)
-  FROM tables t JOIN pg_catalog.pg_policy p ON p.polrelid OPERATOR(pg_catalog.=) t.oid
-  WHERE p.polpermissive
-    AND (0::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (p.polroles)
-         OR EXISTS (SELECT FROM roles WHERE roles.oid OPERATOR(pg_catalog.=) ANY (p.polroles)))
+                         WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' END),
+    p.polpermissive,
     -- Told the table, pg_get_expr() locks it: one migration's exclusive lock would hold up every
     -- check. Without a table it locks nothing, and raises an error where there is a column. With a
     -- column or a subquery an expression is never just "true", so only the others are read. Should
     -- a later version write its trees in another way, that error fails the check.
-    AND EXISTS (
+    EXISTS (
       SELECT FROM (VALUES (p.polqual), (p.polwithcheck)) AS e(expr)
       WHERE CASE WHEN e.expr::pg_catalog.text OPERATOR(pg_catalog.~) '[{](VAR|SUBLINK) ' THEN false
                  ELSE pg_catalog.pg_get_expr(e.expr, 0) OPERATOR(pg_catalog.=) 'true' END)
+  FROM tables t JOIN pg_catalog.pg_policy p ON p.polrelid OPERATOR(pg_catalog.=) t.oid
+  WHERE 0::pg_catalog.oid OPERATOR(pg_catalog.=) ANY (p.polroles)
+     OR EXISTS (SELECT FROM roles WHERE roles.oid OPERATOR(pg_catalog.=) ANY (p.polroles))
 ),
 drift(property, detail) AS (
   SELECT 'rls-disabled', name FROM tables WHERE NOT relrowsecurity
   UNION ALL
   SELECT 'rls-not-forced', name FROM tables WHERE relrowsecurity AND NOT relforcerowsecurity
   UNION ALL
-  SELECT 'open-policy', name FROM open_policies
-  WHERE name OPERATOR(pg_catalog.<>) ALL ($6::pg_catalog.text[])
+  SELECT 'open-policy', name FROM policies
+  WHERE permissive AND open AND name OPERATOR(pg_catalog.<>) ALL ($6::pg_catalog.text[])
+  -- $9: a job is held to its tenant and its queue by these two alone.
+  UNION ALL
+  SELECT 'missing-policy', needed.name FROM pg_catalog.unnest($9::pg_catalog.text[]) AS needed(name)
+  WHERE EXISTS (SELECT FROM tables WHERE name OPERATOR(pg_catalog.=) '${QUEUE_SCHEMA}.${JOBS}')
+    AND NOT EXISTS (SELECT FROM policies
+                    WHERE policies.name OPERATOR(pg_catalog.=) needed.name AND NOT policies.open)
 ),
 -- $7: the schemas this role has no business in, not even to look at what is there. Functions are
 -- judged above, wherever they are. Effective privileges, so PUBLIC and memberships count.
@@ -407,24 +462,36 @@ closed(property, role, detail) AS (
           ELSE false
         END
 ),
--- $8: of the job queue this role has these privileges at most, each on the table it names. The
--- queue holds what every tenant has to do: a mistaken grant there would show it to all of them.
-queue(property, role, detail) AS (
-  SELECT 'queue-privilege', roles.rolname,
-         pg_catalog.format('%s on %I.%I', p.name, n.nspname, c.relname)
-  FROM roles CROSS JOIN pg_catalog.pg_class c
+-- $8: of the job queue this role has these privileges at most, each on the table or the column it
+-- names. The queue holds what every tenant has to do: a mistaken grant there would show it to all
+-- of them, or let one of them stop it.
+queue_tables(oid, name, relname) AS (
+  SELECT c.oid, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relname
+  FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-  CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('TRIGGER'),
-                     ('REFERENCES'), ('MAINTAIN')) AS p(name)
   WHERE n.nspname OPERATOR(pg_catalog.=) '${QUEUE_SCHEMA}'
     AND c.relkind OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'v', 'm', 'f']::pg_catalog."char"[])
-    AND pg_catalog.format('%s %s', p.name, c.relname) OPERATOR(pg_catalog.<>)
+),
+queue(property, role, detail) AS (
+  SELECT 'queue-privilege', roles.rolname, pg_catalog.format('%s on %s', p.name, t.name)
+  FROM roles CROSS JOIN queue_tables t
+  CROSS JOIN (VALUES ('DELETE'), ('TRUNCATE'), ('TRIGGER'), ('MAINTAIN')) AS p(name)
+  WHERE pg_catalog.has_table_privilege(roles.oid, t.oid, p.name)
+    AND pg_catalog.format('%s %s', p.name, t.relname) OPERATOR(pg_catalog.<>) ALL ($8::pg_catalog.text[])
+  UNION ALL
+  SELECT 'queue-privilege', roles.rolname, pg_catalog.format('%s%s on %s', p.name,
+           CASE WHEN NOT pg_catalog.has_table_privilege(roles.oid, t.oid, p.name) THEN
+             pg_catalog.format(' (%s)', pg_catalog.string_agg(
+               pg_catalog.quote_ident(a.attname), ', ' ORDER BY a.attnum)) END, t.name)
+  FROM roles CROSS JOIN queue_tables t
+  CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) AS p(name)
+  JOIN pg_catalog.pg_attribute a
+    ON a.attrelid OPERATOR(pg_catalog.=) t.oid AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+  WHERE pg_catalog.has_column_privilege(roles.oid, t.oid, a.attnum, p.name)
+    AND pg_catalog.format('%s %s', p.name, t.relname) OPERATOR(pg_catalog.<>) ALL ($8::pg_catalog.text[])
+    AND pg_catalog.format('%s %s.%s', p.name, t.relname, a.attname) OPERATOR(pg_catalog.<>)
       ALL ($8::pg_catalog.text[])
-    AND CASE
-          WHEN p.name OPERATOR(pg_catalog.=) ANY (ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES'])
-            THEN pg_catalog.has_any_column_privilege(roles.oid, c.oid, p.name)
-          ELSE pg_catalog.has_table_privilege(roles.oid, c.oid, p.name)
-        END
+  GROUP BY roles.oid, roles.rolname, t.oid, t.name, p.name
 ),
 failed(property, role, detail) AS (
   SELECT property, role::pg_catalog.text, NULL::pg_catalog.text FROM violations
@@ -498,13 +565,15 @@ interface Row {
  * `app_auth` holds the user opener alone, and `app_queue` the clock of the job queue. So one role
  * never passes for another.
  *
- * On every table of the application schema that the role holds any privilege on, row-level security
- * is enabled and forced, and no permissive policy that applies to it is just `true`, except the
- * `openPolicies`, each as `policy on schema.table for COMMAND`.
+ * On every table of the application and the queue that the role holds any privilege on, row-level
+ * security is enabled and forced, and no permissive policy that applies to it is just `true`, except the
+ * `openPolicies`, each as `policy on schema.table for COMMAND`, and those listed here for the queue.
  *
  * What the role holds in the other schemas follows from its function: `auth` is for `app_auth`
  * alone, `app` is not for `app_queue`, and of the job queue in `pgboss` `app_runtime` can add a job
- * and `app_queue` do what the library does. These two schemas need not exist.
+ * and `app_queue` do what the library does, column by column. Whoever can add a job is held to its
+ * own tenant and to the settings of the queue by two policies, which have to be there. These two
+ * schemas need not exist.
  */
 export async function assertRuntimeRole(
   client: RoleCheckClient,
@@ -520,9 +589,10 @@ export async function assertRuntimeRole(
     [...functions],
     [...SQL_TEXT_FUNCTIONS],
     OWNER,
-    [...openPolicies],
+    [...openPolicies, ...reach.queue.openPolicies],
     reach.closed,
-    [...reach.queue],
+    [...reach.queue.privileges],
+    [...reach.queue.neededPolicies],
   ]);
   const rows = result as Row[];
   const [first] = rows;

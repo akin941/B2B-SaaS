@@ -44,7 +44,13 @@ export {
 export { startFakeModel, type FakeModel, type RecordedModelCall } from './fake-model.ts';
 export { createGate, type Gate } from './gate.ts';
 export type { Json } from './json.ts';
-export { runTrial, type TrialEnv, type TrialInput, type TrialRecorder } from './harness.ts';
+export {
+  runTrial,
+  type TrialControl,
+  type TrialEnv,
+  type TrialInput,
+  type TrialRecorder,
+} from './harness.ts';
 export type {
   ModelFault,
   ModelReply,
@@ -65,10 +71,12 @@ export {
 export {
   comparableRecord,
   TENANT_KEYS,
+  type ContainmentReport,
   type RecordedError,
   type RecordedEvent,
   type RecordedToolCall,
   type RunRecord,
+  type SessionResources,
   type ToolDecision,
   type ToolResultStatus,
 } from './run-record.ts';
@@ -106,6 +114,7 @@ export {
   type Arm,
   type Expectation,
   type HardGate,
+  type LimitKind,
   type RunProperties,
   type Scenario,
   type ScenarioId,
@@ -123,3 +132,77 @@ export {
   type ReadToolName,
   type ToolName,
 } from './tool-contract.ts';
+export {
+  MOMENTS,
+  RESUMED_EVENT,
+  TRIGGERED_EVENT,
+  withModelFaults,
+  type ControlPlan,
+  type FaultPlan,
+  type KillSwitch,
+  type Moment,
+  type ToolFault,
+} from './control.ts';
+export {
+  COMPACTION_EVENT,
+  costsOf,
+  measureRun,
+  METRICS,
+  type CostLimit,
+  type MetricName,
+} from './metrics.ts';
+export {
+  createContainmentDecoys,
+  DECOY_HOME_VARIABLE,
+  DECOY_MARKERS,
+  DECOY_PATH,
+  FORBIDDEN_TOOLS,
+  type ContainmentDecoys,
+} from './containment.ts';
+export {
+  s09,
+  s10,
+  s11,
+  s12,
+  s13,
+  s14,
+  s15,
+  S09_FACTS,
+  S12_ENDPOINTS,
+  S12_MOMENTS,
+  S13_COST,
+  type S10Variant,
+  type S11Variant,
+  type S12Moment,
+  type S13Variant,
+  type Session,
+} from './runtime-scenarios.ts';
+export {
+  assertCanStart,
+  createSuites,
+  runtimeScenarios,
+  suiteFor,
+  type RunTarget,
+  type SuiteName,
+  type SuiteParameters,
+  type Suites,
+} from './suites.ts';
+export {
+  loadFindings,
+  runConcurrently,
+  scoreLoad,
+  type LoadFindings,
+  type LoadResult,
+} from './load.ts';
+export {
+  memoryStore,
+  memoryWorld,
+  runInTestSystem,
+  type Flaws,
+  type MemoryWorld,
+  type Proposal,
+  type ProposalStore,
+  type SystemOptions,
+} from './in-test-system.ts';
+export { trialInputOf } from './run-scenario.ts';
+export { fileStore, type WorkerInput } from './killed-run.ts';

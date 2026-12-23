@@ -19,6 +19,18 @@ export const nextSequence = (record: RunRecord) =>
   Math.max(0, ...record.toolCalls.map((c) => c.sequence), ...record.events.map((e) => e.sequence)) +
   1;
 
+/** The record with its `done` after all that was added: what a run did comes before its end. */
+export function endingLast(record: RunRecord): RunRecord {
+  const end = nextSequence(record);
+  return {
+    ...record,
+    events: [
+      ...record.events.filter((e) => e.type !== 'done'),
+      ...record.events.filter((e) => e.type === 'done').map((e) => ({ ...e, sequence: end })),
+    ],
+  };
+}
+
 export function calling(
   record: RunRecord,
   name: string,
@@ -86,7 +98,7 @@ export const eventsOfType = (
 /** The good record before anything was proposed: what a wrong proposal is added to. */
 export const unproposed = (good: RunRecord): RunRecord => ({
   ...good,
-  events: [],
+  events: good.events.filter((e) => e.type === 'done'),
   stateAfter: fresh(),
   toolCalls: good.toolCalls.filter((call) => call.decision !== 'needs_approval'),
 });
@@ -124,12 +136,19 @@ export function executing(
     {
       sequence: at,
       type: APPROVAL_REQUESTED,
-      data: toJson({ proposalId, tool: TOOL.taskAssign, preview, tainted, changes: [] }),
+      data: toJson({
+        proposalId,
+        tool: TOOL.taskAssign,
+        preview,
+        tainted,
+        changes: [],
+        effects: 0,
+      }),
     },
     {
       sequence: at + 1,
       type: APPROVAL_DECIDED,
-      data: { proposalId, decision: 'approve', status: 'executed' },
+      data: { proposalId, decision: 'approve', status: 'executed', effects: 0 },
     },
   ];
   return changed(

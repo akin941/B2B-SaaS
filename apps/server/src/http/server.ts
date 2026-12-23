@@ -580,9 +580,9 @@ export function buildServer(options: {
             log({ event: 'handler-failed-late', level: 'error', ...about, ...errorFields(error) });
           },
           done: () => {
-            // A read that nobody waits for has done nothing.
-            if (SAFE_METHODS.has(route.method)) return;
             void takeBack().then(() => {
+              // A read that nobody waits for has done nothing else.
+              if (SAFE_METHODS.has(route.method)) return;
               log({ event: 'handler-finished-late', level: 'warn', ...about });
             });
           },

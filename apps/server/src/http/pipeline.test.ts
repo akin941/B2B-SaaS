@@ -588,13 +588,16 @@ describe('a handler that fails after its time', () => {
     expect((await late('GET', () => ({ ok: true }))).after).toEqual([]);
   });
 
-  it.each<[string, () => unknown, string]>([
-    ['succeeds', () => ({ ok: true }), 'handler-finished-late'],
-    ['fails', () => Promise.reject(new Error('x')), 'handler-failed-late'],
-  ])('that then %s takes back what it has noted a cookie for', async (_, end, event) => {
+  it.each<[string, 'GET' | 'POST', () => unknown, string[]]>([
+    ['POST', 'POST', () => ({ ok: true }), ['handler-finished-late']],
+    ['POST that fails', 'POST', () => Promise.reject(new Error('x')), ['handler-failed-late']],
+    // As the way back from another place to sign in would be: no line, and no session either.
+    ['GET', 'GET', () => ({ ok: true }), []],
+    ['GET that fails', 'GET', () => Promise.reject(new Error('x')), ['handler-failed-late']],
+  ])('takes back what it has noted a cookie for: %s', async (_, method, end, events) => {
     let taken = 0;
     const { after } = await late(
-      'POST',
+      method,
       (cookies) => {
         cookies?.set(['session=value'], () => {
           taken += 1;
@@ -605,7 +608,7 @@ describe('a handler that fails after its time', () => {
       true,
     );
     expect(taken).toBe(1);
-    expect(after.map((entry) => entry.event)).toEqual([event]);
+    expect(after.map((entry) => entry.event)).toEqual(events);
   });
 
   it('leaves none of its own where it fails in time', async () => {

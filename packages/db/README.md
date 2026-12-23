@@ -142,7 +142,7 @@ Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları
 |---|---|
 | `rls-disabled` | row-level security kapalı |
 | `rls-not-forced` | açık ama `FORCE` yok |
-| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için: `app_user` üzerinde `look_up` ve `sign_up`, `platform_audit_event` üzerinde `append`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 

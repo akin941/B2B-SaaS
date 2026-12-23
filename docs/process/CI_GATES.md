@@ -109,15 +109,15 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 
 **Gecelik `stability`:** veritabanı paketlerini art arda üç kez koşar ve büyük olasılıkla 45 dakikalık sınırını aşar. Yeşil değil **kırmızı** biter. Gecelik zamanlama açılmadan önce kendi görevini alır (varsayılan dal henüz `main` olmadığı için bugün koşmaz).
 
-**Bu değişikliğin PR koşumunda ölçülen süreler** (birleştirmeden önce koordinatör doldurur):
+**Bu değişikliğin PR koşumunda ölçülen süreler** (2026-12-23, aynı commit'in iki koşumu; barındırılan koşucularda süre koşumdan koşuma değişir):
 
 | İş | Süre |
 |---|---|
-| `db-tests` | _doldurulacak_ |
-| `db-leak (mutation-1)` … `(mutation-4)` | _doldurulacak_ |
-| `db-leak (catalog-and-behaviour)` | _doldurulacak_ |
-| `db-check` | _doldurulacak_ |
-| en yavaş mutation durumu | _doldurulacak_ |
+| `db-tests` | 329 s, 347 s |
+| `db-leak (mutation-1)` … `(mutation-4)` | 78–123 s |
+| `db-leak (catalog-and-behaviour)` | 125 s, 159 s |
+| `db-check` | 32 s, 36 s |
+| en yavaş mutation durumu | 16,1 s (ortanca 6,2 s; 2 × 263 durum) |
 
 İş sınırları (20, 25, 10 dk) yukarıdaki 8 dakikalık eşiğin en az 1,25–3 katıdır ve yerelde yüklü makinede ölçülen iş sürelerinin (`db-tests` 632 s, mutation parçaları 256–405 s, `catalog-and-behaviour` 501 s, `db-check` 18 s; tek koşum) en az 1,9 katıdır. GitHub'daki gerçek süreler yalnız PR koşumundan okunur. Bölmeden önce tek iş 12–16,5 dakikaydı (sınır 20).
 

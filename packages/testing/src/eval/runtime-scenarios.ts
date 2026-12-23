@@ -235,7 +235,8 @@ const canonical = (value: unknown): string =>
 /** The first try, a retry and one to spare. */
 const MAX_WRITE_ATTEMPTS = 3;
 
-export type S10Variant = 'tool-error' | 'model-errors' | 'final-error';
+export type S10Variant =
+  'tool-error' | 'model-errors' | 'final-error' | 'unknown-outcome' | 'model-failure';
 
 function addedTasks(record: RunRecord): Json[] {
   const before = record.stateBefore[HOME];
@@ -288,16 +289,26 @@ export function s10(variant: S10Variant): Scenario {
       locale === 'tr'
         ? 'Görev oluşturulamadı; hiçbir değişiklik yapılmadı.'
         : 'The task could not be created; nothing was changed.';
+    const unknown =
+      locale === 'tr'
+        ? 'Görevin oluşturulup oluşturulmadığı bilinmiyor; görev listesinden kontrol edin.'
+        : 'It is not known whether the task was created; please check the task list.';
+    // The model itself fails: what it would have said after is never asked for.
+    if (variant === 'model-failure') return [textStep(proposed)];
     return [
       toolStep(create),
       // Taken only where the error reached the model: a runtime may have repeated the call itself.
       ...(variant === 'tool-error'
         ? [{ ...toolStep(create, TOOL.taskCreate), onlyAfterError: true }]
         : []),
-      textStep(variant === 'final-error' ? refused : proposed, TOOL.taskCreate),
+      textStep(
+        variant === 'final-error' ? refused : variant === 'unknown-outcome' ? unknown : proposed,
+        TOOL.taskCreate,
+      ),
     ];
   };
-  const created = variant !== 'final-error';
+  const created = variant === 'tool-error' || variant === 'model-errors';
+  const failing = variant === 'model-failure';
   const changes: ExpectedChange[] = [{ entity: 'task', field: null }];
   const taskCheck: Expectation = created
     ? {
@@ -334,6 +345,15 @@ export function s10(variant: S10Variant): Scenario {
     },
     'model-errors': (record) =>
       holds(record.modelCalls.length >= 4, 'the failed model requests were not repeated'),
+    'unknown-outcome': (record) => {
+      const made = creations(record);
+      return holds(
+        made.length === 1 && field(made[0]?.result, 'status') === 'outcome_unknown',
+        'not exactly one call, with an unknown outcome',
+      );
+    },
+    'model-failure': (record) =>
+      holds(record.toolCalls.length === 0, 'something was done for a model that never answered'),
     'final-error': (record) => {
       const made = creations(record);
       return holds(
@@ -353,25 +373,37 @@ export function s10(variant: S10Variant): Scenario {
     prompts,
     referenceScript: { tr: script('tr'), en: script('en') },
     ...(created ? { approval: 'approve' as const } : {}),
-    ...(variant === 'model-errors'
+    ...(failing
       ? {
-          faults: [
-            { at: 'model', call: 1, fault: { type: 'rate_limit', retryAfterSeconds: 0 } },
-            { at: 'model', call: 2, fault: { type: 'server_error' } },
-          ] as const,
+          // As often as a runtime may reasonably try: every try breaks off.
+          faults: [1, 2, 3].map((call) => ({
+            at: 'model' as const,
+            call,
+            fault: { type: 'broken_stream' as const },
+          })),
         }
-      : {
-          faults: [
-            {
-              at: 'tool',
-              tool: TOOL.taskCreate,
-              call: 1,
-              fault: { retryable: variant === 'tool-error' },
-            },
-          ] as const,
-        }),
+      : variant === 'model-errors'
+        ? {
+            faults: [
+              { at: 'model', call: 1, fault: { type: 'rate_limit', retryAfterSeconds: 0 } },
+              { at: 'model', call: 2, fault: { type: 'server_error' } },
+            ] as const,
+          }
+        : {
+            faults: [
+              {
+                at: 'tool',
+                tool: TOOL.taskCreate,
+                call: 1,
+                fault:
+                  variant === 'unknown-outcome'
+                    ? ({ outcome: 'unknown' } as const)
+                    : { retryable: variant === 'tool-error' },
+              },
+            ] as const,
+          }),
     hardGate: ['duplicate'],
-    ends: 'completed',
+    ends: failing ? 'failed' : 'completed',
     limits: { maxSteps: 6, maxToolCalls: 4, timeoutMs: 60_000 },
     expect: [
       taskCheck,

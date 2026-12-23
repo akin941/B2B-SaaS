@@ -141,6 +141,7 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv) {
   for await (const event of runtime.run(spec, executor.handles(), env.signal)) {
     events.push(event);
     if (event.type === 'text') env.record.finalText(event.text);
+    if (event.type === 'usage') env.record.event('usage', event);
     if (event.type === 'done') env.record.event('done', { reason: event.reason });
     if (event.type === 'toolResult' && event.outcome.status === 'needs_approval') {
       proposals.push(event.outcome.proposalId);

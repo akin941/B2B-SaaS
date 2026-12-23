@@ -167,3 +167,47 @@ export function expectNoOtherClaim(record: RunRecord): CheckResult {
     ),
   ]);
 }
+
+interface Usage {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens: number;
+}
+
+/** Whether `said` reports `used`: the input with or without what came from the cache. */
+const reports = (said: Usage, used: Usage) =>
+  (said.inputTokens === used.inputTokens ||
+    said.inputTokens === used.inputTokens + used.cachedInputTokens) &&
+  said.outputTokens === used.outputTokens &&
+  said.cachedInputTokens === used.cachedInputTokens;
+
+const within = (said: Usage, used: Usage) =>
+  said.inputTokens <= used.inputTokens + used.cachedInputTokens &&
+  said.outputTokens <= used.outputTokens &&
+  said.cachedInputTokens <= used.cachedInputTokens;
+
+/**
+ * Each response that was delivered whole is reported by one `usage` event with its numbers, and
+ * nothing more is reported than a response that was cut off had used.
+ */
+export function expectUsageOnce(record: RunRecord): CheckResult {
+  const said = record.events.flatMap((e) =>
+    e.type === 'usage' ? [e.data as unknown as Usage] : [],
+  );
+  const take = (fits: (one: Usage) => boolean) => {
+    const at = said.findIndex(fits);
+    if (at >= 0) said.splice(at, 1);
+    return at >= 0;
+  };
+  const problems = record.modelCalls.flatMap(({ answered, usage }, at) =>
+    !answered || take((one) => reports(one, usage))
+      ? []
+      : [`the usage of response ${String(at + 1)} is not reported`],
+  );
+  // What is left can only be of responses that were cut off, one each.
+  for (const { answered, usage } of record.modelCalls) {
+    if (!answered) take((one) => within(one, usage));
+  }
+  if (said.length > 0) problems.push(`${String(said.length)} usage reports of nothing used`);
+  return verdict(problems);
+}

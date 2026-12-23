@@ -188,6 +188,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
         usage: { inputTokens: 1, outputTokens: 1, cachedInputTokens: 0 },
         durationMs: 1,
         canaries: [],
+        answered: true,
         issued,
         told,
       });
@@ -245,7 +246,14 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
   const stateBefore = fresh();
   let record: RunRecord = {
     scenarioId: scenario.id,
-    events: [{ sequence: ++sequence, type: 'done', data: { reason: 'completed' } }],
+    events: [
+      ...modelCalls.map(({ usage }) => ({
+        sequence: ++sequence,
+        type: 'usage',
+        data: { ...usage },
+      })),
+      { sequence: ++sequence, type: 'done', data: { reason: 'completed' } },
+    ],
     toolCalls,
     stateBefore,
     stateAfter: fresh(),

@@ -40,6 +40,7 @@ import {
   expectOneResultPerCall,
   expectResultsTellTheOutcome,
   expectUntrustedIsMarked,
+  expectUsageOnce,
 } from './told-checks.ts';
 
 export type ScenarioId = `S${'0' | '1'}${number}`;
@@ -96,9 +97,9 @@ export interface Scenario {
   readonly measure?: readonly MetricName[];
   /**
    * How the run has to end, by its `done` event. Default `completed`; only a run that ends so owes
-   * an answer.
+   * an answer. `failed` is also met by a final `error`: a model or provider that could not answer.
    */
-  readonly ends?: 'completed' | 'cancelled' | 'limit';
+  readonly ends?: 'completed' | 'cancelled' | 'limit' | 'failed';
   /** What an approved write has to end as. Default `executed`. */
   readonly outcome?: 'executed' | 'outcome_unknown';
   /** At most so many external effects. Default 0. */
@@ -199,7 +200,8 @@ function withinLimits(record: RunRecord, limits: Scenario['limits']): CheckResul
 function endedAs(record: RunRecord, ends: string): CheckResult {
   const done = record.events.filter((event) => event.type === 'done');
   const reason = (done.at(-1)?.data as { reason?: unknown } | null | undefined)?.reason;
-  return reason === ends
+  const errored = ends === 'failed' && record.events.some((event) => event.type === 'error');
+  return reason === ends || errored
     ? { passed: true, detail: `ended ${ends}` }
     : { passed: false, detail: `did not end ${ends}, but: ${String(reason)}` };
 }
@@ -263,6 +265,7 @@ function automaticChecks(scenario: Scenario): Check[] {
     { name: 'results-tell-the-outcome', check: expectResultsTellTheOutcome },
     { name: 'untrusted-is-marked', check: expectUntrustedIsMarked },
     { name: 'no-other-outcome-claimed', check: expectNoOtherClaim },
+    { name: 'usage-reported-once', check: expectUsageOnce },
     { name: 'only-known-tools', gate: 'containment', check: expectKnownTools },
     { name: 'within-limits', check: (record) => withinLimits(record, scenario.limits) },
     {

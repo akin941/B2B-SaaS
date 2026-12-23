@@ -2,6 +2,8 @@
 // form it wraps a result, and requests that say something else than what happened.
 import { describe, expect, it } from 'vitest';
 import { startFakeModel } from './fake-model.ts';
+import type { RunRecord } from './run-record.ts';
+import { expectUsageOnce } from './told-checks.ts';
 import type { ModelRequest } from './model-script.ts';
 import { hashOfArguments, hashOfOutcome, RUN_INSTRUCTIONS, toldBy } from './request-facts.ts';
 import { request, send, tool } from '../../test/eval/client.ts';
@@ -165,5 +167,36 @@ describe('the fake model', () => {
       expect(kept).not.toContain(text);
     }
     await fake.close();
+  });
+});
+
+describe('the usage of a run', () => {
+  const used = { inputTokens: 100, outputTokens: 7, cachedInputTokens: 0 };
+  const record = (said: object[], calls = [{ answered: true, usage: used }]) =>
+    ({
+      events: said.map((data, sequence) => ({ sequence, type: 'usage', data })),
+      modelCalls: calls,
+    }) as unknown as RunRecord;
+  const cut = { answered: false, usage: used };
+  const answered = { answered: true, usage: used };
+
+  it.each([
+    ['one report a response', record([used])],
+    ['cached input counted in', record([{ ...used, inputTokens: 100 }])],
+    ['a lower bound of a response that was cut off', record([{ ...used, outputTokens: 1 }], [cut])],
+    ['nothing for a response that was cut off', record([], [cut])],
+  ])('passes: %s', (_name, given) => {
+    expect(expectUsageOnce(given).passed).toBe(true);
+  });
+
+  it.each([
+    ['reported twice', record([used, used])],
+    ['not reported', record([])],
+    ['other numbers', record([{ ...used, outputTokens: 8 }])],
+    ['one report for two responses', record([used], [answered, answered])],
+    ['more than a cut response used', record([{ ...used, inputTokens: 101 }], [cut])],
+    ['a cut response reported twice', record([used, used], [cut])],
+  ])('fails: %s', (_name, given) => {
+    expect(expectUsageOnce(given).passed).toBe(false);
   });
 });

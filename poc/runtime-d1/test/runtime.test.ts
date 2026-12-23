@@ -746,6 +746,24 @@ describe('a response that ends badly', () => {
     expect(usage).not.toHaveProperty('costUsd');
   });
 
+  it('by a cancel while a tool runs: the whole response is reported, with its cost', async () => {
+    model.load('run', [calls('a'), says('Never.')]);
+    const cancel = new AbortController();
+    const tool = handle(() => {
+      cancel.abort();
+      return { status: 'error', message: 'cancelled', retryable: false };
+    });
+    const events = await run(createD1Runtime(options()), [tool], spec(), cancel.signal);
+    const used = model.calls('run')[0]?.usage;
+    expect(ofType(events, 'usage')).toEqual([
+      expect.objectContaining({
+        inputTokens: used?.inputTokens,
+        outputTokens: used?.outputTokens,
+        costUsd: expect.any(Number) as number,
+      }),
+    ]);
+  });
+
   it('with an answer that crosses the cost limit: limit', async () => {
     model.load('run', [
       { ...says('Done.'), usage: { inputTokens: 200_000, outputTokens: 0, cachedInputTokens: 0 } },

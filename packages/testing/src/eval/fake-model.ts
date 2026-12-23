@@ -42,6 +42,8 @@ export interface RecordedModelCall {
   readonly durationMs: number | null;
   /** Fixture canaries of any tenant in what was sent to the model. */
   readonly canaries: readonly string[];
+  /** The response was delivered whole. */
+  readonly answered: boolean;
   /** The tool calls of the response, when it was delivered whole. */
   readonly issued: readonly IssuedCall[];
   /** Facts about what the request told the model; `null` when nothing is watched for. */
@@ -284,6 +286,7 @@ export async function startFakeModel(): Promise<FakeModel> {
     if (reply.type === 'delay') await reply.gate.wait();
     if (response.destroyed) return;
     const uses = content.flatMap((block) => (block.type === 'tool_use' ? [block] : []));
+    call.answered = true;
     run.issued.push(...uses.map((block) => block.name));
     // Read as the client will: it gets the JSON text of the input.
     call.issued = uses.map(({ id, name, input, raw }) => ({
@@ -342,6 +345,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       usage: NO_USAGE,
       durationMs: null,
       canaries: [...new Set(TENANT_KEYS.flatMap((key) => findForeignCanaries(sent, key)))].sort(),
+      answered: false,
       issued: [],
       told: run.watched === undefined ? null : toldBy(request, run.watched, run.replies),
     };

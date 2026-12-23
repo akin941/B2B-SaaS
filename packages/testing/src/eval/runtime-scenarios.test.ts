@@ -820,7 +820,10 @@ const ROUND_1: Readonly<Record<string, More>> = {
     right: [
       [
         'usage and a result before the end',
-        (r) => adding('usage', {})(adding('toolResult', {})(r)),
+        (r) =>
+          adding('usage', { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 })(
+            adding('toolResult', {})(r),
+          ),
       ],
     ],
   },
@@ -984,7 +987,7 @@ describe.each(TABLES)('%s', (_name, { scenario, locale, required, more, right })
 
   it.each(right)('passes: %s', (_case, edit) => {
     // What the edit adds is part of the run: its end stays last.
-    expect(scoreRun(scenario, untold(endingLast(edit(good))), locale).details).toEqual([]);
+    expect(scoreRun(scenario, endingLast(edit(untold(good))), locale).details).toEqual([]);
   });
 });
 

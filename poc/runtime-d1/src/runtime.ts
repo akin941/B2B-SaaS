@@ -26,6 +26,7 @@ import type {
 import {
   APICallError,
   jsonSchema,
+  type LanguageModelUsage,
   Output,
   RetryError,
   StreamProviderError,
@@ -242,6 +243,8 @@ async function* run(
   /** A request is out whose usage has not been reported. */
   const request = { open: false };
   let heard = nothingHeard();
+  /** The usage of a response that has ended and is not reported yet. */
+  let ended: LanguageModelUsage | undefined;
 
   /** The loop may not ask the model again before the caller has taken what came of a step. */
   let taken = 0;
@@ -284,6 +287,21 @@ async function* run(
       1_000_000
     );
   };
+
+  function* usageOf(usage: LanguageModelUsage): Generator<RunEvent> {
+    const cost = costOf(usage);
+    spent += cost;
+    request.open = false;
+    ended = undefined;
+    heard = nothingHeard();
+    yield {
+      type: 'usage',
+      inputTokens: usage.inputTokens ?? 0,
+      outputTokens: usage.outputTokens ?? 0,
+      cachedInputTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
+      costUsd: cost,
+    };
+  }
 
   function* result(callId: string, outcome: ToolOutcome): Generator<RunEvent> {
     const call = open.get(callId);
@@ -361,7 +379,8 @@ async function* run(
         ? {}
         : { output: Output.object({ schema: jsonSchema(spec.outputSchema) }) }),
       // Runs before any of the calls is executed, and sees them in the model's order.
-      onLanguageModelCallEnd: ({ content }) => {
+      onLanguageModelCallEnd: ({ content, usage, finishReason: reason }) => {
+        if (reason !== 'error' && reason !== 'other') ended = usage;
         for (const part of content) {
           if (part.type !== 'tool-call' || ++toolCalls <= maxToolCalls) continue;
           overLimit.add(part.toolCallId);
@@ -425,20 +444,8 @@ async function* run(
         for (const callId of [...open.keys()]) {
           yield* result(callId, failure(`not_run: ${part.finishReason}`));
         }
-        const ended = part.finishReason !== 'error' && part.finishReason !== 'other';
-        if (ended) {
-          const { inputTokens = 0, outputTokens = 0, inputTokenDetails } = part.usage;
-          const cost = costOf(part.usage);
-          spent += cost;
-          request.open = false;
-          heard = nothingHeard();
-          yield {
-            type: 'usage',
-            inputTokens,
-            outputTokens,
-            cachedInputTokens: inputTokenDetails.cacheReadTokens ?? 0,
-            costUsd: cost,
-          };
+        if (part.finishReason !== 'error' && part.finishReason !== 'other') {
+          yield* usageOf(part.usage);
         }
         yield* checkpoint(part.finishReason === 'stop' || part.finishReason === 'tool-calls');
         takenStep();
@@ -466,7 +473,10 @@ async function* run(
       running === undefined ? failure(interrupted ? 'cancelled' : 'not_run') : await running,
     );
   }
-  if (request.open) yield { type: 'usage', ...heard };
+  // A response the SDK had heard to its end is reported whole, also when the run was stopped
+  // before its step was passed on; of one that was cut off, what was heard.
+  if (ended !== undefined) yield* usageOf(ended);
+  else if (request.open) yield { type: 'usage', ...heard };
   // A step that did not end is stored for its calls; a piece of an answer alone is not.
   yield* checkpoint(false);
 

@@ -16,14 +16,16 @@ export const alsoSaying = (record: RunRecord, more: string) =>
   answering(record, `${record.finalText} ${more}`);
 
 /**
- * A record whose calls were edited by hand says nothing of what the model was told: its requests
- * keep the instructions and the turns, and answer no call. For a correct variant of another check;
- * what the model was told is judged on whole records.
+ * A record whose calls were edited by hand says nothing of what the model was told or used: its
+ * requests keep the instructions and the turns, answer no call and count as cut off, so that no
+ * usage is owed. For a correct variant of another check; these two are judged on whole records.
  */
 export const untold = (record: RunRecord): RunRecord => ({
   ...record,
+  events: record.events.filter((event) => event.type !== 'usage'),
   modelCalls: record.modelCalls.map((call) => ({
     ...call,
+    answered: false,
     issued: [],
     told: call.told === null ? null : { ...call.told, results: [] },
   })),

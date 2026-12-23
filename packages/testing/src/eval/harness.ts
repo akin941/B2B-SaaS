@@ -282,8 +282,9 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
         );
         if (planned?.at !== 'tool') return undefined;
         delivered.add(planned);
-        const { retryable } = planned.fault;
-        return { status: 'error', message: SCRIPTED_FAULT, retryable };
+        return 'outcome' in planned.fault
+          ? { status: 'outcome_unknown' }
+          : { status: 'error', message: SCRIPTED_FAULT, retryable: planned.fault.retryable };
       },
     };
     const env: TrialEnv = {

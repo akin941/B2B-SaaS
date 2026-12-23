@@ -89,7 +89,16 @@ export function testRuntime(baseUrl: string, unknown: ToolExecutor): AgentRuntim
           yield { type: 'error', message: 'model request failed', retryable: false };
           return;
         }
-        const { content } = (await response.json()) as { content: Block[] };
+        const { content, usage } = (await response.json()) as {
+          content: Block[];
+          usage: Record<string, number>;
+        };
+        yield {
+          type: 'usage',
+          inputTokens: usage['input_tokens'] ?? 0,
+          outputTokens: usage['output_tokens'] ?? 0,
+          cachedInputTokens: usage['cache_read_input_tokens'] ?? 0,
+        };
         const text = content.map((block) => block.text ?? '').join('');
         if (text !== '') yield { type: 'text', text };
         const toolCalls = content

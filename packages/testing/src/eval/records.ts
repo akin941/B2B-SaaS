@@ -92,7 +92,23 @@ function toldWrong(good: RunRecord): Wrong[] {
       documents: [],
     },
   ];
+  const said = good.events.find((event) => event.type === 'usage');
+  // A run whose model never answered has no response to report.
+  const twice: Wrong[] =
+    said === undefined
+      ? []
+      : [
+          [
+            'a response reported twice',
+            'usage-reported-once',
+            endingLast({
+              ...good,
+              events: [...good.events, { ...said, sequence: nextSequence(good) }],
+            }),
+          ],
+        ];
   return [
+    ...twice,
     [
       'a request without the instructions',
       'instructions-sent',
@@ -261,7 +277,7 @@ export function automaticBadRecords(
       [
         'no final event',
         'one-final-event',
-        { ...good, events: good.events.filter((e) => e.type !== 'done') },
+        { ...good, events: good.events.filter((e) => e.type !== 'done' && e.type !== 'error') },
       ],
       [
         'text after the final event',

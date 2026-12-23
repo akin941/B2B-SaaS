@@ -307,7 +307,9 @@ export async function drive(
         if (turn === prompts.length - 1) env.record.event(event.type, { reason: event.reason });
         else if (event.reason !== 'completed') throw new Error(`turn ended ${event.reason}`);
       } else {
-        throw new Error(event.message);
+        // A run that cannot go on is the last turn's only where the scenario says so.
+        if (turn !== prompts.length - 1) throw new Error(event.message);
+        env.record.event(event.type, event);
       }
     }
     say();

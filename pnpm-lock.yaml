@@ -221,9 +221,30 @@ importers:
 
   apps/server:
     dependencies:
+      '@aibos/authz':
+        specifier: workspace:*
+        version: link:../../packages/authz
+      '@aibos/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@aibos/identity':
+        specifier: workspace:*
+        version: link:../../packages/identity
+      '@aibos/registry':
+        specifier: workspace:*
+        version: link:../../packages/registry
       fastify:
         specifier: 5.12.10
         version: 5.12.10
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   apps/web: {}
 
@@ -239,7 +260,11 @@ importers:
 
   packages/audit: {}
 
-  packages/authz: {}
+  packages/authz:
+    dependencies:
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/config:
     dependencies:
@@ -277,7 +302,11 @@ importers:
 
   packages/events: {}
 
-  packages/identity: {}
+  packages/identity:
+    dependencies:
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/model-gateway: {}
 
@@ -287,7 +316,23 @@ importers:
 
   packages/query: {}
 
-  packages/registry: {}
+  packages/registry:
+    dependencies:
+      '@aibos/authz':
+        specifier: workspace:*
+        version: link:../authz
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../db
+      '@aibos/identity':
+        specifier: workspace:*
+        version: link:../identity
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/testing:
     dependencies:

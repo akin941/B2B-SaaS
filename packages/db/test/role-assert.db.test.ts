@@ -9,6 +9,7 @@ import {
 } from '../src/bootstrap/index.ts';
 import {
   PRE_LOGIN_OPEN_POLICIES,
+  QUEUE_CLOCK,
   SQL_TEXT_FUNCTIONS,
   TENANT_OPENER,
   USER_OPENER,
@@ -123,6 +124,23 @@ describe('assertRuntimeRole passes', () => {
       const refused = assertRuntimeRole(client, [], [other]);
       await expect(refused).rejects.toThrow(`missing-function [${other}]`);
       await expect(refused).rejects.toThrow(`application-function [${own}]`);
+    } finally {
+      await client.end();
+    }
+  });
+});
+
+describe('no role passes for another', () => {
+  const FUNCTIONS = { app_runtime: TENANT_OPENER, app_auth: USER_OPENER, app_queue: QUEUE_CLOCK };
+  const roles = Object.keys(FUNCTIONS) as (keyof typeof FUNCTIONS)[];
+  it.each(
+    roles.flatMap((role) => roles.filter((as) => as !== role).map((as) => [role, as] as const)),
+  )('%s as %s', async (role, as) => {
+    const client = await connect(role);
+    try {
+      await expect(assertRuntimeRole(client, [], [FUNCTIONS[as]])).rejects.toThrow(
+        `missing-function [${FUNCTIONS[as]}]`,
+      );
     } finally {
       await client.end();
     }

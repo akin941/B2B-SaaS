@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createAuthDb, createDb } from '../src/bootstrap/index.ts';
+import { createAuthDb, createDb, createQueueDatabase } from '../src/bootstrap/index.ts';
 import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
 import { configFor, createRealDatabase, createSampleDatabase } from './gate.ts';
@@ -281,6 +281,40 @@ describe('running the bootstrap file again', () => {
     expect(await authStartUp()).toBeNull();
   });
 
+  // Neither of the two gates need see these; app_queue has nothing here that it could start with.
+  it.each([
+    ['USAGE on schema app', 'GRANT USAGE ON SCHEMA app TO app_queue'],
+    ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO app_queue'],
+    ['CREATE on schema public', 'GRANT CREATE ON SCHEMA public TO app_queue'],
+    ['the tenant opener', `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_queue`],
+    ['the user opener', `GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO app_queue`],
+    ['set_config', `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_queue`],
+    ['a query-from-text function', 'GRANT EXECUTE ON FUNCTION ts_stat(text) TO app_queue'],
+    ['UPDATE on pg_settings', 'GRANT UPDATE (setting) ON pg_settings TO app_queue'],
+    [
+      'a large-object function',
+      'GRANT EXECUTE ON FUNCTION lo_from_bytea(oid, bytea) TO app_queue WITH GRANT OPTION',
+    ],
+    ...['CREATE', 'TEMPORARY'].map((privilege) => [
+      `${privilege} on the database`,
+      `DO $$ BEGIN
+         EXECUTE format('GRANT ${privilege} ON DATABASE %I TO app_queue', current_database());
+       END $$`,
+    ]),
+    ...['', 'IN SCHEMA app'].flatMap((where) =>
+      ['SELECT ON TABLES', 'USAGE ON SEQUENCES', 'EXECUTE ON FUNCTIONS'].map((what) => [
+        `a default ${what} ${where}`,
+        `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner ${where} GRANT ${what} TO app_queue`,
+      ]),
+    ),
+  ])('takes back what app_queue was given: %s', async (_, drift = '') => {
+    const pinned = await state();
+    await superuser.query(drift);
+    expect(await state()).not.toEqual(pinned);
+    await superuser.query(bootstrap);
+    expect(await state()).toEqual(pinned);
+  });
+
   it.each<[string, string, boolean, typeof startUp]>([
     [
       'drift the file repairs',
@@ -387,10 +421,15 @@ describe('a table that has drifted', () => {
     runtime: () => refusalOf(() => createDb(configFor(real.name, { via: 'direct' }))),
     auth: () =>
       refusalOf(() => createAuthDb(configFor(real.name, { role: 'app_auth', via: 'direct' }))),
+    queue: () =>
+      refusalOf(() =>
+        createQueueDatabase(configFor(real.name, { role: 'app_queue', via: 'direct' })),
+      ),
   };
 
   it('is not one as the migrations leave it', async () => {
-    expect([await open.runtime(), await open.auth()]).toEqual([null, null]);
+    const found = [await open.runtime(), await open.auth(), await open.queue()];
+    expect(found).toEqual([null, null, null]);
   });
 
   const TABLES = ['app.membership', 'app.tenant', 'app.app_user'];
@@ -500,6 +539,74 @@ describe('a table that has drifted', () => {
   ])('in schema auth keeps the tenant pool from starting: %s', async (drift, seen) => {
     await owner.query(drift);
     expect(await open.runtime()).toContain(seen);
+  });
+
+  type Pool = keyof typeof open;
+  const JOBS = 'pgboss.job_common';
+  it.each<[drift: string, pool: Pool, seen: string]>([
+    // app_runtime adds a job, and that is all.
+    ...['SELECT', 'SELECT (data)', 'UPDATE (data)', 'DELETE', 'TRUNCATE'].map(
+      (privilege): [string, Pool, string] => [
+        `GRANT ${privilege} ON ${JOBS} TO app_runtime`,
+        'runtime',
+        `queue-privilege [${privilege.split(' ')[0] ?? ''} on ${JOBS}]`,
+      ],
+    ),
+    [
+      'GRANT SELECT ON pgboss.job TO app_runtime',
+      'runtime',
+      'queue-privilege [SELECT on pgboss.job]',
+    ],
+    ['GRANT SELECT ON pgboss.job TO PUBLIC', 'runtime', 'queue-privilege [SELECT on pgboss.job]'],
+    [
+      'GRANT INSERT ON pgboss.queue TO app_runtime',
+      'runtime',
+      'queue-privilege [INSERT on pgboss.queue]',
+    ],
+    ['GRANT CREATE ON SCHEMA pgboss TO app_runtime', 'runtime', 'create-in-pgboss'],
+    [
+      'GRANT EXECUTE ON FUNCTION pgboss.create_queue(text, jsonb) TO app_runtime',
+      'runtime',
+      'application-function [pgboss.create_queue(text, jsonb)]',
+    ],
+    // app_auth has no business there.
+    ['GRANT USAGE ON SCHEMA pgboss TO app_auth', 'auth', 'pgboss-schema-privilege [pgboss]'],
+    [`GRANT SELECT ON ${JOBS} TO app_auth`, 'auth', `pgboss-schema-privilege [${JOBS}]`],
+    // app_queue has none anywhere else, and in the queue what the library needs.
+    ['GRANT USAGE ON SCHEMA app TO app_queue', 'queue', 'app-schema-privilege [app]'],
+    ['GRANT USAGE ON SCHEMA app TO PUBLIC', 'queue', 'app-schema-privilege [app]'],
+    [
+      'GRANT SELECT (status) ON app.membership TO app_queue',
+      'queue',
+      'app-schema-privilege [app.membership]',
+    ],
+    ['GRANT USAGE ON SCHEMA auth TO app_queue', 'queue', 'auth-schema-privilege [auth]'],
+    ['GRANT SELECT ON auth.session TO app_queue', 'queue', 'auth-schema-privilege [auth.session]'],
+    [
+      `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_queue`,
+      'queue',
+      `application-function [${TENANT_OPENER}]`,
+    ],
+    [`GRANT TRUNCATE ON ${JOBS} TO app_queue`, 'queue', `queue-privilege [TRUNCATE on ${JOBS}]`],
+    [
+      'GRANT INSERT ON pgboss.queue TO app_queue',
+      'queue',
+      'queue-privilege [INSERT on pgboss.queue]',
+    ],
+    ['GRANT CREATE ON SCHEMA pgboss TO app_queue', 'queue', 'create-in-pgboss'],
+    [
+      'REVOKE EXECUTE ON FUNCTION pgboss.job_now() FROM app_queue',
+      'queue',
+      'missing-function [pgboss.job_now()]',
+    ],
+    [
+      'GRANT EXECUTE ON FUNCTION pgboss.job_now() TO app_runtime',
+      'queue',
+      'shared-function [pgboss.job_now() to app_runtime]',
+    ],
+  ])('at the job queue keeps the pool from starting: %s', async (drift, pool, seen) => {
+    await owner.query(drift);
+    expect(await open[pool]()).toContain(seen);
   });
 
   it('is not the business of the pre-login role in schema auth', async () => {

@@ -9,11 +9,13 @@ const DENIED = { code: '42501' };
 let owner: pg.Client;
 let runtime: pg.Client;
 let auth: pg.Client;
+let queue: pg.Client;
 
 beforeAll(async () => {
   owner = await connect('app_owner');
   runtime = await connect('app_runtime');
   auth = await connect('app_auth');
+  queue = await connect('app_queue');
   await owner.query(`CREATE TABLE ${table} (id serial PRIMARY KEY, label text NOT NULL)`);
   await owner.query(`ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY`);
   await owner.query(`CREATE POLICY all_rows ON ${table} USING (true) WITH CHECK (true)`);
@@ -21,7 +23,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await owner.query(`DROP TABLE IF EXISTS ${table}`);
-  await Promise.all([owner.end(), runtime.end(), auth.end()]);
+  await Promise.all([owner.end(), runtime.end(), auth.end(), queue.end()]);
 });
 
 describe('roles', () => {
@@ -37,20 +39,21 @@ describe('roles', () => {
     expect(rows).toEqual([
       { rolname: 'app_auth', rolinherit: false, ...plain },
       { rolname: 'app_owner', rolinherit: true, ...plain },
+      { rolname: 'app_queue', rolinherit: false, ...plain },
       { rolname: 'app_runtime', rolinherit: false, ...plain },
     ]);
   });
 
   it('cannot log in from the host with a wrong password', async () => {
-    for (const user of ['postgres', 'app_owner', 'app_runtime', 'app_auth']) {
+    for (const user of ['postgres', 'app_owner', 'app_runtime', 'app_auth', 'app_queue']) {
       await expect(connectAs({ user, password: 'wrong' })).rejects.toMatchObject({
         code: '28P01',
       });
     }
   });
 
-  it('other than the application roles cannot use the pooler', async () => {
-    for (const role of ['postgres', 'app_owner'] as const) {
+  it('other than those of the two gates cannot use the pooler', async () => {
+    for (const role of ['postgres', 'app_owner', 'app_queue'] as const) {
       await expect(
         connectAs({ user: role, password: password(role), pooled: true }),
       ).rejects.toThrow(/authentication failed|no such user/i);
@@ -90,8 +93,10 @@ describe('app_runtime', () => {
   });
 });
 
-describe.each(['app_runtime', 'app_auth'] as const)('%s has no foothold outside RLS', (role) => {
-  const client = (): pg.Client => (role === 'app_runtime' ? runtime : auth);
+const ROLES = ['app_runtime', 'app_auth', 'app_queue'] as const;
+describe.each(ROLES)('%s has no foothold outside RLS', (role) => {
+  const client = (): pg.Client =>
+    ({ app_runtime: runtime, app_auth: auth, app_queue: queue })[role];
 
   it.each(['postgres', 'template1'])('cannot connect to %s', async (database) => {
     await expect(
@@ -114,7 +119,9 @@ describe.each(['app_runtime', 'app_auth'] as const)('%s has no foothold outside 
         await pooled.end();
       }
     };
-    await expect(attempt()).rejects.toThrow(/permission denied/i);
+    // The pooler does not know app_queue at all.
+    const refusal = role === 'app_queue' ? /authentication failed/i : /permission denied/i;
+    await expect(attempt()).rejects.toThrow(refusal);
   });
 
   it.each([
@@ -151,7 +158,7 @@ describe('functions app_owner creates', () => {
   });
 
   it('are not executable until granted', async () => {
-    for (const role of ['app_runtime', 'app_auth']) {
+    for (const role of ROLES) {
       const { rows } = await owner.query(
         `SELECT has_function_privilege($1, $2, 'EXECUTE') AS execute`,
         [role, `${definer}()`],
@@ -217,5 +224,34 @@ describe('app_auth', () => {
       [table],
     );
     expect(rows).toEqual([{ usage: true, create: false, relation: false }]);
+  });
+});
+
+describe('app_queue', () => {
+  it.each([
+    ['read', `SELECT * FROM ${table}`],
+    ['insert into', `INSERT INTO ${table} (label) VALUES ('a')`],
+    ['update', `UPDATE ${table} SET label = 'b'`],
+    ['delete from', `DELETE FROM ${table}`],
+    ['create in app', `CREATE TABLE app.${run}_queue (id int)`],
+    ['create in public', `CREATE TABLE public.${run}_queue (id int)`],
+    ['make temporary', `CREATE TEMPORARY TABLE ${run}_queue (id int)`],
+    ['open a tenant beside', `SELECT app.open_tenant_transaction(gen_random_uuid(), 'x')`],
+    ['open a person beside', 'SELECT app.open_user_transaction(gen_random_uuid())'],
+    ['set a tenant beside', `SELECT set_config('app.tenant_id', 'x', true)`],
+    ['become the owner of', 'SET ROLE app_owner'],
+  ])('cannot %s a table of app_owner', async (_what, sql) => {
+    await expect(queue.query(sql)).rejects.toMatchObject(DENIED);
+  });
+
+  it('may not even use the schema, nor anything in it', async () => {
+    const { rows } = await owner.query(
+      `SELECT has_schema_privilege('app_queue', 'app', 'USAGE, CREATE') AS schema,
+              has_any_column_privilege('app_queue', $1, 'SELECT, INSERT, UPDATE, REFERENCES')
+                OR has_table_privilege('app_queue', $1, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+                AS relation`,
+      [table],
+    );
+    expect(rows).toEqual([{ schema: false, relation: false }]);
   });
 });

@@ -7,6 +7,7 @@
 import { assertRuntimeRole, RuntimeRoleError } from '@aibos/db/bootstrap';
 import {
   EXEMPTIBLE_RULES,
+  personCondition,
   type AllowlistEntry,
   type AllowlistItem,
   type LibrarySchemaEntry,
@@ -203,6 +204,14 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     if (exempts('tenant-column')) return "a person's table has a tenant_id: one without is global";
     if (!entry.replacement?.every(({ roles }) => roles.join() === 'app_auth')) {
       return "a person's table needs the exact policies, for app_auth alone";
+    }
+    const { person } = entry;
+    const conditions = entry.replacement.flatMap(({ using, check }) =>
+      [using, check].filter((text) => text !== null),
+    );
+    // Any other column would be tried by the behaviour gate, and protect nothing.
+    if (!conditions.every((text) => text === personCondition(person))) {
+      return "the policies of a person's table compare its person column, and nothing else";
     }
     if (entry.privileges?.app_runtime.length !== 0) {
       return "app_runtime has nothing on a person's table";
@@ -501,7 +510,10 @@ function judgeTable(
   if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled');
   if (!relation.forced) add('rls-forced', key, 'row-level security is not forced');
 
-  const { isolation } = entry ?? {};
+  const { isolation, person } = entry ?? {};
+  if (person !== undefined && !relation.uuidColumns.includes(person)) {
+    add('tenant-column', key, `the person column ${person} is no uuid that is NOT NULL`, true);
+  }
   const primary = catalog.indexes.find((i) => i.relation === key && i.primary);
   if (isolation !== undefined && primary?.columns.join() !== `${isolation} uuid`) {
     const detail = `the primary key is not the isolation column ${isolation} alone, as uuid`;

@@ -11,6 +11,7 @@ import {
   type LibrarySchemaEntry,
   type ReplacementPolicy,
   type RuleId,
+  personCondition,
 } from '../../src/leak-gate/allowlist.ts';
 import { auditCatalog, type Violation } from '../../src/leak-gate/catalog.ts';
 import { findMigrationRoots } from '@aibos/db/migrate';
@@ -1937,11 +1938,48 @@ describe('the table of a person', () => {
       'for app_auth alone',
     ],
     ['without a tenant_id', () => ({ exempts: ['tenant-column', 'policy-exact'] }), 'is global'],
+    ...['nope', 'tenant_id', 'session_ref', ''].map((person): [string, () => object, string] => [
+      `with the person column "${person}", which its policy does not name`,
+      () => ({ person }),
+      'compare its person column',
+    ]),
   ])('is not accepted %s', async (_, change, detail) => {
     const { violations } = await audited(change());
     const stale = violations.find(({ rule }) => rule === 'stale-allowlist');
     expect(stale?.object).toBe(ACTIVE);
     expect(stale?.detail).toContain(detail);
+  });
+});
+
+describe('the column that says whose a row is', () => {
+  it.each<[string, string]>([
+    ['may be NULL', 'ALTER COLUMN user_id DROP NOT NULL'],
+    [
+      'may have been NULL before its constraint',
+      `ALTER COLUMN user_id DROP NOT NULL,
+         ADD CONSTRAINT whose NOT NULL user_id NOT VALID`,
+    ],
+  ])('is refused where it %s', async (_, change) => {
+    await database.owner.query(`ALTER TABLE ${ACTIVE} ${change}`);
+    expect(pairs((await database.audit()).violations)).toEqual([`tenant-column ${ACTIVE}`]);
+  });
+
+  it('is refused where the table has none of that name', async () => {
+    const items = ALLOWLIST.map((item) =>
+      'object' in item && item.object === ACTIVE
+        ? {
+            ...item,
+            person: 'nope',
+            replacement: (item.replacement ?? []).map((policy) => ({
+              ...policy,
+              ...{ using: personCondition('nope'), check: personCondition('nope') },
+            })),
+          }
+        : item,
+    );
+    expect(pairs((await database.audit(items)).violations)).toEqual([
+      ...[`policy-exact ${ACTIVE}`, `tenant-column ${ACTIVE}`],
+    ]);
   });
 });
 

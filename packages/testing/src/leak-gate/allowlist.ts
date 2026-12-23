@@ -130,8 +130,9 @@ export interface AllowlistEntry {
   isolation?: string;
   /**
    * For a table that has a `tenant_id` and still belongs to a person, whatever the tenant: the
-   * column that says to whom. The entry replaces the tenant policy by policies for `app_auth` alone
-   * and gives `app_runtime` nothing. The behaviour gate tries it as that person instead of as a
+   * column that says to whom, a `uuid NOT NULL`. The entry replaces the tenant policy by policies for
+   * `app_auth` alone, each of them `personCondition` of that very column, and gives `app_runtime`
+   * nothing. The behaviour gate tries it as that person instead of as a
    * tenant (shared.ts), and it does not count as a tenant table.
    */
   person?: string;
@@ -217,6 +218,9 @@ const USER_OPENER: AllowlistEntry = {
 /** As PostgreSQL prints the conditions of the policies below. */
 const setting = (name: string) =>
   `( SELECT (NULLIF(current_setting('${name}'::text, true), ''::text))::uuid AS "nullif")`;
+/** The rows of the person a transaction was opened for. */
+export const personCondition = (column: string): string =>
+  `(${column} = ${setting('app.user_id')})`;
 /** No tenant and no person: the policy of app.membership for the same role says which are found. */
 const memberExists = (condition: string) =>
   `(EXISTS ( SELECT\n   FROM app.membership m\n  WHERE (m.${condition})))`;
@@ -376,8 +380,8 @@ const ACTIVE_TENANT: readonly AllowlistEntry[] = [
         roles: ['app_auth'],
         command: 'ALL',
         permissive: true,
-        using: `(user_id = ${setting('app.user_id')})`,
-        check: `(user_id = ${setting('app.user_id')})`,
+        using: personCondition('user_id'),
+        check: personCondition('user_id'),
       },
     ],
     privileges: {

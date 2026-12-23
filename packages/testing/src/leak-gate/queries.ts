@@ -193,7 +193,9 @@ const QUERIES = {
     JOIN pg_roles r ON r.oid = c.relowner
     LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
     LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-    WHERE ${USER_SCHEMA}`,
+    WHERE ${USER_SCHEMA}
+    -- One order for every run: findings and the tables checked are compared as lists.
+    ORDER BY n.nspname, c.relname`,
   policies: `
     SELECT p.oid::text AS id, ${RELATION} AS relation, p.polname::text AS name,
            p.polpermissive AS permissive,

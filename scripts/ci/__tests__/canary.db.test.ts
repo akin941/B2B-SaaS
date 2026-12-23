@@ -6,7 +6,9 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   createScratchDatabase,
@@ -21,6 +23,10 @@ const tenantId = randomUUID();
 const userId = randomUUID();
 
 let scratch: ScratchDb;
+/** `api` mode asks for the secret of the sessions; made now, in a directory of this run's own. */
+const directory = mkdtempSync(join(tmpdir(), 'canary-'));
+const authSecret = join(directory, 'auth-secret');
+writeFileSync(authSecret, randomBytes(32).toString('hex'), { mode: 0o600 });
 
 beforeAll(async () => {
   scratch = await createScratchDatabase();
@@ -45,6 +51,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await scratch.drop();
+  rmSync(directory, { recursive: true, force: true });
 });
 
 const random = () => randomBytes(24).toString('base64url').replaceAll(/[-_]/g, 'x');
@@ -83,6 +90,7 @@ async function start(env: Record<string, string>) {
       ...{ DB_HOST: host, DB_PORT: String(port), DB_NAME: scratch.name, DB_USER: 'app_runtime' },
       DB_PASSWORD_FILE: resolve(root, 'infra/compose/.secrets/app_runtime_password'),
       ...{ HTTP_PORT: '0', CANARY_TENANT: tenantId, CANARY_USER: userId },
+      ...{ AUTH_SECRET_FILE: authSecret, AUTH_ORIGIN: 'https://app.example.test' },
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

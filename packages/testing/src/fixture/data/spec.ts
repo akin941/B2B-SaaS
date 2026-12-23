@@ -1,6 +1,6 @@
 // Shape of the hand-written data of one tenant. Keys are stable names that ids derive from.
 // Every day number is an offset from FIXTURE_NOW.
-import type { ProjectStatus, RoleKey, TenantKey } from '../model.js';
+import type { ProjectStatus, RoleKey, TenantKey } from '../model.ts';
 
 export type MemberKey =
   | 'manager'

@@ -188,6 +188,8 @@ Bu tabloların policy'si başka bir tabloya bakar; okuyanın payı tenant'ının
 
 **Beyan edilen yetkiler (`denied`) ve kırıklar:** bir kırığın yalnız `DELETE` veya `MOVE` ile görülen bulguları, bu yetkisi olmayan tabloda beklenmez; ölçüt tablonun adı değil fabrikanın beyanıdır. A1-02a'da `app.tenant` ve `app.membership` böyledir. "`DELETE` geri alındı" kırığı, yetkisi olan tablolarda (örnek tablolar), "`DELETE` verildi" ve "satırın sahibi değiştirilebilir" kırıkları olmayanlarda koşar.
 
+`app_auth`'un bir tabloda yalnız bazı sütunları okuyabildiği yerde (`app.membership`, A1-02b) genel bölümün bütün satırı kullanan deyimleri yetkide durur ve policy'ye hiç ulaşmaz; kırık bir policy'yi orada daha az deyim bildirir, asıl tespit giriş öncesi paketindedir.
+
 **Kabul edilen iki gevşeme (A1-02a incelemesi):** bozuk context'te, gereken yetkisi de olmayan deyim `denied` yerine `malformed` ile reddedilebilir (hangisinin önce geldiği planlayıcıya bağlıdır; ikisi de rettir). `packages/db/test/privileges.db.test.ts` `app_auth`'un hiçbir tablo yetkisi olmadığını artık yalnız kendi örnek tablosunda sınar; gerçek şemadaki yetkileri bu kapı tam listeyle sabitler.
 
 ### Davranış kapısının sınırları

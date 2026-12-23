@@ -1,18 +1,18 @@
-export { canaryOf, findForeignCanaries } from './canary.js';
-export { FIXTURE_NOW, fixtureClock } from './clock.js';
-export { buildDocumentSet, DOCUMENT_TRAPS } from './documents.js';
-export type * from './documents.js';
+export { canaryOf, findForeignCanaries } from './canary.ts';
+export { FIXTURE_NOW, fixtureClock } from './clock.ts';
+export { buildDocumentSet, DOCUMENT_TRAPS } from './documents.ts';
+export type * from './documents.ts';
 export {
   EXPECTED,
   EXPECTED_DOCUMENTS,
   type ExpectedDocumentFacts,
   type ExpectedFacts,
   type RequestCompletion,
-} from './expected.js';
-export { buildTwoTenantFixture, DEFAULT_SEED, TRAPS } from './generator.js';
-export { fixtureId } from './ids.js';
-export type * from './model.js';
-export { minimalPdf } from './pdf.js';
+} from './expected.ts';
+export { buildTwoTenantFixture, DEFAULT_SEED, TRAPS } from './generator.ts';
+export { fixtureId } from './ids.ts';
+export type * from './model.ts';
+export { minimalPdf } from './pdf.ts';
 export {
   createMemorySink,
   FIXTURE_ENTITIES,
@@ -20,11 +20,11 @@ export {
   type FixtureEntity,
   type FixtureSink,
   type MemorySink,
-} from './seed.js';
+} from './seed.ts';
 export {
   DOCUMENT_ENTITIES,
   seedDocuments,
   type DocumentEntity,
   type DocumentSink,
-} from './seed-documents.js';
-export type { Trap } from './traps.js';
+} from './seed-documents.ts';
+export type { Trap } from './traps.ts';

@@ -20,6 +20,7 @@
   },
   "devDependencies": {
     "@aibos/config": "workspace:*",
-    "@aibos/platform": "workspace:*"
+    "@aibos/platform": "workspace:*",
+    "@aibos/testing": "workspace:*"
   }
 }

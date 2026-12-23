@@ -98,7 +98,7 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | operating_mode | Güvenli kip (D-109, C6) | mode (normal, safe), reason, triggered_by, changed_at | Güvenli kipte ajanlar durur, yazma kapanır, okuma sürer; çıkış yalnız owner işlemidir |
 | usage_record | Kullanım defteri (sahibi Model Gateway) | tenant_id, actor, agent, model, tokens, cost, occurred_at | Yalnız eklemeli |
 | processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id | (consumer, event_id) tekil |
-| app_user | Global kimlik | id, email, status, auth_ref | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
+| app_user | Global kimlik | id, email, display_name, status, auth_issuer + auth_subject (`auth_ref`, ADR-0014) | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
 | membership | Kullanıcının tenant'taki varlığı | tenant_id, user_id, type, home_node_id, status | (tenant, user) tekil; pasifse tüm erişim kapanır |
 | role_assignment | Rolün üyeye atanması | membership_id, role_id, org_node_id (ops.) | Düğüm verilirse rol yalnız o alt ağaçta geçerli |
 | role / grant | İzin seti | role_id, permission_key, scope, condition | permission_key kod kataloğunda olmalı; yalnız allow |
@@ -622,7 +622,7 @@ M1'i bloke etmez; ilgili artımda ADR ile kapanır.
 2. app_user tenant dışı olduğundan giriş öncesi sorgular hangi DB rolüyle yapılır? (A1)
 3. Audit hash zinciri gerekli mi; audit saklama süresinin asgarisi ne (O-15)?
 4. Hangi action'lar sağlayıcının "yüksek riskli alan" tanımına girer (D-053)? (C2)
-5. Giriş öncesi sorgular için önerilen rol `app_auth`'tur (soru 2); ADR-0025 A1-02a ile gelir. `[Koordinatör kararı, owner onayı artım sonunda]`
+5. Giriş öncesi sorgular için önerilen rol `app_auth`'tur (soru 2): [ADR-0025](../decisions/adr/0025-pre-login-database-role.md). `[Koordinatör kararı, owner onayı artım sonunda]`
 6. `FORCE ROW LEVEL SECURITY` altında data migration'ların ilk backfill'den önce tasarlanması gerekir.
 7. İş kuyruğu tabloları RLS dışındadır. Payload yalnız kimlik taşır ve tenant veritabanında yeniden doğrulanır.
 8. Davet, parola sıfırlama ve e-posta doğrulamanın M1'de görevi yoktur.

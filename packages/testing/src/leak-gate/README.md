@@ -35,7 +35,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `policy-exact` | tam olarak bir policy yok: permissive, `FOR ALL`, yalnız `app_runtime`, iki ifade de yukarıdaki metin. İkinci her policy (restrictive dahil) ihlaldir. Policy uygulamaya ait hiçbir fonksiyon, operatör, tip veya collation'a bağlı olamaz (metni aynı kalıp başka operatör çalıştırabilir) |
 | `tenant-index` | `tenant_id` ile başlayan geçerli, kısmi olmayan index yok |
 | `tenant-primary-key` | primary key yok veya ilk sütunu `tenant_id` değil |
-| `composite-fk` | `tenant_id`'yi eşlemeyen, `NOT ENFORCED` veya `NOT VALID` FK (hedefi global tablo değilse) |
+| `composite-fk` | `tenant_id`'yi eşlemeyen, `NOT ENFORCED` veya `NOT VALID` FK (hedefi global tablo değilse; tenant köküne giden FK `tenant_id`'yi kökün `id`'siyle eşler) |
 | `fk-action` | `ON DELETE` veya `ON UPDATE` eylemi `tenant_id`'yi `SET NULL` ya da `SET DEFAULT` ile yazan FK (sütun listesi yoksa eylem bütün sütunları yazar); istisnası yoktur. `ON DELETE SET NULL (parent_id)` ve bileşik anahtarda `CASCADE` serbesttir |
 | `tenant-unique` | anahtarında `tenant_id` olmayan unique index, primary key veya exclusion |
 | `view-invoker` | `security_invoker` olmayan view; her materialized view ve foreign table |
@@ -45,7 +45,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `table-trigger`, `table-rule` | tablo veya view üzerinde trigger ya da rule |
 | `owner` | şema, tablo, view, sequence veya fonksiyonun sahibi `app_owner` değil |
 | `runtime-grants` | uygulama rollerinde (`app_runtime`, `app_auth`) `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN`, sequence `SELECT`/`UPDATE`, grant option, `migrations` üzerinde yetki, herhangi bir şemada `CREATE`, veritabanında `CREATE`/`TEMPORARY`; `PUBLIC`'e verilen her yetki |
-| `auth-grants` | `app_auth`'un herhangi bir şema, tablo, sütun, sequence veya fonksiyon yetkisi |
+| `auth-grants` | `app_auth`'un, izin listesinde yazmayan herhangi bir şema, tablo, sütun, sequence veya fonksiyon yetkisi (policy'leri `policy-exact` yargılar) |
 | `exact-privileges` | izin listesindeki nesnede bir uygulama rolünün fiili yetkisi girdide yazandan farklı (fazla veya eksik) |
 | `default-privileges` | varsayılan yetkiler beklenen kümeden farklı |
 | `runtime-role` | `assertRuntimeRole` iki uygulama rolünden birinde geçmiyor; `app_owner` yok, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION` veya herhangi bir role üye |
@@ -67,11 +67,12 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 
 ### Nesne girdisi
 
-`{ object, exempts, reason, replacement?, privileges?, sha256? }`. **Tek bir nesneyi yalnız yazılan kurallardan** muaf tutar. `object` ihlalin yazdığı addır (`app.plan`, `app.plan.plan_pkey`, `app.f(uuid)`).
+`{ object, exempts, reason, replacement?, privileges?, sha256?, isolation? }`. **Tek bir nesneyi yalnız yazılan kurallardan** muaf tutar. `object` ihlalin yazdığı addır (`app.plan`, `app.plan.plan_pkey`, `app.f(uuid)`).
 
 - **`privileges`**: `{ app_runtime: [...], app_auth: [...] }`. `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`, `definer-function`, `executable-function` veya `auth-grants` muafiyetinde zorunludur. İki rolün nesnedeki **fiili** yetkisinin tamamıdır: `SELECT`, `INSERT`, `UPDATE`, `DELETE`, sütun yetkisi `SELECT(id,name)`, `USAGE`, `CREATE`, `EXECUTE`. Fazlası da eksiği de ihlaldir.
 - **`sha256`**: `definer-function` ve `executable-function` muafiyetinde zorunludur: incelenmiş tanımın özeti (`search_path = pg_catalog, pg_temp` ile `pg_get_functiondef`; ayarları ve `SECURITY DEFINER`'ı da kapsar). İhlal güncel özeti yazar.
-- **Açılıştaki denetimle ilişkisi:** `app_runtime`'a fonksiyon açan görev, `assertRuntimeRole`'un varsayılan fonksiyon listesini de (`packages/db/src/role-assert.ts`) genişletmelidir; yoksa uygulama başlamaz. Kapı iki rolü girdilerdeki `EXECUTE` listesiyle denetler.
+- **`isolation`**: tenant kökü (`app.tenant`, sütun `id`) için: satırın hangi tenant'a ait olduğunu söyleyen sütun. `uuid` ve primary key'in tamamı olmalıdır; `tenant-column` muafiyeti ve tam policy listesi ister. Tablo tenant tablosu sayılır (`MIN_TENANT_TABLES`) ve davranış kapısı onu ötekiler gibi dener. `isolation` yazılmayan `tenant-column` muafiyeti global tablodur.
+- **Açılıştaki denetimle ilişkisi:** bir uygulama rolüne fonksiyon açan görev, o rolün açılıştaki fonksiyon listesini de (`packages/db/src/gate/db.ts` veya `auth-db.ts`, `functions`) genişletmelidir; yoksa uygulama başlamaz. Kapı iki rolü girdilerdeki `EXECUTE` listesiyle denetler.
 - **Global tablo** (lookup tabloları, global kullanıcı tablosu): `tenant-column` muafiyeti olan tablodur ve yalnız tam yetki listesiyle kabul edilir. `app` şemasındaki varsayılan `INSERT, UPDATE, DELETE` her tenant'ın her satırı yazması demektir: migration bunları geri almalı, ya da girdi gerekçesiyle birlikte açıkça yazmalıdır. Her unique index'i ayrıca `tenant-unique` girdisiyle yazılır.
 - **`replacement`** (`policy-exact` ile): tablonun policy'leri **tam olarak** bu listedir: ad, roller, komut, permissive/restrictive, `USING` ve `WITH CHECK` (`search_path = pg_catalog, pg_temp` ile `pg_get_expr` metni). `replacement` olmadan `policy-exact` yalnız `rls-enabled` da muaf tutulan tabloda kabul edilir.
 - **`code`**: policy uygulama fonksiyonu çalıştırıyorsa, o fonksiyon ve çağırdıkları `{ object, sha256 }` ile sabitlenir (ihlal mesajı ikisini de yazar). Yalnız SQL-standart gövdeli (`RETURN` / `BEGIN ATOMIC`) fonksiyon sabitlenebilir: ancak onun çağırdıkları katalogda görünür. `plpgsql`, string gövde, operatör, tip, collation ve view bağımlılığı kabul edilmez.
@@ -126,7 +127,8 @@ Kapı bunları yargılamaz:
 | `shared-key` | başka tenant'ın satırındaki değerler kullanılamıyor: hata, o satırın varlığını söyler |
 | `no-context-*`, `bad-context` | context hiç kurulmamış, önce kullanılmış bağlantıda yok (pooler), boş string (0 satır, yazma reddedilir), bozuk değer (hata; hata metninde satır verisi olamaz) |
 | `foreign-reference` | foreign key denetimi açıkken: bir tenant'ın satırı ötekinin satırına bağlanabiliyor; tenant kendi üst kaydını silince veya değiştirince ötekinin satırları değişiyor ya da kendi satırı tenant'tan çıkıyor |
-| `truncate`, `owner-access`, `auth-access` | `TRUNCATE` reddedilmiyor; `app_owner` satır görüyor (`FORCE` yok); `app_auth`'un herhangi bir deyimi reddedilmiyor |
+| `truncate`, `owner-access`, `auth-access` | `TRUNCATE` reddedilmiyor; `app_owner` satır görüyor (`FORCE` yok); `app_auth`'un bir deyimi reddedilmiyor (izin listesine göre okuyabildiği tabloda: kişi adlandırılmadan satır görüyor); giriş öncesi paket başka kişinin satırını buluyor |
+| `global-access` | global tabloda tenant'ın payından fazla satır veya çalışan bir yazma |
 | `indirect-access` | aşağıdaki dolaylı yollar |
 | `missing-factory`, `stale-factory`, `invalid-factory`, `nothing-checked` | satır fabrikası yok, tablosu yok veya kullanılamaz; denetlenecek tablo yok |
 
@@ -150,7 +152,7 @@ Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan 
 `app_runtime` ve `app_auth` için ayrı ayrı: çalıştırabildikleri her `SECURITY DEFINER` fonksiyon ve **herhangi bir** yetkileri olan her view, materialized view ve foreign table katalogdan bulunur ve denenir. Satırı olmayan tenant'a veya context'siz oturuma **herhangi bir şey** göstermek, başka tenant'ın kimliğini ya da anahtarını içermek, başka tenant satır ekleyince değişmek ve view üzerinden başkasının satırını yazabilmek bulgudur. Boş sonuç, `0` ve `false` bir şey göstermez.
 
 - Herkese aynı sonucu göstermesi gereken nesne `allowlist.ts` içindeki `GLOBAL_RESULTS` listesine **gerekçesiyle** yazılır (test-tamper owner onayı ister). Beyan yalnız "bir şey gösteriyor" bulgusunu kaldırır; karşılığı olmayan beyan da bulgudur.
-- Transaction açıcısı burada çağrılmaz (`allowlist.ts`, `TRIED_ELSEWHERE`); onu `packages/db/test/opener.db.test.ts` dener.
+- Transaction açıcıları burada çağrılmaz (`allowlist.ts`, `TRIED_ELSEWHERE`); onları `packages/db/test/opener.db.test.ts` ve `auth-db.db.test.ts` dener.
 - Zorunlu argümanı olan fonksiyon ve satırları bilinen hiçbir tabloya uymayan yazılabilir view denenemez, bu yüzden bulgudur: ekleyen görev paketi genişletir.
 - Varsayılan tablo yetkileri yeni view'lara da `INSERT`, `UPDATE`, `DELETE` verir. Sütunların yalnız bir bölümünü gösteren `security_invoker` view bu yüzden "takes rows of no known table" bulgusu verir: çözüm paketi genişletmek değil, **view'ı oluşturan migration'da yazma yetkilerini geri almaktır** (`REVOKE INSERT, UPDATE, DELETE ON app.gorunum FROM app_runtime`).
 
@@ -158,12 +160,24 @@ Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan 
 
 Tenant tablosu ekleyen görev, **migration ile aynı değişiklikte** `test/leak-gate/row-factories.ts` dosyasına tablonun fabrikasını ekler; eklemezse kapı `missing-factory` ile kırmızıdır.
 
-- `row(tx, tenantId)`: gereken üst kayıtları ekler ve yeni satırın değerlerini **döndürür, satırı eklemez**. Ekleyen pakettir; böylece reddi üst tablonun değil bu tablonun policy'si verir. `tenant_id` yazılmaz; primary key'in diğer sütunları her çağrıda yeni değer taşır. `change`, primary key ve unique kısıtlar dışındaki bir sütun ve onun için başka bir geçerli değerdir. Başka tenant tablosuna giden **her** FK doldurulur; boş bırakılan referans hiçbir şey kanıtlamaz ve `invalid-factory` bulgusudur.
+- `row(tx, tenantId, auth)`: gereken üst kayıtları ekler (`app_runtime`'ın yazamadığını, ör. kişiyi, `app_auth` oturumu olan `auth` ile) ve yeni satırın değerlerini **döndürür, satırı eklemez**. Ekleyen pakettir; böylece reddi üst tablonun değil bu tablonun policy'si verir. `tenant_id` yazılmaz; primary key'in diğer sütunları her çağrıda yeni değer taşır. `change`, primary key ve unique kısıtlar dışındaki bir sütun ve onun için başka bir geçerli değerdir. Başka tenant tablosuna giden **her** FK doldurulur; boş bırakılan referans hiçbir şey kanıtlamaz ve `invalid-factory` bulgusudur.
+- `acrossTenants: ['slug']`: değeri bütün tenant'lar arasında bilerek tekil olan sütunlar (izin listesindeki `tenant-unique` girdisinin karşılığı). Denetlenir: yalnız bu sütunlarda başka tenant'ın değeri reddedilmelidir.
 - `denied: ['UPDATE', 'DELETE']`: append-only tablo. Beyan denetlenir: yazılıp da çalışan deyim de, yazılmadan reddedilen deyim de bulgudur.
 
-Şimdilik desteklenmeyen (kırmızı kalan) biçimler: primary key'i yalnız `tenant_id` olan tablo; üst kaydını `app_runtime`'ın ekleyemediği tablo. İlk ihtiyaç duyan görev paketi genişletir.
+Şimdilik desteklenmeyen (kırmızı kalan) biçimler: primary key'i yalnız `tenant_id` olan tablo. İlk ihtiyaç duyan görev paketi genişletir.
 
-**Global tablolar (sıradaki tablo görevinin işi):** `tenant-column` muafiyeti olan tablo (ör. tenant kökü `app.tenant`, global kullanıcı tablosu) `tenantTables` listesinde **yoktur**; davranış kapısı ona hiç dokunmaz ve ona yazılan fabrika `stale-factory` olur. Böyle bir tabloyu bugün yalnız katalog kapısı korur: iki uygulama rolünün tam yetki listesi, tam policy listesi (`replacement`), sahiplik ve unique girdileri. İlk global tabloyu ekleyen görev (A1-02a) davranış paketini, izolasyon sütununu izin listesi girdisinden okuyarak genişletmelidir.
+**Tenant kökü:** bir tenant'ın tek satırı vardır ve onu silemez. Paket bu yüzden yeni satır gereken deyimlerde yeni bir tenant kullanır; geri kalan her deyim aynıdır.
+
+### Global tablolar ve giriş öncesi rol (`shared.ts`)
+
+Bu tabloların policy'si başka bir tabloya bakar; okuyanın payı tenant'ınınki değildir. Tablo listesi yine `auditCatalog` çıktısıdır, fabrikası olmayan tablo `missing-factory`'dir. Fabrika satırları ve **her okuyanın tam olarak hangilerini göreceğini** verir; eksik satır da (`own-visible`) fazla satır da bulgudur.
+
+| Parça | Tablolar | Ne denenir | Fabrika |
+|---|---|---|---|
+| `runGlobalBehaviour` (`global-access`) | izin listesindeki global tablolar | `app_runtime`: tenant'ın tam payı; satırsız tenant, context yok, boş: 0; bozuk: hata; her yazma ve kilit reddedilir. `app_auth` her satırı görür, silemez. `app_owner` 0 satır. Hiçbir rolün yetkisi olmayan tablo (migration kaydı) reddedilir | `registerGlobalFactory` |
+| `runPreLoginBehaviour` (`auth-access`) | `app_auth`'un okuyabildiği tenant tabloları | `app.user_id` ile o kişinin tam payı; başkası, kişi yok, boş: 0; bozuk: hata; yerine `app.tenant_id` verilince 0; her yazma ve kilit reddedilir | `registerPreLoginFactory` |
+
+İkisi de ürünün yoluyla (`withTenantTx`, `withUserTx`) ve ham yürütücüyle koşar. Mutation testleri her yeni policy'yi `true`, `false`, `nullif`'siz, bağlantısız `EXISTS` ve karşılaştırma biçimleriyle bozar; **iç tablonun policy'si** (`app.membership`) açılınca dış tablonun da kırmızı olması, dış policy'yi gerçekten onun sınırladığını gösterir.
 
 ### Diğer parçalar
 

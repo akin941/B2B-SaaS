@@ -92,7 +92,7 @@ Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir 
 
 ## Hazır olma (`db.ping()`)
 
-`/health/ready` için: tenant yoktur, bu yüzden `withTenantTx` kullanılamaz. `ping()` havuzdan, rol denetimi güncel bir bağlantı alır ve tek sabit deyimi (`SELECT 1`) çalıştırır. Girdi almaz, veri döndürmez, havuzu dışa vermez. Bağlantı alınamazsa, rol denetimi başarısızsa (bir bağlantıdaki başarısızlık hepsini yeniden denetletir) veya `Db` kapalıysa `DbCheckError` ile reddeder; açık bir transaction içinde `TenantTxRefusedError` verir. Deyime 5 sn içinde cevap gelmezse bağlantı atılır; bağlantı alma ve rol denetimi için ayrı sınır yoktur, bu yüzden çağıran da kendi sınırını koyar.
+`/health/ready` için: tenant yoktur, bu yüzden `withTenantTx` kullanılamaz. `ping()` havuzdan, rol denetimi güncel bir bağlantı alır ve tek sabit deyimi (`SELECT 1`) çalıştırır. Girdi almaz, veri döndürmez, havuzu dışa vermez. Bağlantı alınamazsa, rol denetimi başarısızsa (bir bağlantıdaki başarısızlık hepsini yeniden denetletir) veya `Db` kapalıysa `DbCheckError` ile reddeder; açık bir transaction içinde `TenantTxRefusedError` verir. `ping()` bütünüyle en geç 5 sn içinde sonuçlanır. Rol denetiminin her deyiminin de 5 sn sürücü sınırı vardır (`withTenantTx` aynı denetimi bekler); cevap vermeyen bağlantı havuza dönmez, atılır.
 
 ## Tenant bağlamı
 

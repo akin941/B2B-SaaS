@@ -254,6 +254,20 @@ class TenantDb implements Db {
     if (openTransaction()) {
       throw new TenantTxRefusedError('ping() inside an open tenant transaction');
     }
+    const { promise: late, reject } = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      reject(new DbCheckError('connection', 'ping did not finish in time'));
+    }, PING_TIMEOUT_MS);
+    // As a whole: the wait for a connection and its check count too. What comes later still
+    // returns its connection, and the race has already heard its failure.
+    try {
+      await Promise.race([this.#answered(), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async #answered(): Promise<void> {
     // The same way as a transaction, so a failed role check shows here too.
     const client = await this.#connections.acquire();
     let reusable = false;

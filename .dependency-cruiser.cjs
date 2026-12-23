@@ -58,6 +58,7 @@ const SEED_USES = '^packages/((testing|config|identity)/src|identity/src/better-
 // The job library, resolved or not, and the one package that may know it.
 const QUEUE_LIBRARY = ['(^|/)node_modules/pg-boss/', '^pg-boss($|/)'];
 const EVENTS = '^packages/events/';
+const EVENT_WORKER = '^packages/events/src/worker/';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -274,8 +275,9 @@ module.exports = {
     rule(
       'event-worker-restricted',
       'Whoever starts a worker holds the jobs of every tenant: only the composition root does.',
-      { pathNot: [TEST_FILE, '^apps/server/', EVENTS] },
-      { path: ['^packages/events/src/worker/', '^@aibos/events/worker($|/)'] },
+      // Nor the root entry of its own package, which modules import.
+      { pathNot: [TEST_FILE, '^apps/server/', EVENT_WORKER, '^packages/events/test/'] },
+      { path: [EVENT_WORKER, '^@aibos/events/worker($|/)'] },
     ),
     rule(
       'leak-gate-restricted',

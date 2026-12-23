@@ -360,6 +360,16 @@ const violations: Violation[] = [
     links: [[from, 'packages/events']],
   })),
   {
+    title: 'the root entry of events re-exporting the worker',
+    rule: 'event-worker-restricted',
+    files: { 'packages/events/src/index.ts': reexports('./worker/index.ts') },
+  },
+  {
+    title: 'a file of events beside the worker importing it',
+    rule: 'event-worker-restricted',
+    files: { 'packages/events/src/violation.ts': imports('./worker/process.ts') },
+  },
+  {
     title: 'the root entry of identity re-exporting the adapter',
     rule: 'auth-adapter-restricted',
     files: { 'packages/identity/src/index.ts': reexports('./better-auth/index.ts') },

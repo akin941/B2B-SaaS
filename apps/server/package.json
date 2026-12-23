@@ -17,6 +17,7 @@
     "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",
+    "@aibos/events": "workspace:*",
     "@aibos/identity": "workspace:*",
     "@aibos/registry": "workspace:*",
     "fastify": "5.12.10",

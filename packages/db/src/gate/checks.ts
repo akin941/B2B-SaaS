@@ -115,7 +115,7 @@ const remedy = ({ violations }: RuntimeRoleError): string =>
  */
 const BEGIN = `BEGIN;
   SET LOCAL lock_timeout = 2000;
-  SET LOCAL statement_timeout = 3000;
+  SET LOCAL statement_timeout = 4000;
   SET LOCAL idle_in_transaction_session_timeout = 5000`;
 
 /**

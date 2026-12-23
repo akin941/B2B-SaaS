@@ -53,7 +53,7 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
   | Kapının beklediği | En çok | Dolunca |
   |---|---|---|
   | `BEGIN`, açıcı (her biri) | `answerTimeoutMs` | `DbCheckError` (`connection`); `fn` çağrılmaz, hiçbir şey çalışmamıştır |
-  | `fn`'in bir deyimi | `statementTimeoutMs + answerTimeoutMs` | `TenantTxAbortedError`; sıradaki deyimler gönderilmez |
+  | `fn`'in bir deyimi | `statementTimeoutMs` (transaction'ın kalan süresi daha kısaysa o) `+ answerTimeoutMs` | `TenantTxAbortedError`; sıradaki deyimler gönderilmez |
   | deyim çalıştırmayan `fn` | `idleInTransactionTimeoutMs + answerTimeoutMs` | `TenantTxAbortedError` |
   | `COMMIT` | transaction'ın kalan süresi `+ answerTimeoutMs` | `TenantTxOutcomeUnknownError` |
   | `ROLLBACK` | `answerTimeoutMs` | asıl hata aynen döner |
@@ -153,7 +153,7 @@ Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_sett
 Denetim **hiçbir uygulama tablosunun kilidini beklemez**: policy ifadelerini tabloyu açmadan okur. Bir migration bir tabloyu ne kadar süre `ACCESS EXCLUSIVE` tutarsa tutsun, o tabloya dokunmayan transaction'lar, `ping()` ve yeni süreçler çalışmaya devam eder. Kanıt: `test/limits.db.test.ts`.
 
 - **Bitirilemeyen denetim başarısız denetimdir;** ilk denetimde de, daha önce geçmiş bir bağlantının yinelenen denetiminde de. Önceki sonuç uzatılmaz (grace yoktur). Geriye yalnız PostgreSQL'in kendi kataloğunun kilitlenmesi kalır (ör. `VACUUM FULL pg_policy`); o sürede çağrılar `DbCheckError` (`connection`, `55P03`) verir ve kilit bırakılınca düzelir.
-- Denetim kendi kısa transaction'ında, sunucu tarafı sınırlarla koşar (kilit 2 sn, deyim 3 sn, boşta 5 sn): sunucu işini bizden önce kendisi keser, bekleyen bağlantı kalmaz.
+- Denetim kendi kısa transaction'ında, sunucu tarafı sınırlarla koşar (kilit 2 sn, deyim 4 sn, boşta 5 sn): sunucu işini bizden önce kendisi keser, bekleyen bağlantı kalmaz.
 - Migration'ın yaptığı sapma commit edildiği anda görünür ve en geç bir `recheckIntervalMs` içinde reddedilir.
 
 **Migration yazarı için:** kilit artık başka işleri durdurmaz, ama **kilitli tabloyu kullanan** her transaction bekler ve `statementTimeoutMs`'de (30 sn) `TenantTxAbortedError` ile düşer; beklerken havuzdan bir bağlantı tutar. Yeterince istek o tabloyu beklerse havuz dolar ve ilgisiz istekler de bağlantı bulamaz. Kilit kısa tutulur: tablo başına ayrı migration, uzun veri doldurma ayrı adımda, kilit almadan önce `SET LOCAL lock_timeout`.

@@ -251,7 +251,8 @@ export function described(error: unknown, cause: unknown = error): unknown {
 /**
  * Whether the server refused a COMMIT: only an ERROR says that nothing was committed. A FATAL ends
  * the session and can come after the commit, a pooler reports a server it lost with class 08, and
- * the driver's own errors know nothing.
+ * the driver's own errors know nothing. A server that writes its severities in another language is
+ * not understood either, which is the safe mistake.
  */
 export function commitRefused(error: unknown): boolean {
   const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };

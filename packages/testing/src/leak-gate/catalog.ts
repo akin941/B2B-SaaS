@@ -104,6 +104,8 @@ async function checkRole(
   database: string,
   /** What the allowlist lets it execute: each of them, and nothing else. */
   functions: readonly string[],
+  /** The policies the allowlist lets be open to it, as `assertRuntimeRole` names them. */
+  openPolicies: readonly string[],
 ): Promise<Finding[]> {
   const found = (detail: string): Finding[] => [{ rule: 'runtime-role', object: role, detail }];
   const { rows } = await client.query(
@@ -115,7 +117,12 @@ async function checkRole(
     return found(`the connection given for ${role} is not that role in the audited database`);
   }
   try {
-    await assertRuntimeRole({ query: (text, values) => client.query(text, values) }, [], functions);
+    await assertRuntimeRole(
+      { query: (text, values) => client.query(text, values) },
+      [],
+      functions,
+      openPolicies,
+    );
   } catch (error) {
     if (!(error instanceof RuntimeRoleError)) throw error;
     return found(error.message);
@@ -172,6 +179,12 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     if (!exempts('tenant-column')) return 'an isolation column needs tenant-column in exempts';
     if (!entry.replacement) return 'an isolation column needs the exact policies';
     if (entry.isolation === 'tenant_id') return 'tenant_id needs no entry';
+  }
+  if (exempts('tenant-column') && entry.isolation === undefined) {
+    const held = Object.values(entry.privileges ?? {}).flat() as string[];
+    // Granted on the whole table it would cover every column that is added later.
+    const whole = held.find((privilege) => /^(SELECT|INSERT|UPDATE)$/.test(privilege));
+    if (whole !== undefined) return `${whole} on a global table must list its columns`;
   }
   if (exempts('extension') && FORBIDDEN_EXTENSION.test(entry.object)) {
     return 'this extension may never be allowed';
@@ -494,6 +507,8 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
 
   const tenantTables: TableRef[] = [];
   const globalTables: GlobalTableRef[] = [];
+  /** The tenant tables again, as the catalog spells them. */
+  const ofTenants = new Set<string>();
   for (const relation of catalog.relations) {
     const { key, schema, kind, owner } = relation;
     // Indexes are judged with their table; composite and TOAST types hold no rows of their own.
@@ -515,6 +530,7 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
     const { name } = relation;
     const tenantColumn = exempt('tenant-column', key) ? entry?.isolation : 'tenant_id';
     if (tenantColumn !== undefined) {
+      ofTenants.add(key);
       tenantTables.push({ schema, name, tenantColumn, auth: entry?.privileges?.app_auth ?? [] });
     } else if (entry?.privileges) {
       globalTables.push({ schema, name, privileges: entry.privileges });
@@ -562,6 +578,11 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
         'ON DELETE or ON UPDATE sets tenant_id to its default or NULL',
         true,
       );
+    }
+    // It runs without row-level security too: it removes or rewrites rows whatever a role may do.
+    // Of every reference of a tenant table, also one to a global table.
+    else if (key.actions.length > 0 && ofTenants.has(key.source)) {
+      add('fk-cascade', key.key, `${key.actions.join(' ')}: only NO ACTION and RESTRICT`);
     }
     if (inLibrary(key.schema) || inLibrary(key.targetSchema)) {
       // A library's schema and the rest of the database never reference each other.
@@ -680,7 +701,15 @@ export async function auditCatalog(
     const functions = [...allowlisted.entries.values()]
       .filter(({ privileges }) => privileges?.[role].includes('EXECUTE'))
       .map(({ object }) => object);
-    findings.push(...(await checkRole(role, roleClients[role], database, functions)));
+    const openPolicies = [...allowlisted.entries.values()].flatMap(({ object, replacement = [] }) =>
+      replacement
+        .filter(
+          ({ roles, using, check }) => roles.includes(role) && [using, check].includes('true'),
+        )
+        .map(({ name, command }) => `${name} on ${object} for ${command}`),
+    );
+    const client = roleClients[role];
+    findings.push(...(await checkRole(role, client, database, functions, openPolicies)));
   }
   const found = judged.tenantTables.length;
   if (found < minTenantTables) {

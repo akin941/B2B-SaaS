@@ -25,5 +25,7 @@ ALTER TABLE app.tenant FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.tenant FOR ALL TO app_runtime
   USING (id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
--- Deleting a tenant is an export and purge of its own, never one statement of a request.
-REVOKE DELETE ON app.tenant FROM app_runtime;
+-- A tenant may change how it looks, not what it is: a suspended one must not reactivate itself, and
+-- deleting is an export and purge of its own. A service that changes more adds the column here.
+REVOKE UPDATE, DELETE ON app.tenant FROM app_runtime;
+GRANT UPDATE (name, locale, version, updated_at) ON app.tenant TO app_runtime;

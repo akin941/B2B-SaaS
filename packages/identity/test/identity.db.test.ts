@@ -1,6 +1,6 @@
 /** People and memberships, against the real tables and through both kinds of `Db`. */
 import { Secret } from '@aibos/config';
-import { MembershipId, newId, UserId, type TenantId } from '@aibos/contracts';
+import { MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import {
@@ -81,18 +81,41 @@ describe('a person', () => {
     );
   });
 
-  it.each(['', 'x', 'a b@example.test', 'ılgı@example.test', 'İlgi@example.test'])(
-    'is not created for the address %j',
-    async (email) => {
-      await expect(newUser(email)).rejects.toMatchObject({
-        code: 'VALIDATION_FAILED',
-        params: { field: 'email' },
-      });
-    },
-  );
+  it.each([
+    '',
+    'x',
+    'a b@example.test',
+    'ılgı@example.test',
+    'İlgi@example.test',
+    '\u212Aemal@example.test',
+    'kemal@example.test\u00A0',
+    'kemal\t@example.test',
+  ])('is not created for the address %j', async (email) => {
+    await expect(newUser(email)).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { field: 'email' },
+    });
+  });
+
+  // The Kelvin sign lower-cases to an ordinary k: the look-up would find another person.
+  it('is not looked up by an address that only folds to the stored one', async () => {
+    const user = await newUser(`kemal.${newId()}@example.test`);
+    const look = (email: string) => auth.withAuthTx((tx) => findUserByEmail(tx, email));
+    expect(await look(` ${user.email.toUpperCase()} `)).toEqual(user);
+    const call = look(user.email.replace('k', '\u212A'));
+    await expect(call).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { field: 'email' },
+      message: 'VALIDATION_FAILED',
+    });
+  });
 
   it.each([
     ['email', `'Upper@example.test'`, 'app_user_email_check'],
+    ['email', `U&'\\212Aemal@example.test'`, 'app_user_email_check'],
+    ['email', `U&'\\0131lgi@example.test'`, 'app_user_email_check'],
+    ['email', `E'tab\t@example.test'`, 'app_user_email_check'],
+    ['email', `'a@example.test '`, 'app_user_email_check'],
     ['email', `' a@example.test'`, 'app_user_email_check'],
     ['display_name', `''`, 'app_user_display_name_check'],
     ['status', `'gone'`, 'app_user_status_check'],
@@ -110,7 +133,7 @@ describe('a person', () => {
     const find = (issuer: string, subject: string) =>
       auth.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
     const link = (id: UserId, change: Partial<typeof identity> = {}) =>
-      auth.withAuthTx((tx) => linkIdentity(tx, id, { ...identity, ...change }));
+      linkIdentity(auth, id, { ...identity, ...change });
 
     expect(await find(identity.issuer, identity.subject)).toBe(undefined);
     const linked = await link(user.id);
@@ -138,8 +161,7 @@ describe('a person', () => {
 
   it('changes status only from the version the caller has seen', async () => {
     const user = await newUser();
-    const set = (id: UserId, version: number) =>
-      auth.withAuthTx((tx) => setUserStatus(tx, id, version, 'disabled'));
+    const set = (id: UserId, version: number) => setUserStatus(auth, id, version, 'disabled');
     expect(await set(user.id, 1)).toEqual({ ...user, status: 'disabled', version: 2 });
     await expect(set(user.id, 1)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
     await expect(set(UserId.parse(newId()), 1)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -175,7 +197,16 @@ describe('a membership', () => {
     const nobody = inTenant(a.id, (tx) =>
       createMembership(tx, { tenantId: a.id, userId: UserId.parse(newId()) }),
     );
-    await expect(nobody).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(nobody).rejects.toMatchObject({ code: 'NOT_FOUND', params: { field: 'userId' } });
+    // A context of a tenant that is not there: nothing is wrong with the person.
+    const gone = TenantId.parse(newId());
+    const nowhere = inTenant(gone, (tx) =>
+      createMembership(tx, { tenantId: gone, userId: user.id }),
+    );
+    await expect(nowhere).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      params: { field: 'tenantId' },
+    });
     expect(await listMembershipsForUser(auth, user.id)).toEqual([]);
   });
 
@@ -200,8 +231,8 @@ describe('a membership', () => {
       ],
       [
         'a disabled person',
-        () => auth.withAuthTx((tx) => setUserStatus(tx, user.id, 1, 'disabled')),
-        () => auth.withAuthTx((tx) => setUserStatus(tx, user.id, 2, 'active')),
+        () => setUserStatus(auth, user.id, 1, 'disabled'),
+        () => setUserStatus(auth, user.id, 2, 'active'),
       ],
       ...(
         [
@@ -254,15 +285,102 @@ describe('app_runtime in a tenant', () => {
     expect(tenants.rows).toEqual([{ id: a.id }]);
   });
 
+  it('reads of a person who they are here, and not how they sign in', async () => {
+    const tenant = await newTenant();
+    const user = await newUser();
+    await join(tenant, user);
+    const { rows } = await inTenant(tenant.id, (tx) =>
+      sql`SELECT id, email, display_name, status FROM app.app_user`.execute(tx),
+    );
+    expect(rows).toHaveLength(1);
+    for (const column of ['auth_issuer', 'auth_subject', 'version', '*'] as const) {
+      const query = {
+        auth_issuer: sql`SELECT auth_issuer FROM app.app_user`,
+        auth_subject: sql`SELECT auth_subject FROM app.app_user`,
+        version: sql`SELECT version FROM app.app_user`,
+        '*': sql`SELECT * FROM app.app_user`,
+      }[column];
+      const call = inTenant(tenant.id, (tx) => query.execute(tx));
+      await expect(call, column).rejects.toMatchObject({ code: '42501' });
+    }
+  });
+
   it.each([
     sql`INSERT INTO app.app_user (id, email, display_name) VALUES (${newId()}, 'a@b.test', 'x')`,
     sql`UPDATE app.app_user SET status = 'disabled'`,
     sql`DELETE FROM app.app_user`,
+    sql`UPDATE app.membership SET user_id = ${newId()}`,
+    sql`UPDATE app.membership SET tenant_id = ${newId()}`,
+    sql`UPDATE app.membership SET id = ${newId()}`,
+    sql`UPDATE app.membership SET type = 'external'`,
+    sql`DELETE FROM app.membership`,
     sql`DELETE FROM app.tenant`,
-  ])('has no privilege to change a person or delete a tenant: %#', async (statement) => {
-    const { id } = await newTenant();
-    const call = inTenant(id, (tx) => statement.execute(tx));
+    sql`UPDATE app.tenant SET status = 'active'`,
+    sql`UPDATE app.tenant SET slug = 'other'`,
+    sql`UPDATE app.tenant SET base_currency = 'EUR'`,
+    sql`UPDATE app.tenant SET id = ${newId()}`,
+  ])(
+    'has no privilege for what no service of a tenant does, suspended or not: %#',
+    async (statement) => {
+      const tenant = await newTenant();
+      await join(tenant, await newUser());
+      const call = () => inTenant(tenant.id, (tx) => statement.execute(tx));
+      await expect(call()).rejects.toMatchObject({ code: '42501' });
+      await expect(call()).rejects.toThrow('permission denied');
+      await superuser.query(`UPDATE app.tenant SET status = 'suspended' WHERE id = $1`, [
+        tenant.id,
+      ]);
+      await expect(call()).rejects.toThrow('permission denied');
+      // What it may change, it can: the refusals above are about the columns.
+      await inTenant(tenant.id, (tx) =>
+        sql`UPDATE app.tenant SET name = 'New', locale = 'tr', version = 2, updated_at = now()`.execute(
+          tx,
+        ),
+      );
+      const { rows } = await superuser.query('SELECT name, status FROM app.tenant WHERE id = $1', [
+        tenant.id,
+      ]);
+      expect(rows).toEqual([{ name: 'New', status: 'suspended' }]);
+    },
+  );
+});
+
+describe('a missing WHERE on the sign-in path', () => {
+  const disabled = async () =>
+    (
+      await superuser.query<{ id: string }>(
+        `SELECT id FROM app.app_user WHERE status = 'disabled' OR auth_subject IS NOT NULL ORDER BY id`,
+      )
+    ).rows.map(({ id }) => id);
+  const everybody = sql`UPDATE app.app_user SET status = 'disabled'`;
+
+  it('changes nobody where nobody is named, and only the person who is', async () => {
+    const [x, y] = [await newUser(), await newUser()];
+    const before = await disabled();
+    const none = await auth.withAuthTx((tx) => everybody.execute(tx));
+    expect(none.numAffectedRows).toBe(0n);
+    expect(await disabled()).toEqual(before);
+
+    const link = await auth.withUserTx(x.id, (tx) =>
+      sql`UPDATE app.app_user SET auth_issuer = 'i', auth_subject = 's' WHERE id = ${y.id}`.execute(
+        tx,
+      ),
+    );
+    expect(link.numAffectedRows).toBe(0n);
+    expect(await disabled()).toEqual(before);
+
+    const one = await auth.withUserTx(x.id, (tx) => everybody.execute(tx));
+    expect(one.numAffectedRows).toBe(1n);
+    expect(await disabled()).toEqual([...before, x.id].sort());
+  });
+
+  it.each([
+    sql`UPDATE app.app_user SET id = ${newId()}`,
+    sql`UPDATE app.app_user SET email = 'other@example.test'`,
+    sql`UPDATE app.app_user SET display_name = 'Other'`,
+  ])('changes neither the key nor the address: %#', async (statement) => {
+    const { id } = await newUser();
+    const call = auth.withUserTx(id, (tx) => statement.execute(tx));
     await expect(call).rejects.toMatchObject({ code: '42501' });
-    await expect(call).rejects.toThrow('permission denied');
   });
 });

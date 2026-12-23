@@ -43,8 +43,8 @@ const tenantValues = () => ({
 });
 
 registerRowFactory('app.tenant', {
-  // A tenant ends by export and purge, never by a statement of its own.
-  denied: ['DELETE'],
+  // A tenant ends by export and purge, never by a statement of its own; and it stays who it is.
+  denied: ['DELETE', 'MOVE'],
   acrossTenants: ['slug'],
   row: () =>
     Promise.resolve({
@@ -72,6 +72,8 @@ async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
 }
 
 registerRowFactory('app.membership', {
+  // It ends by its status, and app_runtime may change little else.
+  denied: ['DELETE', 'MOVE'],
   row: async (tx, tenantId, auth) => {
     await ownTenant(tx, tenantId);
     return {
@@ -95,6 +97,7 @@ async function join(hands: Hands, tenantId: string, userId: string): Promise<str
 
 registerGlobalFactory('app.app_user', {
   key: 'id',
+  change: { column: 'status', value: 'disabled' },
   // Of the first tenant alone, of both, of the second alone, and of none.
   rows: async (hands, [a, b]) => {
     const [first, both, second, nobody] = [

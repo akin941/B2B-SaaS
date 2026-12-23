@@ -24,6 +24,9 @@ ALTER TABLE app.membership FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.membership FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
+-- Whose membership it is never changes, and one ends by its status, so that it leaves a trace.
+REVOKE UPDATE, DELETE ON app.membership FROM app_runtime;
+GRANT UPDATE (status, version, updated_at) ON app.membership TO app_runtime;
 
 -- Before a tenant is chosen: the memberships of the one person this transaction was opened for.
 CREATE POLICY own_memberships ON app.membership FOR SELECT TO app_auth

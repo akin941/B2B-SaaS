@@ -144,6 +144,41 @@ class Subject {
     this.judge('a malformed reader', template, malformed, 'malformed');
   }
 
+  /**
+   * `app_auth` for the person whose row `all[0]` is: a change without a condition reaches that row
+   * alone, and with nobody named none at all. The key itself is not to be changed.
+   */
+  async changesOne(
+    reader: Reader,
+    [own = '', other = '']: readonly string[],
+    { column, value }: NonNullable<GlobalFactory['change']>,
+  ): Promise<void> {
+    const everyone = `UPDATE $table SET ${quote(column)} = $1`;
+    const one = `${everyone} WHERE $key = $2`;
+    const locked = 'SELECT $key FROM $table WHERE $key = $1 FOR UPDATE';
+    const attempts: [string, string, unknown[], string | null | undefined, number | Refusal][] = [
+      ['a person', everyone, [value], own, 1],
+      ['a person', one, [value, own], own, 1],
+      ['a person', one, [value, other], own, 0],
+      ['a person', locked, [other], own, 0],
+      ['a person', 'UPDATE $table SET $key = $1', [own], own, 'denied'],
+      ['nobody', everyone, [value], undefined, 0],
+      ['nobody', one, [value, own], null, 0],
+      ['an empty reader', everyone, [value], '', 0],
+      ['a malformed reader', everyone, [value], MALFORMED, 'malformed'],
+    ];
+    for (const [who, template, values, reading, accepted] of attempts) {
+      const work = (tx: Tx) => tx.query(this.sql(template), values);
+      const run =
+        reading === undefined
+          ? reader.runUnset(work)
+          : reading === own
+            ? reader.runAs(own, work)
+            : reader.runWith(reading, work);
+      this.judge(`app_auth, ${who}`, template, await outcomeOf(run), accepted);
+    }
+  }
+
   /** Not even the own row can be written, nor locked. */
   async readOnly(reader: Reader, who: string, own: string, setting: string): Promise<void> {
     for (const template of WRITES) {
@@ -198,6 +233,7 @@ async function eachShared<Ref extends Pick<TableRef, 'schema' | 'name'>>(
     ref: Ref,
     rows: SharedRows,
     readers: readonly [string, string],
+    factory: GlobalFactory,
   ) => Promise<void>,
 ): Promise<BehaviourResult> {
   const findings: Finding[] = [];
@@ -231,7 +267,7 @@ async function eachShared<Ref extends Pick<TableRef, 'schema' | 'name'>>(
       continue;
     }
     const subject = new Subject(ref, factory.key, check);
-    await work(subject, ref, rows, readers);
+    await work(subject, ref, rows, readers, factory);
     findings.push(...subject.findings);
     checked.push(name);
   }
@@ -252,8 +288,10 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
     globals.filter(used),
     options.globalFactories ?? globalFactories,
     'global-access',
-    async (subject, { privileges }, { visible, all }, tenants) => {
-      if (privileges.app_runtime.join() !== 'SELECT' || !privileges.app_auth.includes('SELECT')) {
+    async (subject, { privileges }, { visible, all }, tenants, { change }) => {
+      const { app_runtime: ofRuntime, app_auth: ofAuth } = privileges;
+      const reads = (privilege: string) => privilege.startsWith('SELECT');
+      if (!ofRuntime.every(reads) || !ofAuth.some(reads)) {
         subject.add('other privileges than this suite knows: extend it', 'invalid-factory');
       }
       for (const tenant of tenants) {
@@ -272,6 +310,10 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
       for (const text of ['DELETE FROM $table', 'TRUNCATE $table']) {
         const outcome = await outcomeOf(person.runWith(null, (tx) => tx.query(subject.sql(text))));
         subject.judge('app_auth', text, outcome, 'denied');
+      }
+      if (ofAuth.some((privilege) => privilege.startsWith('UPDATE'))) {
+        if (change) await subject.changesOne(person, all, change);
+        else subject.add('app_auth changes it: the factory must say what', 'invalid-factory');
       }
       const text = 'SELECT $key FROM $table';
       const forced = await outcomeOf(owner(tenants[0], (tx) => tx.query(subject.sql(text))));

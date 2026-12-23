@@ -1,7 +1,11 @@
-/** People, whatever tenants they belong to: `app.app_user`. Everything here runs as `app_auth`. */
+/**
+ * People, whatever tenants they belong to: `app.app_user`. Everything here runs as `app_auth`. A
+ * look-up and a new person need nobody named; a change opens a transaction for that very person,
+ * because the database changes no one else in it.
+ */
 import { AppError, newId, UserId } from '@aibos/contracts';
-import type { AuthTx } from '@aibos/db/bootstrap';
-import { sql } from 'kysely';
+import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
+import { sql, type ColumnType } from 'kysely';
 import { z } from 'zod';
 import { invalid, isUniqueViolation } from './errors.ts';
 
@@ -17,7 +21,7 @@ type Tables = {
     auth_issuer: string | null;
     auth_subject: string | null;
     version: number;
-    updated_at: Date;
+    updated_at: ColumnType<Date, never, Date>;
   };
 };
 
@@ -44,10 +48,18 @@ const IdentityInput = z.strictObject({
 });
 
 /**
- * The one spelling an address is stored and looked up in. `toLowerCase` follows no locale, so a
- * capital I becomes i on a Turkish system too; `toLocaleLowerCase` would make it ı there.
+ * The one spelling an address is stored and looked up in. ASCII only, and checked before the case is
+ * changed: the Kelvin sign, for one, lower-cases to an ordinary k and would find somebody else.
+ * `toLowerCase` follows no locale, so a capital I becomes i on a Turkish system too.
+ *
+ * Mail goes to the address that is stored, never to the one that was typed.
+ *
+ * @throws AppError VALIDATION_FAILED
  */
-export const normalizeEmail = (email: string): string => email.trim().toLowerCase();
+export function normalizeEmail(email: string): string {
+  if (/[^ -~]/.test(email)) throw invalid('email');
+  return email.trim().toLowerCase();
+}
 
 const COLUMNS = ['id', 'email', 'display_name', 'status', 'version'] as const;
 type Row = Pick<Tables['app.app_user'], (typeof COLUMNS)[number]>;
@@ -74,6 +86,7 @@ export async function findUserByIdentity(
   return row && toUser(row);
 }
 
+/** @throws AppError VALIDATION_FAILED for an address with a character outside ASCII */
 export async function findUserByEmail(tx: AuthTx, email: string): Promise<User | undefined> {
   const row = await users(tx)
     .selectFrom('app.app_user')
@@ -102,7 +115,6 @@ export async function createUser(
       auth_issuer: null,
       auth_subject: null,
       version: 1,
-      updated_at: sql`now()`,
     })
     .onConflict((conflict) => conflict.column('email').doNothing())
     .returning(COLUMNS)
@@ -115,48 +127,52 @@ export async function createUser(
  * Says how a person who has no identity yet signs in. One that is there is never replaced.
  *
  * @throws AppError VALIDATION_FAILED; NOT_FOUND for the person; CONFLICT where the person has an
- * identity already, or the identity a person. After the last one the transaction cannot go on.
+ * identity already, or the identity a person
  */
-export async function linkIdentity(tx: AuthTx, userId: UserId, identity: Identity): Promise<User> {
+export async function linkIdentity(db: AuthDb, userId: UserId, identity: Identity): Promise<User> {
   const parsed = IdentityInput.safeParse(identity);
   if (!parsed.success) throw invalid('identity');
-  const row = await users(tx)
-    .updateTable('app.app_user')
-    .set((eb) => ({
-      auth_issuer: parsed.data.issuer,
-      auth_subject: parsed.data.subject,
-      version: eb('version', '+', 1),
-      updated_at: sql`now()`,
-    }))
-    .where('id', '=', userId)
-    .where('auth_subject', 'is', null)
-    .returning(COLUMNS)
-    .executeTakeFirst()
-    .catch((error: unknown) => {
-      throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
-    });
-  if (row) return toUser(row);
-  throw (await exists(tx, userId))
-    ? new AppError('CONFLICT', { field: 'userId' })
-    : new AppError('NOT_FOUND');
+  return db.withUserTx(userId, async (tx) => {
+    const row = await users(tx)
+      .updateTable('app.app_user')
+      .set((eb) => ({
+        auth_issuer: parsed.data.issuer,
+        auth_subject: parsed.data.subject,
+        version: eb('version', '+', 1),
+        updated_at: sql`now()`,
+      }))
+      .where('id', '=', userId)
+      .where('auth_subject', 'is', null)
+      .returning(COLUMNS)
+      .executeTakeFirst()
+      .catch((error: unknown) => {
+        throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
+      });
+    if (row) return toUser(row);
+    throw (await exists(tx, userId))
+      ? new AppError('CONFLICT', { field: 'userId' })
+      : new AppError('NOT_FOUND');
+  });
 }
 
 /** @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND */
 export async function setUserStatus(
-  tx: AuthTx,
+  db: AuthDb,
   userId: UserId,
   expectedVersion: number,
   status: UserStatus,
 ): Promise<User> {
-  const row = await users(tx)
-    .updateTable('app.app_user')
-    .set((eb) => ({ status, version: eb('version', '+', 1), updated_at: sql`now()` }))
-    .where('id', '=', userId)
-    .where('version', '=', expectedVersion)
-    .returning(COLUMNS)
-    .executeTakeFirst();
-  if (row) return toUser(row);
-  throw new AppError((await exists(tx, userId)) ? 'VERSION_CONFLICT' : 'NOT_FOUND');
+  return db.withUserTx(userId, async (tx) => {
+    const row = await users(tx)
+      .updateTable('app.app_user')
+      .set((eb) => ({ status, version: eb('version', '+', 1), updated_at: sql`now()` }))
+      .where('id', '=', userId)
+      .where('version', '=', expectedVersion)
+      .returning(COLUMNS)
+      .executeTakeFirst();
+    if (row) return toUser(row);
+    throw new AppError((await exists(tx, userId)) ? 'VERSION_CONFLICT' : 'NOT_FOUND');
+  });
 }
 
 async function exists(tx: AuthTx, userId: UserId): Promise<boolean> {

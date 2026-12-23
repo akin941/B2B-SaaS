@@ -61,6 +61,16 @@ ALTER SCHEMA app OWNER TO app_owner;
 REVOKE ALL ON SCHEMA app FROM PUBLIC, app_runtime, app_auth CASCADE;
 GRANT USAGE ON SCHEMA app TO app_runtime, app_auth;
 
+-- What the tables of later migrations are born with; for the whole database first, then the schema.
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE ALL ON FUNCTIONS FROM app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
+  REVOKE ALL ON TABLES FROM PUBLIC, app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
+  REVOKE ALL ON SEQUENCES FROM PUBLIC, app_runtime, app_auth;
+ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC, app_runtime, app_auth;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime;
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app

@@ -3,7 +3,13 @@ import { AppError, MembershipId, newId, TenantId, UserId } from '@aibos/contract
 import type { TenantTx } from '@aibos/db';
 import type { AuthDb } from '@aibos/db/bootstrap';
 import { sql } from 'kysely';
-import { isForeignKeyViolation } from './errors.ts';
+import { brokenReference } from './errors.ts';
+
+/** What a new membership refers to, by the foreign key that says it is not there. */
+const REFERENCES: Readonly<Record<string, string>> = {
+  membership_user_fkey: 'userId',
+  membership_tenant_fkey: 'tenantId',
+};
 
 export type MembershipStatus = 'active' | 'inactive';
 
@@ -89,7 +95,8 @@ export async function listMembershipsForUser(
  * database refuses any other.
  *
  * @throws AppError CONFLICT where the person has a membership here, active or not; NOT_FOUND where
- * there is no such person, after which the transaction cannot go on
+ * there is no such person or tenant, after which the transaction cannot go on. So it tells whether a
+ * person with that id exists (ADR-0025)
  */
 export async function createMembership(
   tx: TenantTx,
@@ -111,7 +118,8 @@ export async function createMembership(
     .returning(COLUMNS)
     .executeTakeFirst()
     .catch((error: unknown) => {
-      throw isForeignKeyViolation(error) ? new AppError('NOT_FOUND', { field: 'userId' }) : error;
+      const field = REFERENCES[String(brokenReference(error))];
+      throw field === undefined ? error : new AppError('NOT_FOUND', { field });
     });
   if (!row) throw new AppError('CONFLICT', { field: 'userId' });
   return toMembership(row);

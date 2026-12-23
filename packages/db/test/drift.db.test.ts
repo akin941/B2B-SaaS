@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAuthDb, createDb } from '../src/bootstrap/index.ts';
 import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
-import { configFor, createSampleDatabase } from './gate.ts';
+import { configFor, createRealDatabase, createSampleDatabase } from './gate.ts';
 
 const bootstrap = readFileSync(
   resolve(repositoryRoot, 'infra/compose/initdb/per-database/database.sql'),
@@ -52,6 +52,10 @@ async function state(): Promise<unknown> {
      UNION ALL
      SELECT 'database', NULL, (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(datacl) a)
      FROM pg_database WHERE datname = current_database()
+     UNION ALL
+     SELECT format('defaults %s %s %s', defaclrole::regrole, defaclnamespace::regnamespace, defaclobjtype),
+            NULL, (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(defaclacl) a)
+     FROM pg_default_acl
      ORDER BY 1, 2`,
   );
   return rows;
@@ -189,6 +193,23 @@ describe('running the bootstrap file again', () => {
        SET ROLE app_owner; GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_auth; RESET ROLE`,
       'shared-set-config',
       'set-config-function',
+    ],
+    // Neither role can see it; the next table would be open to app_auth.
+    ...['', 'IN SCHEMA app'].flatMap((where) =>
+      ['SELECT ON TABLES', 'USAGE ON SEQUENCES', 'EXECUTE ON FUNCTIONS'].map(
+        (what): [string, string, null, null] => [
+          `a default ${what} for app_auth ${where}`,
+          `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner ${where} GRANT ${what} TO app_auth`,
+          null,
+          null,
+        ],
+      ),
+    ),
+    [
+      'a default TRUNCATE for app_runtime',
+      'ALTER DEFAULT PRIVILEGES FOR ROLE app_owner IN SCHEMA app GRANT TRUNCATE ON TABLES TO app_runtime',
+      null,
+      null,
     ],
     ...(['app_runtime', 'app_auth'] as const).flatMap((role) => {
       const own = (seen: string | null, other: string | null = null) =>
@@ -347,5 +368,119 @@ describe('running the bootstrap file again', () => {
     await superuser.query(`DROP FUNCTION ${TENANT_OPENER}`);
     await superuser.query(bootstrap);
     expect(await startUp()).toBeNull();
+  });
+});
+
+/** What the file cannot repair: tables and policies are the migrations'. */
+describe('a table that has drifted', () => {
+  let real: ScratchDb;
+  let owner: pg.Client;
+  beforeEach(async () => {
+    real = await createRealDatabase();
+    owner = await real.connect('app_owner');
+  });
+  afterEach(async () => {
+    await owner.end();
+    await real.drop();
+  });
+  const open = {
+    runtime: () => refusalOf(() => createDb(configFor(real.name, { via: 'direct' }))),
+    auth: () =>
+      refusalOf(() => createAuthDb(configFor(real.name, { role: 'app_auth', via: 'direct' }))),
+  };
+
+  it('is not one as the migrations leave it', async () => {
+    expect([await open.runtime(), await open.auth()]).toEqual([null, null]);
+  });
+
+  const TABLES = ['app.membership', 'app.tenant', 'app.app_user'];
+  it.each<[drift: string, runtime: string | null, auth: string | null]>([
+    ...TABLES.map((name): [string, string, string] => {
+      const seen = `rls-disabled [${name}]`;
+      return [`ALTER TABLE ${name} DISABLE ROW LEVEL SECURITY`, seen, seen];
+    }),
+    ...TABLES.map((name): [string, string, string] => {
+      const seen = `rls-not-forced [${name}]`;
+      return [`ALTER TABLE ${name} NO FORCE ROW LEVEL SECURITY`, seen, seen];
+    }),
+    ...['app.membership', 'app.tenant'].map((name): [string, string, null] => [
+      `ALTER POLICY tenant_isolation ON ${name} USING (true)`,
+      `open-policy [tenant_isolation on ${name} for ALL]`,
+      null,
+    ]),
+    [
+      'ALTER POLICY tenant_isolation ON app.membership WITH CHECK (true)',
+      'open-policy [tenant_isolation on app.membership for ALL]',
+      null,
+    ],
+    [
+      'ALTER POLICY tenant_members ON app.app_user USING (true)',
+      'open-policy [tenant_members on app.app_user for SELECT]',
+      null,
+    ],
+    [
+      'CREATE POLICY extra ON app.membership FOR SELECT USING (true)',
+      'open-policy [extra on app.membership for SELECT]',
+      'open-policy [extra on app.membership for SELECT]',
+    ],
+    [
+      'ALTER POLICY own_memberships ON app.membership USING (true)',
+      null,
+      'open-policy [own_memberships on app.membership for SELECT]',
+    ],
+    [
+      'ALTER POLICY own_tenants ON app.tenant USING (true)',
+      null,
+      'open-policy [own_tenants on app.tenant for SELECT]',
+    ],
+    [
+      'ALTER POLICY own_account ON app.app_user USING (true)',
+      null,
+      'open-policy [own_account on app.app_user for UPDATE]',
+    ],
+    // On the list for app_auth, and for nobody else.
+    [
+      'ALTER POLICY look_up ON app.app_user TO PUBLIC',
+      'open-policy [look_up on app.app_user for SELECT]',
+      null,
+    ],
+    // The name on the list for one command stands for no other.
+    [
+      'DROP POLICY look_up ON app.app_user; CREATE POLICY look_up ON app.app_user TO app_auth USING (true)',
+      null,
+      'open-policy [look_up on app.app_user for ALL]',
+    ],
+    ['CREATE TABLE app.fresh (id int)', 'rls-disabled [app.fresh]', null],
+  ])('keeps the application from starting: %s', async (drift, runtime, auth) => {
+    await owner.query(drift);
+    for (const [message, seen] of [
+      [await open.runtime(), runtime],
+      [await open.auth(), auth],
+    ] as const) {
+      if (seen === null) expect(message).toBeNull();
+      else {
+        expect(message).toContain(seen);
+        // Running the file again would not help, and the message must not say so.
+        expect(message).not.toContain(NAMES_THE_FILE);
+        expect(message).toContain('database.sql does not repair tables and policies');
+      }
+    }
+    const admin = await real.connect('superuser');
+    await admin.query(bootstrap);
+    await admin.end();
+    expect((await open.runtime()) === null).toBe(runtime === null);
+    expect((await open.auth()) === null).toBe(auth === null);
+  });
+
+  it('stands beside what the file repairs, and each remedy is for its own part', async () => {
+    const admin = await real.connect('superuser');
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_runtime;
+                       ALTER TABLE app.membership DISABLE ROW LEVEL SECURITY`);
+    await admin.end();
+    const message = await open.runtime();
+    expect(message).toContain('set-config-function');
+    expect(message).toContain('rls-disabled [app.membership]');
+    expect(message).toContain('database.sql does not repair tables and policies');
+    expect(message).not.toContain(NAMES_THE_FILE);
   });
 });

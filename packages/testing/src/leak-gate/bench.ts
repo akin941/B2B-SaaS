@@ -271,7 +271,10 @@ export class Bench {
 
   /** What a statement must do for a role without the privilege it needs. */
   expected<T>(needs: WritePrivilege | undefined, otherwise: T): T | 'denied' {
-    return needs !== undefined && this.table.factory.denied?.includes(needs) ? 'denied' : otherwise;
+    const { denied = [] } = this.table.factory;
+    // Who may not update at all cannot move a row either.
+    const refused = needs !== undefined && denied.includes(needs);
+    return refused || (needs === 'MOVE' && denied.includes('UPDATE')) ? 'denied' : otherwise;
   }
 
   /** A new row of the tenant, checked but not inserted. */

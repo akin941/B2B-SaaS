@@ -1,6 +1,6 @@
 /** Before a tenant is chosen: who is this, and which tenants do they belong to (ADR-0025). */
 import { newId, UserId } from '@aibos/contracts';
-import { USER_OPENER } from '../role-assert.ts';
+import { PRE_LOGIN_OPEN_POLICIES, USER_OPENER } from '../role-assert.ts';
 import { TenantContextError } from './errors.ts';
 import { Runner, type DbConfig, type Kind, type Opening } from './runner.ts';
 import type { AuthTx } from './transaction.ts';
@@ -8,12 +8,13 @@ import type { AuthTx } from './transaction.ts';
 /** The database as `app_auth`: another role, pool and secret than the `Db` of the tenants. */
 export interface AuthDb {
   /**
-   * Runs `fn` in one transaction in which nobody is named: `app.app_user` can be read and written,
-   * and no membership or tenant is visible.
+   * Runs `fn` in one transaction in which nobody is named: people can be looked up and added, and
+   * nobody can be changed; no membership or tenant is visible.
    */
   withAuthTx<T>(fn: (tx: AuthTx) => Promise<T>): Promise<T>;
   /**
-   * The same for one person: their own memberships and the tenants of these can be read as well.
+   * The same for one person, who can be changed: their status and how they sign in. Their own
+   * memberships and the tenants of these can be read as well.
    * `userId` comes from an authenticated session or a lookup just made, never from a request body.
    */
   withUserTx<T>(userId: UserId, fn: (tx: AuthTx) => Promise<T>): Promise<T>;
@@ -38,6 +39,7 @@ const forUser = (userId: string): Opening => ({
 
 const kind = (): Kind => ({
   functions: [USER_OPENER],
+  openPolicies: PRE_LOGIN_OPEN_POLICIES,
   searchPath: SEARCH_PATH,
   poolSize: 3,
   trial: forUser(newId()),

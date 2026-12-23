@@ -408,7 +408,10 @@ describe('how a call ends', () => {
 
   it('destroys the connection when COMMIT fails, and keeps it after a rollback', async () => {
     const owner = await scratch.connect('app_owner');
-    await owner.query(`CREATE TABLE app.late (n int UNIQUE DEFERRABLE INITIALLY DEFERRED)`);
+    await owner.query(`CREATE TABLE app.late (n int UNIQUE DEFERRABLE INITIALLY DEFERRED);
+      ALTER TABLE app.late ENABLE ROW LEVEL SECURITY;
+      ALTER TABLE app.late FORCE ROW LEVEL SECURITY;
+      CREATE POLICY positive ON app.late USING (n > 0)`);
     await owner.end();
     const ctx = contextOf(single, a.tenantId);
     const pid = await single.withTenantTx(ctx, pidOf);

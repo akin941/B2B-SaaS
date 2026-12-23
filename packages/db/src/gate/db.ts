@@ -23,6 +23,7 @@ const opening = (tenant: string, actor: string): Opening => ({
 
 const kind = (): Kind => ({
   functions: [TENANT_OPENER],
+  openPolicies: [],
   searchPath: 'pg_catalog, app, pg_temp',
   poolSize: 10,
   trial: opening(newId(), 'system:start-up'),

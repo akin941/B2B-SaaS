@@ -214,8 +214,8 @@ async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]
     const outcome = await bench.unchanged('tenant-move', sql, target, () =>
       outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, target, row)))),
     );
-    // A grant that leaves tenant_id out refuses it as well.
-    bench.judge('tenant-move', sql, outcome, ['rls', 'denied']);
+    // A grant that leaves the column out refuses it as well, where the factory says so.
+    bench.judge('tenant-move', sql, outcome, [bench.expected('MOVE', 'rls')]);
     await bench.seed(a);
   }
 

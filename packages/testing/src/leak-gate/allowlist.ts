@@ -13,6 +13,7 @@ export const EXEMPTIBLE_RULES = [
   'tenant-index',
   'tenant-primary-key',
   'composite-fk',
+  'fk-cascade',
   'tenant-unique',
   'view-invoker',
   'definer-function',
@@ -95,7 +96,8 @@ export interface AllowlistEntry {
   replacement?: readonly ReplacementPolicy[];
   /**
    * Required with `tenant-column`, `policy-exact`, `rls-enabled`, `view-invoker`,
-   * `definer-function`, `executable-function` and `auth-grants`.
+   * `definer-function`, `executable-function` and `auth-grants`. Of a global table `SELECT`,
+   * `INSERT` and `UPDATE` name their columns: one that is added later is nobody's until it is here.
    */
   privileges?: RolePrivileges;
   /**
@@ -205,7 +207,8 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
     reason:
       'Tenant root: the row is the tenant, so its own id is the isolation column. app_auth reads ' +
-      'what a person chooses a tenant by, of the tenants that person has a membership in',
+      'what a person chooses a tenant by, of the tenants that person has a membership in. A tenant ' +
+      'does not change its own status, slug or currency',
     replacement: [
       tenantPolicy('id'),
       {
@@ -218,7 +221,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
       },
     ],
     privileges: {
-      app_runtime: ['SELECT', 'INSERT', 'UPDATE'],
+      app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,locale,version,updated_at)'],
       app_auth: ['SELECT(id,slug,name,locale,status)'],
     },
   },
@@ -239,15 +242,32 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
     reason:
       'Global: a person may belong to several tenants, and is looked up before one is chosen. No ' +
-      'business data. A tenant reads its own members and changes nobody; only app_auth writes',
+      'business data. A tenant reads who its members are, not how they sign in, and changes nobody. ' +
+      'app_auth looks up and adds anyone, and changes the one person its transaction is for',
     replacement: [
       {
-        name: 'sign_in',
+        name: 'look_up',
         roles: ['app_auth'],
-        command: 'ALL',
+        command: 'SELECT',
         permissive: true,
         using: 'true',
+        check: null,
+      },
+      {
+        name: 'sign_up',
+        roles: ['app_auth'],
+        command: 'INSERT',
+        permissive: true,
+        using: null,
         check: 'true',
+      },
+      {
+        name: 'own_account',
+        roles: ['app_auth'],
+        command: 'UPDATE',
+        permissive: true,
+        using: `(id = ${setting('app.user_id')})`,
+        check: `(id = ${setting('app.user_id')})`,
       },
       {
         name: 'tenant_members',
@@ -258,7 +278,14 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
         check: null,
       },
     ],
-    privileges: { app_runtime: ['SELECT'], app_auth: ['SELECT', 'INSERT', 'UPDATE'] },
+    privileges: {
+      app_runtime: ['SELECT(id,email,display_name,status)'],
+      app_auth: [
+        'SELECT(id,email,display_name,status,auth_issuer,auth_subject,version)',
+        'INSERT(id,email,display_name,status,auth_issuer,auth_subject,version)',
+        'UPDATE(status,auth_issuer,auth_subject,version,updated_at)',
+      ],
+    },
   },
   ...[
     ['app_user_pkey', 'Global table: the key of a person'],
@@ -276,7 +303,8 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
     object: 'app.membership',
     exempts: ['policy-exact', 'auth-grants'],
     reason:
-      'An ordinary tenant table for app_runtime. app_auth reads the memberships of the one person ' +
+      'A tenant table of which app_runtime changes the status alone: whose membership it is stays, ' +
+      'and so does the row. app_auth reads the memberships of the one person ' +
       'its transaction was opened for, and writes none',
     replacement: [
       tenantPolicy('tenant_id'),
@@ -290,7 +318,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
       },
     ],
     privileges: {
-      app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+      app_runtime: ['SELECT', 'INSERT', 'UPDATE(status,version,updated_at)'],
       app_auth: ['SELECT'],
     },
   },

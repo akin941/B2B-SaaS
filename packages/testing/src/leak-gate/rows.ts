@@ -25,11 +25,12 @@ export interface NewRow {
   change: { readonly column: string; readonly value: unknown };
 }
 
-export type WritePrivilege = 'UPDATE' | 'DELETE';
+/** `MOVE` is `UPDATE` of the column that says whose the row is. */
+export type WritePrivilege = 'UPDATE' | 'DELETE' | 'MOVE';
 
 export interface RowFactory {
   /**
-   * What `app_runtime` must NOT be able to do, for an append-only table. It is checked, not
+   * What `app_runtime` must NOT be able to do: an append-only table, for one. It is checked, not
    * trusted: a statement that works although it is named here is a finding, and so is one that
    * is refused although it is not.
    */
@@ -80,6 +81,11 @@ export interface SharedRows {
 export interface GlobalFactory {
   /** One column with a value of its own in every row. */
   key: string;
+  /**
+   * For a table of people, in which `app_auth` changes the row of the person it is for: a column it
+   * may change and another valid value.
+   */
+  change?: { readonly column: string; readonly value: unknown };
   /** For two tenants nobody has used before, the first of which sorts before the second. */
   rows(hands: Hands, tenants: readonly [string, string]): Promise<SharedRows>;
 }

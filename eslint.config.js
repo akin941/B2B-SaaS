@@ -192,6 +192,19 @@ const runtimeLoads = {
     ],
   },
 };
+// The case of an address must not depend on where the server runs: a Turkish locale makes ı of I.
+const localeCase = {
+  files: ['packages/identity/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  rules: {
+    'no-restricted-properties': [
+      'error',
+      ...['toLocaleLowerCase', 'toLocaleUpperCase'].map((property) => ({
+        property,
+        message: 'It follows the locale of the process. Use toLowerCase or toUpperCase.',
+      })),
+    ],
+  },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -224,6 +237,7 @@ export default defineConfig(
   },
   runtimeLoads,
   driverImports,
+  localeCase,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

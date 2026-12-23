@@ -13,9 +13,9 @@ CREATE TABLE app.app_user (
   CONSTRAINT app_user_pkey PRIMARY KEY (id),
   CONSTRAINT app_user_email_key UNIQUE (email),
   CONSTRAINT app_user_auth_key UNIQUE (auth_issuer, auth_subject),
-  -- The application normalises; this only refuses what it cannot have written.
+  -- Printable ASCII without a space, in lower case: other letters fold to these in a comparison.
   CONSTRAINT app_user_email_check
-    CHECK (email <> '' AND email !~ '\s' AND email = lower(email COLLATE "C")),
+    CHECK (email COLLATE "C" ~ '^[!-~]+$' AND email = lower(email COLLATE "C")),
   CONSTRAINT app_user_display_name_check CHECK (display_name <> ''),
   CONSTRAINT app_user_status_check CHECK (status IN ('active', 'disabled')),
   CONSTRAINT app_user_auth_check
@@ -24,8 +24,19 @@ CREATE TABLE app.app_user (
 );
 ALTER TABLE app.app_user ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.app_user FORCE ROW LEVEL SECURITY;
--- Sign-in looks a person up before anyone is named. What app_auth may do is in the grants.
-CREATE POLICY sign_in ON app.app_user FOR ALL TO app_auth USING (true) WITH CHECK (true);
-GRANT SELECT, INSERT, UPDATE ON app.app_user TO app_auth;
--- The policy that lets a tenant see its members needs app.membership: next migration.
-REVOKE INSERT, UPDATE, DELETE ON app.app_user FROM app_runtime;
+-- Before anyone is named, sign-in looks a person up or adds one. It changes only the person its
+-- transaction was opened for, and neither the key nor the address.
+CREATE POLICY look_up ON app.app_user FOR SELECT TO app_auth USING (true);
+CREATE POLICY sign_up ON app.app_user FOR INSERT TO app_auth WITH CHECK (true);
+CREATE POLICY own_account ON app.app_user FOR UPDATE TO app_auth
+  USING (id = (SELECT nullif(current_setting('app.user_id', true), '')::uuid))
+  WITH CHECK (id = (SELECT nullif(current_setting('app.user_id', true), '')::uuid));
+-- Column by column for both roles, so that a column added later is nobody's until it is granted.
+GRANT SELECT (id, email, display_name, status, auth_issuer, auth_subject, version),
+      INSERT (id, email, display_name, status, auth_issuer, auth_subject, version),
+      UPDATE (status, auth_issuer, auth_subject, version, updated_at)
+  ON app.app_user TO app_auth;
+-- How a person signs in is no tenant's business. The policy that shows a tenant its members needs
+-- app.membership: next migration.
+REVOKE SELECT, INSERT, UPDATE, DELETE ON app.app_user FROM app_runtime;
+GRANT SELECT (id, email, display_name, status) ON app.app_user TO app_runtime;

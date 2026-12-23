@@ -137,12 +137,18 @@ const RED: Red[] = [
   {
     name: 'row-level security not enabled',
     owner: `ALTER TABLE ${SAMPLE} DISABLE ROW LEVEL SECURITY`,
-    expected: only('rls-enabled', SAMPLE),
+    expected: [
+      ['rls-enabled', SAMPLE],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'row-level security not forced',
     owner: `ALTER TABLE ${SAMPLE} NO FORCE ROW LEVEL SECURITY`,
-    expected: only('rls-forced', SAMPLE),
+    expected: [
+      ['rls-forced', SAMPLE],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'no policy',
@@ -182,10 +188,13 @@ const RED: Red[] = [
       'a policy widened with OR',
       `TO app_runtime USING (${TENANT} OR id IS NOT NULL) WITH CHECK (${TENANT})`,
     ],
-  ].map(([name = '', definition = '']) => ({
+  ].map(([name = '', definition = '']): Red => ({
     name,
     owner: policy(definition),
-    expected: only('policy-exact', SAMPLE),
+    // Start-up refuses the policies that are plainly open; the rest is for this gate.
+    expected: only('policy-exact', SAMPLE).concat(
+      /\(true\)/.test(definition) ? only('runtime-role', 'app_runtime') : [],
+    ),
   })),
   {
     name: 'a policy calling a function that imitates current_setting',
@@ -199,7 +208,10 @@ const RED: Red[] = [
   {
     name: 'a correct policy plus an extra permissive one',
     owner: `CREATE POLICY open ON ${SAMPLE} FOR SELECT TO app_runtime USING (true)`,
-    expected: only('policy-exact', SAMPLE),
+    expected: [
+      ['policy-exact', SAMPLE],
+      ['runtime-role', 'app_runtime'],
+    ],
   },
   {
     name: 'an extra permissive policy for another role',
@@ -715,6 +727,7 @@ const RED: Red[] = [
       ['policy-exact', 'app.log_0'],
       ['rls-enabled', 'app.log_0'],
       ['rls-forced', 'app.log_0'],
+      ['runtime-role', 'app_runtime'],
     ],
   },
   {
@@ -731,7 +744,10 @@ const RED: Red[] = [
   ...[SAMPLE, MEMBERS, TENANTS, USERS].map((name): Red => ({
     name: `a policy for app_auth that nobody listed on ${name}`,
     owner: `CREATE POLICY more ON ${name} FOR SELECT TO app_auth USING (true)`,
-    expected: only('policy-exact', name),
+    // It can do nothing with the sample table, whatever the policy.
+    expected: only('policy-exact', name).concat(
+      name === SAMPLE ? [] : only('runtime-role', 'app_auth'),
+    ),
   })),
   ...[
     [MEMBERS, 'INSERT'],
@@ -740,6 +756,8 @@ const RED: Red[] = [
     [TENANTS, 'SELECT (base_currency)'],
     [TENANTS, 'SELECT'],
     [TENANTS, 'UPDATE'],
+    [USERS, 'UPDATE (id)'],
+    [USERS, 'UPDATE (email)'],
     [USERS, 'DELETE'],
   ].map(([name = '', privilege = '']): Red => ({
     name: `${privilege} on ${name} granted to app_auth`,
@@ -747,6 +765,11 @@ const RED: Red[] = [
     expected: only('exact-privileges', name),
   })),
   ...[
+    [MEMBERS, 'UPDATE (user_id)'],
+    [MEMBERS, 'DELETE'],
+    [TENANTS, 'UPDATE (status)'],
+    [TENANTS, 'UPDATE (slug)'],
+    [USERS, 'SELECT (auth_subject)'],
     [TENANTS, 'DELETE'],
     [USERS, 'INSERT'],
     [USERS, 'UPDATE (email)'],
@@ -763,17 +786,60 @@ const RED: Red[] = [
     [TENANTS, 'own_tenants', 'true'],
     [TENANTS, 'own_tenants', `EXISTS (SELECT FROM ${MEMBERS})`],
     [TENANTS, 'tenant_isolation', 'true'],
+    [USERS, 'own_account', 'true'],
+    [USERS, 'own_account', `${PERSON.replace('user_id', 'id')} OR email LIKE '%.test'`],
     [USERS, 'tenant_members', 'true'],
     [USERS, 'tenant_members', `EXISTS (SELECT FROM ${MEMBERS})`],
   ].map(([name = '', which = '', using = '']): Red => ({
     name: `${which} on ${name} USING (${using})`,
     owner: `ALTER POLICY ${which} ON ${name} USING (${using})`,
-    expected: only('policy-exact', name),
+    expected: only('policy-exact', name).concat(
+      using === 'true'
+        ? only('runtime-role', which.startsWith('own_') ? 'app_auth' : 'app_runtime')
+        : [],
+    ),
   })),
   ...[TENANTS, USERS, MEMBERS].map((name): Red => ({
     name: `row-level security not forced on ${name}`,
     owner: `ALTER TABLE ${name} NO FORCE ROW LEVEL SECURITY`,
-    expected: only('rls-forced', name),
+    expected: [
+      ['rls-forced', name],
+      ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  })),
+  ...(['app_runtime', 'app_auth'] as const).map((role): Red => ({
+    name: `a new column of a global table that ${role} reads through a grant on the whole table`,
+    owner: `ALTER TABLE ${USERS} ADD COLUMN mfa_secret text; GRANT SELECT ON ${USERS} TO ${role}`,
+    expected: only('exact-privileges', USERS),
+  })),
+  // Of a tenant's rows, whoever they refer to: an action asks no policy and no privilege.
+  ...[
+    [
+      MEMBERS,
+      'membership_tenant_fkey',
+      '(tenant_id)',
+      TENANTS,
+      'ON UPDATE CASCADE ON DELETE CASCADE',
+    ],
+    [MEMBERS, 'membership_user_fkey', '(user_id)', USERS, 'ON DELETE CASCADE ON UPDATE CASCADE'],
+    ...[
+      'ON DELETE SET NULL (parent_id)',
+      'ON DELETE SET DEFAULT (parent_id)',
+      'ON DELETE CASCADE',
+      'ON UPDATE CASCADE',
+    ].map((action) => [
+      CHILD,
+      'leak_sample_child_parent_fkey',
+      '(tenant_id, parent_id)',
+      SAMPLE,
+      action,
+    ]),
+  ].map(([source = '', name = '', columns = '', target = '', action = '']): Red => ({
+    name: `${name} ${action}`,
+    owner: `ALTER TABLE ${source} DROP CONSTRAINT ${name}, ADD CONSTRAINT ${name}
+              FOREIGN KEY ${columns} REFERENCES ${target} ${action}`,
+    expected: only('fk-cascade', `${source}.${name}`),
   })),
   {
     name: 'a tenant root whose isolation column is not the whole key',
@@ -889,19 +955,45 @@ describe('green: tenant_id and foreign keys', () => {
     expect((await database.audit()).violations).toEqual([]);
   });
 
-  it.each([
-    'ON DELETE SET NULL (parent_id)',
-    'ON DELETE SET DEFAULT (parent_id)',
-    'ON DELETE CASCADE',
-    'ON DELETE CASCADE ON UPDATE CASCADE',
-    'ON DELETE RESTRICT ON UPDATE RESTRICT',
-  ])('a composite key with %s', async (action) => {
-    await database.owner.query(
-      `ALTER TABLE ${CHILD} ADD CONSTRAINT good FOREIGN KEY (tenant_id, parent_id)
-         REFERENCES ${SAMPLE} (tenant_id, id) ${action}`,
-    );
+  it('a column of a global table that no role is given', async () => {
+    await database.owner.query(`ALTER TABLE ${USERS} ADD COLUMN mfa_secret text`);
     expect((await database.audit()).violations).toEqual([]);
+    for (const client of Object.values(database.roleClients)) {
+      const query = client.query(`SELECT mfa_secret FROM ${USERS}`);
+      await expect(query).rejects.toMatchObject({ code: '42501' });
+    }
   });
+
+  it('an action that an entry names with its reason, and that one alone', async () => {
+    await database.owner.query(
+      `ALTER TABLE ${CHILD} ADD CONSTRAINT chain FOREIGN KEY (tenant_id, parent_id)
+         REFERENCES ${SAMPLE} (tenant_id, id) ON DELETE CASCADE`,
+    );
+    const allowed: AllowlistEntry = {
+      object: `${CHILD}.chain`,
+      exempts: ['fk-cascade'],
+      reason: 'the child is a part of its parent',
+    };
+    expect((await database.audit([...ALLOWLIST, allowed])).violations).toEqual([]);
+    await database.owner.query(
+      `ALTER TABLE ${CHILD} ADD CONSTRAINT second FOREIGN KEY (tenant_id, parent_id)
+         REFERENCES ${SAMPLE} (tenant_id, id) ON DELETE CASCADE`,
+    );
+    expect(pairs((await database.audit([...ALLOWLIST, allowed])).violations)).toEqual([
+      `fk-cascade ${CHILD}.second`,
+    ]);
+  });
+
+  it.each(['', 'ON DELETE RESTRICT ON UPDATE RESTRICT'])(
+    'a composite key with "%s"',
+    async (action) => {
+      await database.owner.query(
+        `ALTER TABLE ${CHILD} ADD CONSTRAINT good FOREIGN KEY (tenant_id, parent_id)
+         REFERENCES ${SAMPLE} (tenant_id, id) ${action}`,
+      );
+      expect((await database.audit()).violations).toEqual([]);
+    },
+  );
 
   it('no entry exempts a default or an action', async () => {
     await database.owner.query(`
@@ -1035,6 +1127,41 @@ const NOBODY = { app_runtime: [], app_auth: [] };
 /** What the default privileges give on a table of schema app. */
 const DML = { app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], app_auth: [] };
 
+/** A table that every tenant sees whole, with no privilege yet, and its entries. */
+const globalTable = (name: string) => `
+  CREATE TABLE ${name} (id uuid PRIMARY KEY, label text);
+  ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE ${name} FORCE ROW LEVEL SECURITY;
+  CREATE POLICY everyone ON ${name} TO app_runtime USING (true);
+  REVOKE ALL ON ${name} FROM app_runtime`;
+const globalEntries = (
+  object: string,
+  runtime: string[],
+  auth: string[] = [],
+): AllowlistEntry[] => [
+  {
+    object,
+    exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key'],
+    reason: 'test',
+    privileges: { app_runtime: runtime, app_auth: auth },
+    replacement: [
+      {
+        name: 'everyone',
+        roles: ['app_runtime'],
+        command: 'ALL',
+        permissive: true,
+        using: 'true',
+        check: null,
+      },
+    ],
+  },
+  {
+    object: `${object}.${object.replace('app.', '')}_pkey`,
+    exempts: ['tenant-unique'],
+    reason: 'test',
+  },
+];
+
 describe('the allowlist', () => {
   const audit = async (...entries: AllowlistEntry[]) =>
     pairs((await database.audit([...ALLOWLIST, ...entries])).violations);
@@ -1069,7 +1196,11 @@ describe('the allowlist', () => {
       ],
     });
     await database.owner.query(`ALTER TABLE ${SAMPLE} NO FORCE ROW LEVEL SECURITY`);
-    expect(await audit(stray)).toEqual([`rls-forced ${SAMPLE}`, `stale-allowlist ${SAMPLE}`]);
+    expect(await audit(stray)).toEqual([
+      `rls-forced ${SAMPLE}`,
+      'runtime-role app_runtime',
+      `stale-allowlist ${SAMPLE}`,
+    ]);
   });
 
   it('cannot exempt a grant: an entry that tries is rejected and suppresses nothing', async () => {
@@ -1089,26 +1220,15 @@ describe('the allowlist', () => {
        DROP POLICY tenant_isolation ON ${SAMPLE}`,
     );
     const open = entry(SAMPLE, ['policy-exact', 'rls-enabled'], { privileges: DML });
-    expect(await audit(open)).toEqual([`rls-forced ${SAMPLE}`]);
+    // Nor does it let the application start on a table without row-level security.
+    expect(await audit(open)).toEqual([`rls-forced ${SAMPLE}`, 'runtime-role app_runtime']);
   });
 
   const GLOBAL_TABLE = `
-    CREATE TABLE app.plan (id uuid PRIMARY KEY, label text);
-    REVOKE INSERT, UPDATE, DELETE ON app.plan FROM app_runtime;
+    ${globalTable('app.plan')};
+    GRANT SELECT (id, label) ON app.plan TO app_runtime;
     ALTER TABLE ${SAMPLE} ADD COLUMN plan_id uuid REFERENCES app.plan (id)`;
-  const GLOBAL_RULES: AllowlistEntry['exempts'] = [
-    'tenant-column',
-    'rls-enabled',
-    'rls-forced',
-    'policy-exact',
-    'tenant-index',
-    'tenant-primary-key',
-  ];
-  const READ_ONLY = { app_runtime: ['SELECT'], app_auth: [] };
-  const GLOBAL_ENTRIES = [
-    entry('app.plan', GLOBAL_RULES, { privileges: READ_ONLY }),
-    entry('app.plan.plan_pkey', ['tenant-unique']),
-  ];
+  const GLOBAL_ENTRIES = globalEntries('app.plan', ['SELECT(id,label)']);
 
   it('accepts a single-column foreign key to an allowlisted global table', async () => {
     await database.owner.query(GLOBAL_TABLE);
@@ -1253,6 +1373,7 @@ describe('the allowlist', () => {
     );
     expect(await audit(replaced((await printed('own_row'))[0] ?? ''))).toEqual([
       `policy-exact ${SAMPLE}`,
+      'runtime-role app_runtime',
     ]);
   });
 
@@ -1464,50 +1585,54 @@ describe('objects outside the schemas', () => {
 });
 
 describe('an allowlisted table', () => {
-  const lookup = (runtime: string[], auth: string[] = []): AllowlistEntry[] => [
-    {
-      object: 'app.lookup',
-      exempts: [
-        'tenant-column',
-        'rls-enabled',
-        'rls-forced',
-        'policy-exact',
-        'tenant-index',
-        'tenant-primary-key',
-      ],
-      reason: 'test',
-      privileges: { app_runtime: runtime, app_auth: auth },
-    },
-    { object: 'app.lookup.lookup_pkey', exempts: ['tenant-unique'], reason: 'test' },
-  ];
-  const LOOKUP = 'CREATE TABLE app.lookup (id uuid PRIMARY KEY, label text)';
+  const lookup = (...privileges: string[]) => globalEntries('app.lookup', privileges);
+  const LOOKUP = globalTable('app.lookup');
+  const READ = 'SELECT(id,label)';
 
   it('is not writable by every tenant just because it is listed', async () => {
-    await database.owner.query(LOOKUP);
-    expect(await found(...lookup(['SELECT']))).toEqual(['exact-privileges app.lookup']);
-    await database.owner.query('REVOKE INSERT, UPDATE, DELETE ON app.lookup FROM app_runtime');
-    expect(await found(...lookup(['SELECT']))).toEqual([]);
+    await database.owner.query(
+      `${LOOKUP}; GRANT SELECT (id, label), INSERT, UPDATE, DELETE ON app.lookup TO app_runtime`,
+    );
+    expect(await found(...lookup(READ))).toEqual(['exact-privileges app.lookup']);
+    await database.owner.query(`REVOKE INSERT, UPDATE, DELETE ON app.lookup FROM app_runtime`);
+    expect(await found(...lookup(READ))).toEqual([]);
   });
 
   it('may be written when the entry says so', async () => {
-    await database.owner.query(LOOKUP);
-    expect(await found(...lookup(DML.app_runtime))).toEqual([]);
+    await database.owner.query(
+      `${LOOKUP}; GRANT SELECT (id, label), INSERT (id, label), UPDATE (label), DELETE
+         ON app.lookup TO app_runtime`,
+    );
+    const written = ['INSERT(id,label)', 'UPDATE(label)', 'DELETE'];
+    expect(await found(...lookup(READ, ...written))).toEqual([]);
   });
 
   it('must hold what the entry lists, not less', async () => {
-    await database.owner.query(`${LOOKUP}; REVOKE ALL ON app.lookup FROM app_runtime`);
-    expect(await found(...lookup(['SELECT']))).toEqual(['exact-privileges app.lookup']);
+    await database.owner.query(LOOKUP);
+    expect(await found(...lookup(READ))).toEqual(['exact-privileges app.lookup']);
   });
 
   it('lists column privileges column by column', async () => {
     await database.owner.query(
-      `${LOOKUP}; REVOKE ALL ON app.lookup FROM app_runtime;
-       GRANT SELECT (label, id), UPDATE (label) ON app.lookup TO app_runtime`,
+      `${LOOKUP}; GRANT SELECT (label, id), UPDATE (label) ON app.lookup TO app_runtime`,
     );
-    expect(await found(...lookup(['SELECT(label, id)', 'UPDATE(label)']))).toEqual([]);
-    expect(await found(...lookup(['SELECT', 'UPDATE(label)']))).toEqual([
+    expect(await found(...lookup('SELECT(label, id)', 'UPDATE(label)'))).toEqual([]);
+    expect(await found(...lookup('SELECT(id)', 'UPDATE(label)'))).toEqual([
       'exact-privileges app.lookup',
     ]);
+  });
+
+  // The entry frees nothing, so that a column added later can never be open by default.
+  it.each(['SELECT', 'INSERT', 'UPDATE'])('may not be given %s as a whole', async (privilege) => {
+    await database.owner.query(`${LOOKUP}; GRANT ${privilege} ON app.lookup TO app_runtime`);
+    const [entry] = lookup(privilege);
+    const { violations } = await database.audit([...ALLOWLIST, ...lookup(privilege)]);
+    expect(violations).toContainEqual({
+      rule: 'stale-allowlist',
+      object: entry?.object,
+      detail: `${privilege} on a global table must list its columns`,
+    });
+    expect(pairs(violations)).toContain('tenant-column app.lookup');
   });
 
   it('gives app_auth only the columns its auth-grants entry names', async () => {
@@ -1576,7 +1701,12 @@ describe('an isolation column', () => {
     if (!root) throw new Error('no entry for the tenant root');
     const { isolation, ...global } = root;
     expect(isolation).toBe('id');
-    const { tenantTables, globalTables } = await database.audit([...rest, global]);
+    // As a global table it would have to list the columns.
+    const privileges = { app_runtime: ['SELECT(id)'], app_auth: [] };
+    const { tenantTables, globalTables } = await database.audit([
+      ...rest,
+      { ...global, privileges },
+    ]);
     expect(tenantTables).toHaveLength(TABLES.length - 1);
     expect(globalTables.map(({ name }) => name)).toContain('tenant');
   });
@@ -1619,7 +1749,11 @@ describe('replacement policies', () => {
       reason: 'test',
       privileges: DML,
     };
-    expect(await found(bare)).toEqual([`policy-exact ${SAMPLE}`, `stale-allowlist ${SAMPLE}`]);
+    expect(await found(bare)).toEqual([
+      `policy-exact ${SAMPLE}`,
+      'runtime-role app_runtime',
+      `stale-allowlist ${SAMPLE}`,
+    ]);
   });
 
   it('accepts exactly the listed set of two', async () => {

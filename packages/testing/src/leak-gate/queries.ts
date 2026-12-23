@@ -92,6 +92,8 @@ export interface Index {
 
 export interface ForeignKey {
   schema: string;
+  /** The table it is on. */
+  source: string;
   targetSchema: string;
   target: string;
   key: string;
@@ -101,6 +103,8 @@ export interface ForeignKey {
   validated: boolean;
   /** `ON DELETE` or `ON UPDATE` sets `tenant_id` to its default or to NULL. */
   setsTenant: boolean;
+  /** The actions, where they are more than a refusal: `ON DELETE CASCADE`, for one. */
+  actions: string[];
 }
 
 export interface Routine {
@@ -239,7 +243,7 @@ const QUERIES = {
     JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE ${USER_SCHEMA}`,
   foreignKeys: `
-    SELECT n.nspname::text AS schema, tn.nspname::text AS "targetSchema",
+    SELECT n.nspname::text AS schema, ${RELATION} AS source, tn.nspname::text AS "targetSchema",
            format('%I.%I', tn.nspname, t.relname) AS target,
            format('%I.%I.%I', n.nspname, c.relname, k.conname) AS key,
            k.conenforced AS enforced, k.convalidated AS validated,
@@ -249,6 +253,10 @@ const QUERIES = {
                 = ANY (coalesce(nullif(k.confdelsetcols, '{}'), k.conkey)))
              OR (k.confupdtype IN ('n', 'd') AND ${TENANT_ATTRIBUTE('c.oid')} = ANY (k.conkey)),
              false) AS "setsTenant",
+           ARRAY(SELECT format('ON %s %s', a.event, CASE a.action WHEN 'c' THEN 'CASCADE'
+                               WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' END)
+                 FROM (VALUES ('DELETE', k.confdeltype), ('UPDATE', k.confupdtype)) a(event, action)
+                 WHERE a.action NOT IN ('a', 'r')) AS actions,
            (SELECT a.attname::text FROM unnest(k.conkey, k.confkey) u(source, target)
             JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = u.target
             WHERE u.source = ${TENANT_ATTRIBUTE('c.oid')}) AS "tenantTarget"

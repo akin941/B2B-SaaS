@@ -19,6 +19,8 @@ export interface ConnectionOptions {
   readonly allowedRoleSettings: readonly string[];
   /** What the role must execute, and nothing else. */
   readonly functions: readonly string[];
+  /** Policies that let every row through on purpose. */
+  readonly openPolicies: readonly string[];
 }
 
 /** For opening a connection, and for waiting until one of the pool is free. */
@@ -81,8 +83,8 @@ export class Connections {
       return client;
     }
     try {
-      const { allowedRoleSettings, functions } = this.#options;
-      await checkConnection(client, allowedRoleSettings, functions);
+      const { allowedRoleSettings, functions, openPolicies } = this.#options;
+      await checkConnection(client, allowedRoleSettings, functions, openPolicies);
       this.#checkedAt.set(client, now);
       return client;
     } catch (error) {

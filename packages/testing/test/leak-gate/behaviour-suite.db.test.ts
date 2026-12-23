@@ -151,7 +151,9 @@ describe('the tenant root', () => {
     expect(await run({ acrossTenants: [] })).toEqual(['shared-key']);
     // Said of a column that is not.
     expect(await run({ acrossTenants: ['slug', 'name'] })).toEqual(['shared-key']);
-    expect(await run({ denied: [] })).toEqual(['own-row']);
+    expect(await run({ denied: ['MOVE'] })).toEqual(['own-row']);
+    // A row that cannot be moved for lack of the privilege is said to be so.
+    expect(await run({ denied: ['DELETE'] })).toEqual(['tenant-move']);
   });
 
   it('has a factory that leaves out the column the suite sets', async () => {
@@ -270,6 +272,15 @@ describe('the suites of the shared tables', () => {
     }).toThrow('Two pre-login factories');
   });
 
+  it('need to know what app_auth may change of a person', async () => {
+    const factory = globalFactories.get(GLOBAL);
+    if (!factory) throw new Error('no factory');
+    const { change, ...silent } = factory;
+    expect(change).toBeDefined();
+    const findings = await run({ globalFactories: new Map([[GLOBAL, silent]]) });
+    expect(findings.join()).toContain('the factory must say what');
+  });
+
   it('refuse a table on which the allowlist lets a role do more than they try', async () => {
     const { globals, tables } = await copy.shared();
     const writable = globals.map((ref) => ({
@@ -302,7 +313,7 @@ describe('an append-only table', () => {
       expect(await run(denied)).toContain('own-row');
       await other.owner.query(`REVOKE UPDATE, DELETE ON ${SAMPLE} FROM app_runtime`);
       expect(await run(denied)).toEqual([]);
-      expect(await run(always(row))).toEqual(['own-row']);
+      expect(await run(always(row))).toEqual(['own-row', 'tenant-move']);
 
       // The rest is still checked.
       await other.owner.query(`ALTER TABLE ${SAMPLE} DISABLE ROW LEVEL SECURITY`);

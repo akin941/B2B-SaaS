@@ -273,6 +273,19 @@ preLogin.push({
   allowed: true,
   file: add('packages/platform/src/open.db.test.ts', PRE_LOGIN[0]?.[1] ?? ''),
 });
+const CASE = "export const f = (s: string) => s.toLocaleLowerCase('en');\n";
+const localeCase = [
+  add('packages/identity/src/case.ts', CASE),
+  add('packages/identity/src/upper.ts', CASE.replace('Lower', 'Upper')),
+  add(
+    'packages/identity/src/taken.ts',
+    "const { toLocaleLowerCase: f } = 'x';\nexport const g = f;\n",
+  ),
+];
+const plainCase = add(
+  'packages/identity/src/plain.ts',
+  CASE.replace("toLocaleLowerCase('en')", 'toLowerCase()'),
+);
 const testedSetting = add('packages/platform/src/setting.test.ts', CONTEXT[0]?.[1] ?? '');
 const ownFiles = [
   add('packages/db/src/own.ts', DRIVER.map(([, , code]) => code)[0] ?? ''),
@@ -312,6 +325,12 @@ describe('the tenant gate', () => {
       expect(found?.includes(SYNTAX)).toBe(!allowed);
     },
   );
+
+  // On a Turkish system it would make another address of the same letters.
+  it.each(localeCase)('rejects a change of case that follows the locale: %s', (file) => {
+    expect(messages.get(file)).toContain('no-restricted-properties');
+    expect(messages.get(plainCase)).not.toContain('no-restricted-properties');
+  });
 
   it('applies to the tests of a module and to CommonJS', () => {
     expect(messages.get(testedSetting)).toContain(SYNTAX);

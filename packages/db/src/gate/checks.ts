@@ -91,18 +91,29 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
   }
 }
 
+/** Tables and policies are the migrations': the bootstrap file does not touch them. */
+const TABLE_DRIFT: readonly RoleViolation['property'][] = [
+  'rls-disabled',
+  'rls-not-forced',
+  'open-policy',
+];
+
 /** A database made before the bootstrap file was changed, or without it, or changed by hand. */
 const remedy = ({ violations }: RuntimeRoleError): string =>
-  violations.every(curedByBootstrap)
-    ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
-      'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
-    : '';
+  violations.some(({ property }) => TABLE_DRIFT.includes(property))
+    ? '. Apply the missing migrations, or restore the tables and policies to what the migrations ' +
+      'state: database.sql does not repair tables and policies.'
+    : violations.every(curedByBootstrap)
+      ? '. Apply infra/compose/initdb/per-database/database.sql to this database as a superuser, ' +
+        'with `psql --single-transaction --set ON_ERROR_STOP=1 --file <file>`, or run `pnpm db:reset` for a local one.'
+      : '';
 
 /** Outside of any transaction, on a connection that is about to be used. */
 export async function checkConnection(
   client: CheckClient,
   allowedRoleSettings: readonly string[],
   functions: readonly string[],
+  openPolicies: readonly string[],
 ): Promise<void> {
   try {
     const { rows } = await client.query(STATE, []);
@@ -123,7 +134,7 @@ export async function checkConnection(
         'a new connection already has a tenant, an actor or a user',
       );
     }
-    await assertRuntimeRole(client, allowedRoleSettings, functions);
+    await assertRuntimeRole(client, allowedRoleSettings, functions, openPolicies);
   } catch (error) {
     if (error instanceof RuntimeRoleError) {
       throw new DbCheckError('role', `${error.message}${remedy(error)}`, error);

@@ -121,6 +121,8 @@ export interface Opening {
 export interface Kind {
   /** What its role executes outside `pg_catalog`: all of it and nothing else. */
   readonly functions: readonly string[];
+  /** The policies of its role that let every row through on purpose. */
+  readonly openPolicies: readonly string[];
   readonly searchPath: string;
   readonly poolSize: number;
   /** For nobody that exists: only whether the database opens as asked. */
@@ -208,7 +210,10 @@ export class Runner {
    */
   static async start(config: DbConfig, kind: Kind): Promise<Runner> {
     const { connection, limits } = checkedConfig(config, kind.poolSize);
-    const connections = new Connections({ ...connection, functions: kind.functions });
+    const connections = new Connections({
+      ...connection,
+      ...{ functions: kind.functions, openPolicies: kind.openPolicies },
+    });
     const runner = new Runner(connections, limits, kind.searchPath);
     watchUnawaited(inFailedTransaction);
     try {

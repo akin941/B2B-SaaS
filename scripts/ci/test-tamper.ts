@@ -40,8 +40,12 @@ const TEST_SUPPORT = /(^|\/)(__tests__|tests?)\/|(^|\/)vitest\.setup\./;
 const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 const GATE_CODE = /^scripts\/ci\//;
 const WORKFLOW = /^\.github\/.*\.ya?ml$/;
-/** The catalog leak gate lives with the test code; its allowlist and minimum count like a gate's. */
-const LEAK_GATE = /^packages\/testing\/(src|test)\/leak-gate\//;
+/**
+ * The catalog leak gate lives with the test code; its allowlist and minimum count like a gate's.
+ * Its dealing of the mutation cases and the database-free tests of it live beside it.
+ */
+const LEAK_GATE =
+  /^packages\/testing\/((src|test)\/leak-gate\/|test\/(shard|shard\.test|discovery\.test)\.ts$)/;
 const ALLOWLIST =
   /^(scripts\/ci|packages\/testing\/src\/leak-gate)\/.*(allowlist|allowed|exception)[^/]*$/i;
 const THRESHOLD_FILE = /threshold[^/]*\.(json|ya?ml)$/i;

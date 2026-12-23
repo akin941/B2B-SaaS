@@ -69,17 +69,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The self-tests run the gates on this repository, which refuse a shallow clone.
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # The packages' tests; the root self-tests are ci-selftest's.
       - id: tests
-        run: bash scripts/ci/gate.sh test
+        run: bash scripts/ci/gate.sh test-packages
 
+  # The root self-tests, one job per shard of scripts/ci/suite-shards.ts.
   ci-selftest:
     name: ci-selftest
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [scans, gates]
+    env:
+      SELFTEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +94,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: pnpm run test:root
+      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"
 
   secret-scan:
     name: secret-scan
@@ -147,8 +154,14 @@ jobs:
     name: db-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One job per shard of scripts/ci/suite-shards.ts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [db-package, other-suites]
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

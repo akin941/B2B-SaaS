@@ -3,8 +3,8 @@ import { discoverMigrations, findMigrationRoots } from '@aibos/db/migrate';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const repository = resolve(import.meta.dirname, '../../../..');
-const sampleRoot = resolve(import.meta.dirname, '../../fixtures/migrations');
+const repository = resolve(import.meta.dirname, '../../..');
+const sampleRoot = resolve(import.meta.dirname, '../fixtures/migrations');
 
 describe('sample migrations', () => {
   it('exist, so that the check below means something', async () => {

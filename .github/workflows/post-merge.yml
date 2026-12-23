@@ -57,8 +57,14 @@ jobs:
     name: db-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # One job per shard of scripts/ci/suite-shards.ts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [db-package, other-suites]
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

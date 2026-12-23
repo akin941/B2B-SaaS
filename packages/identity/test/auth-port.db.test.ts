@@ -130,6 +130,98 @@ describe('Better Auth behind the port', () => {
     expect(clearCookies.some((cookie) => cookie.startsWith('__Host-session=;'))).toBe(true);
   });
 
+  describe('the cookie header', () => {
+    /** Everything that `trim` removes and RFC 6265 does not: a browser keeps it in a name. */
+    const BLANKS = [
+      ...['\n', '\v', '\f', '\r', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F', '\u205F'],
+      ...[
+        '\u3000',
+        '\uFEFF',
+        ...Array.from({ length: 11 }, (_, i) => String.fromCharCode(0x2000 + i)),
+      ],
+    ];
+    const two = async (own = accounts) => {
+      const [victim, attacker] = [await person(own), await person(own)];
+      return [
+        await signedIn(victim.email, victim.password, own),
+        await signedIn(attacker.email, attacker.password, own),
+      ] as const;
+    };
+    /** `[blank, name, value]` of a header that names one cookie. */
+    const split = (cookie: string) => {
+      const at = cookie.indexOf('=');
+      return [cookie.slice(0, at), cookie.slice(at + 1)] as const;
+    };
+
+    it.each([
+      ['https', {}],
+      ['loopback', { origin: 'http://localhost:3000', allowInsecureLoopback: true }],
+    ])('has the session under one exact name: %s', async (_, change) => {
+      expect(BLANKS.every((blank) => blank.trim() === '')).toBe(true);
+      const own = { ...accounts, auth: await openPort(accounts.db, change) };
+      const [victim, attacker] = await two(own);
+      const [name, planted] = split(attacker.cookie);
+      const verify = (header: string) => own.auth.verifySession(header);
+      const variants = [
+        ...BLANKS.flatMap((blank) => [`${blank}${name}`, `${name}${blank}`]),
+        ...[name.toUpperCase(), name.replace('__Host', '__host'), `${name}x`, `x${name}`],
+        ...[`"${name}"`, encodeURIComponent(`\u00A0${name}`), `__Secure-${name}`, `${name} `],
+      ].filter((variant) => variant !== name);
+      for (const variant of variants) {
+        const forged = `${variant}=${planted}`;
+        // First, as a cookie with a longer path is sent; and last; and alone.
+        for (const header of [`${forged}; ${victim.cookie}`, `${victim.cookie}; ${forged}`]) {
+          expect(await verify(header), JSON.stringify(variant)).toEqual(victim.session);
+        }
+        expect(await verify(forged), JSON.stringify(variant)).toBeNull();
+      }
+      // Blanks that do belong to the header are none of the name.
+      for (const header of [`a=b;\t ${victim.cookie} \t;c=d`, `;; ${victim.cookie};`]) {
+        expect(await verify(header)).toEqual(victim.session);
+      }
+    });
+
+    it('says nothing when it has the name twice, and signing out ends every one that lives', async () => {
+      const [victim, attacker] = await two();
+      const [name] = split(victim.cookie);
+      const dead = `${name}=dead.value`;
+      for (const header of [
+        ...[`${attacker.cookie}; ${victim.cookie}`, `${victim.cookie}; ${attacker.cookie}`],
+        ...[`${dead}; ${victim.cookie}`, `${victim.cookie}; ${dead}`, `${name}=; ${victim.cookie}`],
+        `${victim.cookie}; ${victim.cookie}`,
+      ]) {
+        expect(await accounts.auth.verifySession(header)).toBeNull();
+      }
+      const { ended } = await accounts.auth.signOut(
+        `${dead}; ${attacker.cookie}; ${victim.cookie}`,
+      );
+      expect(ended).toBe(true);
+      for (const { cookie } of [victim, attacker]) {
+        expect(await accounts.auth.verifySession(cookie)).toBeNull();
+      }
+    });
+
+    it('takes a value of the letters a cookie can have, and no other', async () => {
+      const [{ cookie, session }] = await two();
+      for (const wrong of [...BLANKS, '"', ' x', ',', '\\', '\u0000', 'ş']) {
+        expect(await accounts.auth.verifySession(`${cookie}${wrong}`), wrong).toBeNull();
+      }
+      const [name, value] = split(cookie);
+      expect(await accounts.auth.verifySession(`${name}="${value}"`)).toBeNull();
+      expect(await accounts.auth.verifySession(cookie)).toEqual(session);
+    });
+
+    it('may be long, and is read once', async () => {
+      const [{ cookie, session }] = await two();
+      const long = `${'a=b; '.repeat(200_000)}${cookie}${';'.repeat(200_000)}`;
+      const started = performance.now();
+      expect(await accounts.auth.verifySession(long)).toEqual(session);
+      expect(await accounts.auth.verifySession(`${cookie}${'x'.repeat(1_000_000)}`)).toBeNull();
+      expect(await accounts.auth.verifySession('='.repeat(1_000_000))).toBeNull();
+      expect(performance.now() - started).toBeLessThan(5_000);
+    });
+  });
+
   it('is not Secure on a loopback origin that was allowed, and works the same', async () => {
     for (const origin of ['http://localhost:3000', 'http://127.0.0.1:3000', 'http://[::1]:3000']) {
       const auth = await openPort(accounts.db, { origin, allowInsecureLoopback: true });

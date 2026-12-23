@@ -8,6 +8,10 @@ import { gateAdapter } from './database.ts';
 /** Longer than the library's 8: there is no second factor yet. */
 export const PASSWORD_LENGTH = { min: 12, max: 128 } as const;
 
+/** The browser itself refuses a cookie of the first name that is not for this very host. */
+export const sessionCookieName = (secureCookies: boolean): string =>
+  secureCookies ? '__Host-session' : 'session';
+
 export interface LibraryConfig {
   readonly db: AuthDb;
   readonly secret: string;
@@ -56,7 +60,7 @@ export const libraryOptions = (config: LibraryConfig) =>
       // Of the cookies it only ever clears: the browser need not know what we use.
       cookiePrefix: 'auth',
       cookies: {
-        session_token: { name: config.secureCookies ? '__Host-session' : 'session' },
+        session_token: { name: sessionCookieName(config.secureCookies) },
       },
       defaultCookieAttributes: {
         httpOnly: true,

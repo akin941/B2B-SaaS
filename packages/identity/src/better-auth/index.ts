@@ -18,8 +18,9 @@ import {
   type SuccessLimits,
 } from '../rate-limit.ts';
 import { findUserByIdentity, parseEmail } from '../users.ts';
+import { cookiesNamed } from './cookie-header.ts';
 import { endOldestSessions } from './database.ts';
-import { createLibrary, PASSWORD_LENGTH } from './library.ts';
+import { createLibrary, PASSWORD_LENGTH, sessionCookieName } from './library.ts';
 
 /** Who says so: stored with every person who signs in this way, so it never changes. */
 export const LOCAL_ISSUER = 'local';
@@ -46,15 +47,6 @@ const original = (error: unknown): unknown =>
 /** What a browser would send back. */
 const asCookieHeader = (setCookies: readonly string[]) =>
   setCookies.map((cookie) => cookie.split(';', 1)[0]).join('; ');
-
-function headersWith(cookie: string): Headers | undefined {
-  try {
-    return new Headers({ cookie });
-  } catch {
-    // Characters that no header can carry.
-    return undefined;
-  }
-}
 
 /** @throws AuthConfigError */
 export async function createBetterAuthPort(
@@ -111,10 +103,15 @@ export async function createBetterAuthPort(
   });
   const { internalAdapter: store, adapter } = await library.$context;
 
-  /** The session of a cookie that the library accepts; whose it is has not been asked yet. */
-  async function sessionOf(cookieHeader: string | undefined) {
-    const headers = typeof cookieHeader === 'string' ? headersWith(cookieHeader) : undefined;
-    if (!headers) return null;
+  const named = (cookieHeader: string | undefined) =>
+    typeof cookieHeader === 'string'
+      ? cookiesNamed(cookieHeader, sessionCookieName(secureCookies))
+      : [];
+
+  /** The session of ONE cookie, if the library accepts it; whose it is has not been asked yet. */
+  async function sessionOf(cookie: string | undefined) {
+    if (cookie === undefined) return null;
+    const headers = new Headers({ cookie });
     const found = await library.api.getSession({ headers }).catch((error: unknown) => {
       throw original(error);
     });
@@ -122,7 +119,9 @@ export async function createBetterAuthPort(
   }
 
   async function verifySession(cookieHeader: string | undefined): Promise<VerifiedSession | null> {
-    const session = await sessionOf(cookieHeader);
+    // The name twice: one of them is not ours, and nothing says which. So nobody is signed in.
+    const [cookie, ...more] = named(cookieHeader);
+    const session = more.length === 0 ? await sessionOf(cookie) : null;
     if (!session) return null;
     const unused = Date.now() - session.updatedAt.getTime();
     if (unused >= idleTimeoutMs) {
@@ -255,9 +254,13 @@ export async function createBetterAuthPort(
     verifySession,
 
     async signOut(cookieHeader) {
-      const session = await sessionOf(cookieHeader);
-      // Not left to the library: it keeps a failure to itself and clears the cookie.
-      const ended = await discard(session?.token);
+      let ended = false;
+      // Every one that lives, should there be several: "signed out" is then true of each of them.
+      for (const cookie of new Set(named(cookieHeader))) {
+        const session = await sessionOf(cookie);
+        // Not left to the library: it keeps a failure to itself and clears the cookie.
+        if (await discard(session?.token)) ended = true;
+      }
       const { headers } = await library.api.signOut({
         headers: new Headers(),
         returnHeaders: true,

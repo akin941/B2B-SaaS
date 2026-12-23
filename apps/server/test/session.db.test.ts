@@ -27,6 +27,7 @@ import { createBetterAuthPort } from '@aibos/identity/better-auth';
 import { defineRoute } from '@aibos/registry';
 import { findForeignCanaries, seedDatabase, type TwoTenantFixture } from '@aibos/testing';
 import { createHash, randomBytes } from 'node:crypto';
+import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { sessionParts } from '../src/api.ts';
@@ -694,6 +695,70 @@ describe('a request from elsewhere', () => {
     expect(events).toEqual([]);
     expect([await activeRows(email), await sessionRows(email)]).toEqual(before);
     expect((await send({ origin: ORIGIN })).statusCode).toBe(200);
+  });
+});
+
+describe('a cookie that a sister site has planted', () => {
+  /** Bytes as they are: `inject` would not send what a browser does. */
+  const raw = (port: number, method: string, path: string, cookies: string[]) =>
+    new Promise<{ status: number; head: string; body: string }>((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      const socket = connect(port, '127.0.0.1', () => {
+        const lines = [
+          ...[`${method} ${path} HTTP/1.1`, 'Host: app.example.test', `Origin: ${ORIGIN}`],
+          ...cookies.map((cookie) => `Cookie: ${cookie}`),
+          ...['Connection: close', '', ''],
+        ];
+        socket.write(Buffer.from(lines.join('\r\n'), 'latin1'));
+      });
+      socket.on('data', (data: Buffer) => chunks.push(data));
+      socket.on('error', reject);
+      socket.on('close', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        const [head = '', body = ''] = text.split('\r\n\r\n');
+        resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1]), head, body });
+      });
+    });
+
+  it('is not the session of the victim, whose own is the one that is read and ended', async () => {
+    const listening = serve();
+    const port = await listening.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const { email } = await newcomer('acme_demo');
+      const [victim, attacker] = [await signedIn(email), await signedIn(BOREA)];
+      for (const planted of [`\xA0${attacker.cookie}`, '\xA0__Host-session=dead.value']) {
+        // In one header, first as a longer path is; and in a header of its own.
+        for (const cookies of [[`${planted}; ${victim.cookie}`], [planted, victim.cookie]]) {
+          const read = await raw(port, 'GET', '/api/v1/session', cookies);
+          expect(read.status).toBe(200);
+          expect(read.body).toContain(email);
+          expect(read.body).not.toContain(BOREA);
+        }
+        expect((await raw(port, 'GET', '/api/v1/session', [planted])).status).toBe(401);
+      }
+      // The name itself twice: nobody is signed in, and nobody is told that they are signed out.
+      for (const method of ['GET', 'DELETE']) {
+        const both = await raw(port, method, '/api/v1/session', [
+          `${attacker.cookie}; ${victim.cookie}`,
+        ]);
+        expect(both.status).toBe(401);
+        expect(both.head.toLowerCase()).not.toContain('set-cookie');
+      }
+      for (const browser of [victim, attacker]) {
+        expect((await browser.ask('/api/v1/session')).statusCode).toBe(200);
+      }
+      const out = await raw(port, 'DELETE', '/api/v1/session', [
+        `\xA0${attacker.cookie}; ${victim.cookie}`,
+      ]);
+      expect(out.status).toBe(200);
+      expect((await victim.ask('/api/v1/session')).statusCode).toBe(401);
+      expect((await attacker.ask('/api/v1/session')).statusCode).toBe(200);
+      // Longer than Node reads.
+      const long = `${'a=b; '.repeat(10_000)}${attacker.cookie}`;
+      expect((await raw(port, 'GET', '/api/v1/session', [long])).status).toBe(431);
+    } finally {
+      await listening.close();
+    }
   });
 });
 

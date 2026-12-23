@@ -25,7 +25,7 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 | PR koşumu (`ci.yml`, 21 iş) | 7 dk 57 s (en uzun iş 328 s) | yaklaşık 3 dk |
 | dal push'u (`branch-push.yml`) | 38 s | yok |
 
-Bu koşum hızlanmayı henüz göstermez: aynı anda `next`'e yapılan bir birleşme, eski düzenle iki tam koşum daha başlatmıştı ve işler yine onlarla yarıştı. Kazanç koşu sayısındadır: bir PR gönderimi ve bir birleşme artık ikişer değil birer tam koşum başlatır.
+İlk koşum hızlanmayı göstermedi: aynı anda `next`'e yapılan bir birleşme eski düzenle iki tam koşum daha başlatmıştı. Araya başka koşum girmeyen ikinci PR koşumu **6 dk 8 s** sürdü (en uzun iş 349 s, kuyruk yok); yeni düzenin ilk birleşme sonrası koşumu 7 dk 20 s.
 
 ## Branch protection'ın isteyeceği durum kontrolleri
 

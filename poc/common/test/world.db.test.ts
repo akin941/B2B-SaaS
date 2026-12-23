@@ -13,6 +13,7 @@ import {
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pocContext, roleProfiles } from '../src/context.ts';
+import { createPocSink } from '../src/seed.ts';
 import { TABLES, type PocTables } from '../src/tables.ts';
 import { createPocWorld, databasesOf, type PocWorld } from '../src/world.ts';
 
@@ -221,6 +222,44 @@ describe('seeding', () => {
     });
     console.log('rows per entity and tenant', JSON.stringify(counts));
     expect(counts).toEqual(expected);
+  });
+});
+
+describe('the seeding sink', () => {
+  const B = 'borea_demo';
+  const rowOf = (tenant: 'acme_demo' | 'borea_demo', key: string) => ({
+    id: newId(),
+    tenantId: tenantId(tenant),
+    key,
+    name: 'x',
+    inverseName: 'x',
+    description: 'x',
+    hierarchical: false,
+  });
+  const unchanged = async () => {
+    expect(await world.snapshot('acme_demo')).toEqual(seeded.acme);
+    expect(await world.snapshot(B)).toEqual(seeded.borea);
+  };
+  const insert = (entity: 'tenant' | 'relationshipType', rows: readonly object[]) =>
+    createPocSink(world.db).insert(entity, tenantId('acme_demo'), rows);
+
+  it("leaves a row's own tenant to the database, which refuses another one", async () => {
+    await expect(insert('relationshipType', [rowOf(B, 'planted')])).rejects.toThrow(
+      /row-level security/,
+    );
+    const tenant = world.fixture.tenants.find((t) => t.key === B);
+    await expect(insert('tenant', [{ ...tenant }])).rejects.toThrow(/row-level security/);
+    await unchanged();
+  });
+
+  it.each<[string, () => object]>([
+    ['a key more', () => ({ ...rowOf('acme_demo', 'second'), surplus: 'lost' })],
+    ['a key less', () => ({ id: newId(), tenantId: tenantId('acme_demo') })],
+  ])('refuses a row with %s than the first, and inserts none', async (_, second) => {
+    await expect(
+      insert('relationshipType', [rowOf('acme_demo', 'first'), second()]),
+    ).rejects.toThrow('same keys');
+    await unchanged();
   });
 });
 

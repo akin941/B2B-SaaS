@@ -37,6 +37,22 @@ export interface PocDatabases {
   readonly current: ScratchDb;
 }
 
+/** SQLSTATE of `CREATE DATABASE … TEMPLATE` when the template does not exist. */
+const UNDEFINED_DATABASE = '3D000';
+
+/** Every step, also after one has failed; the first failure is the one reported. */
+async function all(...steps: (() => Promise<void>)[]): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
+}
+
 const databases = new WeakMap<PocWorld, () => PocDatabases>();
 
 export function databasesOf(world: PocWorld): PocDatabases {
@@ -82,20 +98,30 @@ export async function createPocWorld(): Promise<PocWorld> {
   const copy = async (): Promise<ScratchDb> => {
     try {
       return await createScratchDatabase({ template });
-    } catch {
+    } catch (error) {
       // The sweep of scratch databases drops one that is over an hour old and unused, as a
-      // template is: seed it again. Any other cause fails a second time, below.
-      await template.drop();
+      // template is: seed it again. Every other failure is the caller's to see.
+      if ((error as { code?: unknown }).code !== UNDEFINED_DATABASE) throw error;
       template = await seededTemplate(fixture, documents);
       return createScratchDatabase({ template });
+    }
+  };
+
+  /** A fresh copy and the Db on it, or neither. */
+  const openCopy = async (): Promise<{ current: ScratchDb; db: Db }> => {
+    const current = await copy();
+    try {
+      return { current, db: await openDb(current.name, 'pooler') };
+    } catch (error) {
+      await current.drop().catch(() => undefined);
+      throw error;
     }
   };
 
   let current: ScratchDb;
   let db: Db;
   try {
-    current = await copy();
-    db = await openDb(current.name, 'pooler');
+    ({ current, db } = await openCopy());
   } catch (error) {
     await template.drop().catch(() => undefined);
     throw error;
@@ -118,16 +144,21 @@ export async function createPocWorld(): Promise<PocWorld> {
       return db.withTenantTx(context, (tx) => readSnapshot(tx, tenantKey));
     },
     async reset() {
-      await db.close();
-      const used = current;
-      current = await copy();
-      db = await openDb(current.name, 'pooler');
-      await used.drop();
+      // The new one first: if it cannot be made, the world stays as it is.
+      const next = await openCopy();
+      const used = { current, db };
+      ({ current, db } = next);
+      await all(
+        () => used.db.close(),
+        () => used.current.drop(),
+      );
     },
     async close() {
-      await db.close();
-      await current.drop();
-      await template.drop();
+      await all(
+        () => db.close(),
+        () => current.drop(),
+        () => template.drop(),
+      );
     },
   };
   databases.set(world, () => ({ template, current }));

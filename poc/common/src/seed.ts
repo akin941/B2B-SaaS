@@ -28,6 +28,10 @@ const column = ([name, value]: [string, unknown]): [string, unknown] => [
 async function insertRows(tx: TenantTx, entity: StateEntity, rows: readonly Values[]) {
   if (rows.length === 0) return;
   const columns = Object.keys(rows[0] ?? {});
+  // The columns are those of the first row: a key another row adds would be left out unseen.
+  const alike = (row: Values) =>
+    Object.keys(row).length === columns.length && columns.every((name) => name in row);
+  if (!rows.every(alike)) throw new Error(`'${entity}' rows do not all have the same keys`);
   const tuples = rows.map((row) => sql`(${sql.join(columns.map((name) => row[name]))})`);
   await sql`INSERT INTO ${sql.table(TABLES[entity])}
     (${sql.join(columns.map((name) => sql.ref(name)))}) VALUES ${sql.join(tuples)}`.execute(tx);
@@ -49,15 +53,26 @@ export function createPocSink(db: Db): FixtureSink & DocumentSink {
         actor: { type: 'system', name: 'poc-seed' },
         requestId: newId(),
       });
-      const values = (row: object): Values => ({
-        ...Object.fromEntries(Object.entries(row).map(column)),
-        // The tenant row itself carries no `tenantId`: it is the tenant.
+      const columnsOf = (row: object): Values =>
+        Object.fromEntries(Object.entries(row).map(column));
+      // A row keeps its own tenant, so that row-level security refuses one of another tenant.
+      // A tenant row is its own tenant; a user has none and belongs to the context's.
+      const values = (row: object): Values =>
+        entity === 'tenant'
+          ? { ...columnsOf(row), tenant_id: (row as { id: string }).id }
+          : columnsOf(row);
+      const userValues = (user: FixtureUser): Values => ({
+        ...columnsOf(user),
         tenant_id: tenantId,
       });
       await db.withTenantTx(context, async (tx) => {
         if (entity === 'membership') {
           const members = new Set((rows as readonly { userId: string }[]).map((m) => m.userId));
-          await insertRows(tx, 'user', users.filter((user) => members.has(user.id)).map(values));
+          await insertRows(
+            tx,
+            'user',
+            users.filter((user) => members.has(user.id)).map(userValues),
+          );
         }
         await insertRows(tx, entity, rows.map(values));
       });

@@ -6,6 +6,7 @@ import {
   connectionFailure,
   DbCheckError,
   probeSessionIsolation,
+  type CheckClient,
 } from './checks.ts';
 
 export interface ConnectionOptions {
@@ -20,9 +21,24 @@ export interface ConnectionOptions {
 }
 
 /** For opening a connection, and for waiting until one of the pool is free. */
-const TIMEOUT_MS = 10_000;
+export const TIMEOUT_MS = 10_000;
+
+/** For each statement of the role check: a connection that has gone silent never answers. */
+const CHECK_TIMEOUT_MS = 5_000;
 
 const ignore = (): void => undefined;
+
+/** The checks' statements, each with the driver's own time limit. */
+const bounded = (client: pg.PoolClient): CheckClient => ({
+  query: (text, values) => {
+    const query: pg.QueryConfig & { query_timeout: number } = {
+      text,
+      values,
+      query_timeout: CHECK_TIMEOUT_MS,
+    };
+    return client.query(query);
+  },
+});
 
 export class Connections {
   readonly #pool: pg.Pool;
@@ -79,7 +95,7 @@ export class Connections {
       return client;
     }
     try {
-      await checkConnection(client, this.#options.allowedRoleSettings);
+      await checkConnection(bounded(client), this.#options.allowedRoleSettings);
       this.#checkedAt.set(client, now);
       return client;
     } catch (error) {

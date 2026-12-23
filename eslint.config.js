@@ -22,6 +22,15 @@ const SELECTORS = [
   // Another name for the global object would hide a member from the selectors above.
   "VariableDeclarator[id.type='Identifier'][init.name=/^(globalThis|self|window)$/]",
 ];
+// A server of its own would be one without the guard: packages/registry/README.md.
+const SERVER =
+  'Only apps/server/src/http/server.ts makes a server: declare a route with defineRoute.';
+const SERVER_MODULE = String.raw`/^(fastify(\/.*)?|(node:)?(http|https|http2|net|tls))$/`;
+const SERVER_SELECTORS = [
+  `ImportExpression[source.value=${SERVER_MODULE}]`,
+  `CallExpression[callee.name='require'][arguments.0.value=${SERVER_MODULE}]`,
+];
+
 // In CommonJS `require` and `module` are the loader itself: every use but the plain one is refused.
 const COMMONJS_SELECTORS = [
   // require: only called directly, with a string literal.
@@ -111,6 +120,7 @@ const syntax = (extensions, selectors) => {
   const driver = [
     ...messages(DRIVER_SELECTORS, DRIVER),
     ...messages(BOOTSTRAP_SELECTORS, BOOTSTRAP),
+    ...messages(SERVER_SELECTORS, SERVER),
   ];
   const gate = [...messages(CONTEXT_SELECTORS, CONTEXT), ...messages(SQL_TEXT_SELECTORS, SQL_TEXT)];
   const block = (ignores, restrictions, where = files) => ({
@@ -180,6 +190,43 @@ const pocMigrateTest = {
     ),
   },
 };
+/** The loaders, and the modules that can listen: one rule, so one list of both. */
+const serverImports = {
+  files: ['{apps/server,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  // Tests make servers to test with: the `test` directory of a package, not any directory of that
+  // name, which production code could import.
+  ignores: [
+    'apps/server/src/http/server.ts',
+    '{apps/*,packages/*,modules/*}/test/**',
+    '**/*.test.ts',
+  ],
+  rules: {
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          ...LOADER_NAMES.map((name) => ({ name, message: UNSEEN })),
+          ...['fastify', 'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2'].map(
+            (name) => ({ name, message: SERVER }),
+          ),
+          // What only tells addresses apart and connects stays.
+          ...['net', 'node:net'].map((name) => ({
+            name,
+            allowImportNames: ['isIP', 'BlockList', 'Socket', 'connect', 'AddressInfo'],
+            message: SERVER,
+          })),
+          ...['tls', 'node:tls'].map((name) => ({
+            name,
+            allowImportNames: ['connect', 'TLSSocket', 'rootCertificates'],
+            message: SERVER,
+          })),
+        ],
+        // A file of the package is the package.
+        patterns: [{ regex: '^fastify/', message: SERVER }],
+      },
+    ],
+  },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -213,6 +260,7 @@ export default defineConfig(
   runtimeLoads,
   pocMigrateTest,
   driverImports,
+  serverImports,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

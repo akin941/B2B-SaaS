@@ -10,5 +10,12 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@aibos/authz": "workspace:*",
+    "@aibos/contracts": "workspace:*",
+    "@aibos/db": "workspace:*",
+    "@aibos/identity": "workspace:*",
+    "zod": "4.6.7"
   }
 }

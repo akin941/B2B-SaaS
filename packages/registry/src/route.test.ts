@@ -247,7 +247,12 @@ describe('defineRoute refuses', () => {
     expect(marked.notRecordIds).toEqual([{ ...ref, reason: 'idempotency key' }]);
     expect(marked.resourceIds).toEqual([]);
     expect(post({ notRecordIds: [ref] })).toThrow('says why');
-    expect(post({ notRecordIds: [{ ...ref, reason: ' ' }] })).toThrow('says why');
+    // Blank, zero-width, invisible letters, punctuation alone: nothing a reviewer could read.
+    for (const reason of [' ', '\u200B', '\u200B\u2060\uFEFF', '\u3164', '\u00AD ', '...']) {
+      expect(post({ notRecordIds: [{ ...ref, reason }] }), JSON.stringify(reason)).toThrow(
+        'says why',
+      );
+    }
     expect(post({ resourceIds: [ref], notRecordIds: [{ ...ref, reason: 'x' }] })).toThrow(
       'cannot be',
     );

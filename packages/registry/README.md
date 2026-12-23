@@ -30,7 +30,9 @@ defineRoute({
 - Her nesne `z.strictObject`'tir; `z.object`, `looseObject`, `record`, `any`, `unknown` tanım anında reddedilir.
 - Response şemasında `transform`, `pipe`, `default`, `catch`, `coerce`, `refine`, `superRefine` ve `overwrite` (`trim`, `toLowerCase` dahil) yoktur. Şemaya uymayan cevap (fazla alan dahil) hiçbir parçası gönderilmeden 500 `INTERNAL` olur.
 - Çağıranı gösteren adlar girdi olamaz: `tenant`, `actor`, `user`, `onBehalfOf` ve bunların `Id`, `Uuid`, `Identifier`, `Ref`, `Key` ekli halleri (büyük/küçük harf ve ayırıcı fark etmez, iç içe alanlar dahil). Başka bir kullanıcıyı gösteren alan başka ad alır (ör. `memberUserId`). Bu yalnız yazar hatasına karşı bir korumadır: **tenant izolasyonu alan adına bağlı değildir**, veritabanı tenant'ı yalnız sunucunun verdiği bağlamdan alır.
-- Kayıt kimliği gibi görünen her girdi `resourceIds` içinde yazılır: adı `id`, `…Id`, `…_id`, `…Ids` olan alanlar ve **nerede olursa olsun** (union, tuple, lazy, pipe, dizi elemanı) UUID doğrulayan her alan. Kayıt kimliği olmayan UUID (ör. idempotency anahtarı) gerekçesiyle `notRecordIds` içinde yazılır: `[{ in: 'body', field: 'requestKey', reason: 'idempotency key' }]`.
+- Kayıt kimliği gibi görünen her girdi `resourceIds` içinde yazılır. **Ne tanınır:** adı `id`, `…Id`, `…_id`, `…Ids` olan alanlar; ve şemanın bir düğümünde (union, tuple, lazy, pipe hedefi, dizi elemanı, template literal dahil) UUID doğrulayan alanlar: `z.uuid()`/`z.guid()` veya UUID biçimli tek bir `regex`/format denetimi.
+- **Ne tanınmaz (sessizce kabul edilir):** yalnız `refine`, `superRefine` veya `z.custom` içinde denetlenen UUID, `transform` sonucunda ortaya çıkan UUID, UUID'ye benzemeyen biçimde yazılmış bir desen ve handler'da denetlenen metin. Böyle bir alan kayıt kimliğiyse adı `…Id` yapılır veya şema `z.uuid()` kullanır; aksi halde çapraz tenant testleri (A1-09) onu görmez.
+- Kayıt kimliği olmayan UUID (ör. idempotency anahtarı) gerekçesiyle `notRecordIds` içinde yazılır: `[{ in: 'body', field: 'requestKey', reason: 'idempotency key' }]`. Gerekçede görünür bir harf veya rakam bulunur; `pnpm routes:list` bunu yazdırır.
 
 ## Handler kuralları
 

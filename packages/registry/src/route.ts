@@ -107,6 +107,9 @@ const PATH = /^\/api\/v1(\/(:[A-Za-z][A-Za-z0-9_]*|[a-z0-9]+([._-][a-z0-9]+)*))+
  * database takes the tenant from the context that the server issued.
  */
 const CALLER = /^(tenant|actor|user|onbehalfof)(id|uuid|guid|identifier|ref|key)?s?$/;
+/** A reason is read by a person: a letter or a digit that shows. */
+const VISIBLE = /[\p{L}\p{N}]/u;
+const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 const ID_NAME = /^ids?$|(Id|ID|_id|-id)s?$/;
 
 const defined = new WeakSet<object>();
@@ -218,7 +221,7 @@ export function defineRoute<
   const refs = referencesIn<ResourceIdRef>(resourceIds, 'resourceIds');
   const others = referencesIn<NotRecordIdRef>(notRecordIds, 'notRecordIds');
   for (const { in: location, field, reason } of others) {
-    if (typeof reason !== 'string' || reason.trim() === '') {
+    if (typeof reason !== 'string' || !VISIBLE.test(reason.replaceAll(IGNORABLE, ''))) {
       fail(`${location}.${field}: notRecordIds says why it is no record id`);
     }
     if (refs.some((ref) => ref.in === location && ref.field === field)) {

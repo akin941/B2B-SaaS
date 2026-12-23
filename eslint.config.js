@@ -267,6 +267,20 @@ const fakeServers = {
   ],
   rules: { 'no-restricted-imports': serverRestrictions(['node:http']) },
 };
+// What the server writes goes through apps/server/src/logging.ts, which drops what must not be
+// written; `console` would write anything. Proven by scripts/ci/__tests__/console-lint.test.ts.
+const noConsole = {
+  files: ['{apps/server,packages/*}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  ignores: [
+    '{apps/*,packages/*}/test/**',
+    '**/*.test.ts',
+    // Commands that print their result by design, one by one.
+    'apps/server/src/list-routes.ts',
+    'packages/db/src/migrate/cli.ts',
+    'packages/testing/src/seed-cli.ts',
+  ],
+  rules: { 'no-console': 'error' },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -303,6 +317,7 @@ export default defineConfig(
   localeCase,
   serverImports,
   fakeServers,
+  noConsole,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

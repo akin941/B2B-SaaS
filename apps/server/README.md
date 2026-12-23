@@ -50,7 +50,7 @@ eşleşme → `Cache-Control: no-store` → **origin** → oturum → **oturumun
 | `HTTP_SESSION_DENIALS_PER_MINUTE` | politikanın reddettiği istekler | 30 (1–10000) | ekranlar izin verilmeyeni göstermez; her ret bir transaction ve bir insert'tir | 429, `Retry-After`; oturumun **bütün** tenant istekleri pencere bitene kadar tenant adımından önce reddedilir |
 
 - Ret başına veritabanı yazması yoktur: oturum başına dakikada **en çok bir** `auth.requests_limited` olayı yazılır; gerisi yalnız günlük satırıdır.
-- **Çıkış sayılmaz:** çalınmış bir cookie'yi paylaşan biri sınırı doldurup sahibinin oturumu kapatmasını engelleyemesin.
+- **Çıkış sayılmaz** (`endsSession`, gerekçesiyle; başka hiçbir route bunu bildiremez): çalınmış bir cookie'yi paylaşan biri sınırı doldurup sahibinin oturumu kapatmasını engelleyemesin.
 - Sayaçlar **süreç başınadır** ve yeniden başlatınca sıfırlanır: N süreçte sınır N katına kadar çıkar. Bellek sınırlıdır (tür başına 100.000 anahtar).
 - Kişi başına değil **oturum** başınadır: bir kişinin en çok 10 oturumu vardır.
 - **Kapsamadığı:** oturumu olmayan istekler (geçersiz imza veritabanına ulaşmaz; imzası geçerli ama bitmiş bir cookie istek başına bir sorgudur) ve sınırın kendisinden önceki oturum denetimi (üç–dört kısa transaction). Dışa açılırken ağ düzeyinde sınır vekilin işidir.
@@ -73,7 +73,7 @@ Her satır `src/logging.ts` içindeki **tek fonksiyondan** geçer; standard erro
 - Gizli biçimli değer (`scripts/ci/secret-rules.toml`'un biçimden tanınan kuralları; test ikisini eşit tutar) ve her `Secret` `[redacted]` olur.
 - Hata iletisi, PostgreSQL `detail`, `where`, `hint`, parametreler, gövde, başlık, cookie, sorgu dizesi ve ham URL hiçbir zaman yazılmaz; `route` route kimliğidir.
 - Satır en çok **4096 bayttır**; aşan kayıt `time`, `level`, `event`, `requestId`, `route`, `tenantId`, `code` (sığanlar) ve `truncated: true` olarak yazılır.
-- Her cevaplanan istek için bir `request` satırı vardır. Route'lara hiç ulaşmayan socket düzeyi ret (bozuk HTTP 400, başlık taşması 431, süre aşımı 408) de bir `request` satırı yazar: `status`, `code` ve yalnız 408'de `requestId` (route ve method yoktur). Kimsenin yakalamadığı hata ve ret `uncaught` olarak yazılır ve süreç 1 ile sonlanır (`endOnUncaught`, yalnız `main.ts`).
+- Her cevaplanan istek için bir `request` satırı vardır. **İstisna:** yalnız "bekleyin" diyen cevaplar (meşgul 503, sınır aşımı 429) istemci başına dakikada **bir** `warn` satırı yazar, yığın izi olmadan; kalanların sayısı, pencere bitince yazılan ilk satırla veya kapanışta `told-to-wait` satırında (`count`, ilk satırın `requestId`'si) gelir. Route'lara hiç ulaşmayan socket düzeyi ret (bozuk HTTP 400, başlık taşması 431, süre aşımı 408) de bir `request` satırı yazar: `status`, `code` ve yalnız 408'de `requestId` (route ve method yoktur). Kimsenin yakalamadığı hata ve ret `uncaught` olarak yazılır ve süreç 1 ile sonlanır (`endOnUncaught`, yalnız `main.ts`).
 - `console` lint hatası çağrıda, takma adda, parçalamada ve `globalThis.console`'da görülür. Görülmeyenler: `globalThis`'ten parçalayarak veya hesaplanmış adla alınan `console`, `process.stdout`/`stderr`, `node:util`. Test dosyaları (`test/**`, `*.test.ts`) glob ile muaftır.
 - `errorFields` hiç hata fırlatmaz; okunamayan alan yazılmaz. Mesajı birden çok satır olup `stack`'teki yerinden farklılaştırılmış uydurma bir hatada, mesaj içindeki `at …` biçimli bir satır çerçeve sanılabilir.
 - **Sınırlar:** Node'un kendi uyarıları (`process.emitWarning`) ve `main.ts`'nin kısa durum satırları (`server: …`) bu fonksiyondan geçmez. Biçim denetimi yalnız biçimi tanınan sırları yakalar: izin verilen bir alana yazılan tek kelimelik kişisel veri (ör. bir hata adı yapılmış ad) tanınamaz.
@@ -82,6 +82,6 @@ Her satır `src/logging.ts` içindeki **tek fonksiyondan** geçer; standard erro
 
 Tenant bağlamı olan bir isteğin guard tarafından reddi (`policy` hayır dedi veya hata verdi) o tenant'ın audit'ine `outcome = denied`, route kimliği ve izin ile yazılır (`recordDenied`). Cevap (durum, gövde, başlıklar) değişmez. Kayıt cevaptan önce, port süresinden **kalan** kadar beklenir; süre yetmezse 403 yine verilir ve yazma arkada sürer. Yazılamazsa `audit-failed` günlüğe düşer. **Yük çarpanı:** reddedilen her istek bir kısa transaction (bir insert) demektir (ölçülen: aynı anda 1.000 ret, havuz 10: başka bir transaction 1,7–2,5 sn bekledi). Bu yüzden bir oturumun yazılan ret sayısı dakikada 30 ile sınırlıdır ([yukarıda](#oturum-başına-sınırlar)); aynı anda gelenler de bu sayıyı aşamaz.
 
-**Geç hata:** süresi dolmuş (503 almış) bir handler sonradan hata verirse, özellikle `TenantTxOutcomeUnknownError` ile, isteğin kimliğini taşıyan tek bir `handler-failed-late` satırı yazılır.
+**Geç hata:** süresi dolmuş (503 almış) bir handler sonradan hata verirse, özellikle `TenantTxOutcomeUnknownError` ile, isteğin kimliğini taşıyan tek bir `handler-failed-late` satırı yazılır. Sonradan **başarırsa** ve `GET` değilse `handler-finished-late` yazılır; handler bir oturum açmışsa o oturum bitirilir (`take-back-failed`: bitirilemedi, cookie'si kimsede yok).
 
 Kapanış sırasında henüz yazılmamış bir ret kaydı (port süresini aşıp arkada süren) kaybolabilir.

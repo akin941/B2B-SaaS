@@ -8,7 +8,10 @@ import { gateAdapter } from './database.ts';
 /** Longer than the library's 8: there is no second factor yet. */
 export const PASSWORD_LENGTH = { min: 12, max: 128 } as const;
 
-/** The browser itself refuses a cookie of the first name that is not for this very host. */
+/**
+ * The browser itself refuses a cookie of exactly the first name that is not for this very host; one
+ * whose name only looks like it is told apart by cookie-header.ts.
+ */
 export const sessionCookieName = (secureCookies: boolean): string =>
   secureCookies ? '__Host-session' : 'session';
 

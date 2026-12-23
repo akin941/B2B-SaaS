@@ -40,9 +40,11 @@ defineRoute({
 
 | Alan | Handler'ın aldığı | Kural |
 |---|---|---|
-| `cookies: ['session']` | `cookies.set(değerler)`, `cookies.clear(değerler)` | giriş portunun verdiği `Set-Cookie` metinleri; sunucu onları **yalnız cevap şemasından geçtikten sonra**, olduğu gibi gönderir. Hata, ret veya şemaya uymayan cevap cookie taşımaz. Ham response hiçbir handler'a verilmez |
+| `cookies: ['session']` (boş liste reddedilir) | `cookies.set(değerler, geriAl)`, `cookies.clear(değerler)` | giriş portunun verdiği `Set-Cookie` metinleri; sunucu onları **yalnız cevap şemasından geçtikten sonra**, olduğu gibi gönderir. Hata, ret veya şemaya uymayan cevap cookie taşımaz. Cookie gönderilmezse (hata, şemaya uymayan cevap, süresi dolduktan sonra gelen başarı) sunucu `geriAl`'ı bir kez çağırır. Ham response hiçbir handler'a verilmez |
 | `headers: ['if-match']` | `headers['if-match']` | küçük harfle, adıyla. Reddedilenler: `cookie` (`cookies` olmadan), `authorization`, yönlendirme başlıkları (`x-forwarded-*`, `forwarded`, …), tenant, aktör veya kullanıcı adı taşıyanlar |
 | `clientAddress: true` | `clientAddress` | güvenilen proxy'lerin ardından çözülmüş adres; istemcinin yazdığı `X-Forwarded-For` değil |
+
+**`endsSession: { reason }`**: oturumun dakikalık istek sınırından tek muafiyet. Yalnız `access: session` ve `cookies: ['session']` taşıyan `DELETE` route'unda ve gerekçesiyle kabul edilir; `pnpm routes:list` gösterir. Cookie bildirmek kendi başına muafiyet vermez.
 
 ## Handler kuralları
 

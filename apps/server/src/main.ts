@@ -9,14 +9,16 @@
 import { ConfigError } from '@aibos/config';
 import { AllowedRoleSettingsError, DbCheckError, DbConfigError } from '@aibos/db/bootstrap';
 import { MigrationError } from '@aibos/db/migrate';
+import { WorkerStartError } from '@aibos/events/worker';
 import { AuthConfigError } from '@aibos/identity';
 import { startApi } from './api.ts';
 import { endOnUncaught } from './logging.ts';
 import { migrate } from './migrate.ts';
+import { runWorker } from './worker.ts';
 
 endOnUncaught();
 
-const EXIT = { failed: 1, usage: 2, notImplemented: 3 };
+const EXIT = { failed: 1, usage: 2 };
 
 const say = (line: string) => {
   process.stderr.write(`server: ${line}\n`);
@@ -30,6 +32,7 @@ const SAFE = [
   DbCheckError,
   AllowedRoleSettingsError,
   MigrationError,
+  WorkerStartError,
 ];
 
 function reason(error: unknown): string {
@@ -38,20 +41,25 @@ function reason(error: unknown): string {
   return [name, code].filter((part) => typeof part === 'string').join(' ') || 'unknown error';
 }
 
-async function api(): Promise<void> {
-  const server = await startApi(process.env);
+interface Service {
+  readonly closeLimitMs: number;
+  close(): Promise<void>;
+}
+
+/** Ends the service at the first signal, and the process if that takes too long. */
+function stopOnSignal(service: Service, unfinished: string): void {
   let stopping = false;
   const stop = () => {
     // A second signal, of either kind, ends the process at once.
     if (stopping) process.exit(EXIT.failed);
     stopping = true;
     say('stopping');
-    // A request that never ends must not keep the process for good.
+    // What never ends must not keep the process for good.
     setTimeout(() => {
-      say('running requests did not finish in time');
+      say(`${unfinished} did not finish in time`);
       process.exit(EXIT.failed);
-    }, server.closeLimitMs).unref();
-    server.close().then(
+    }, service.closeLimitMs).unref();
+    service.close().then(
       () => {
         say('stopped');
       },
@@ -63,18 +71,28 @@ async function api(): Promise<void> {
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
-  // After the handlers: whoever reads this line may send a signal at once.
+}
+
+// Each says that it runs after the handlers are there: whoever reads the line may send a signal.
+
+async function api(): Promise<void> {
+  const server = await startApi(process.env);
+  stopOnSignal(server, 'running requests');
   say(`listening on port ${String(server.port)}`);
+}
+
+async function worker(): Promise<void> {
+  const service = await runWorker(process.env);
+  stopOnSignal(service, 'running jobs');
+  say(`working for ${String(service.consumers)} consumer(s)`);
 }
 
 const [mode, ...rest] = process.argv.slice(2);
 try {
   if (rest.length === 0 && mode === 'api') await api();
   else if (rest.length === 0 && mode === 'migrate') await migrate(process.env, say);
-  else if (rest.length === 0 && mode === 'worker') {
-    say('worker mode is not implemented');
-    process.exitCode = EXIT.notImplemented;
-  } else {
+  else if (rest.length === 0 && mode === 'worker') await worker();
+  else {
     say('usage: main.ts api|worker|migrate');
     process.exitCode = EXIT.usage;
   }

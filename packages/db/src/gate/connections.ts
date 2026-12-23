@@ -33,7 +33,7 @@ export const TIMEOUT_MS = 10_000;
  * For each statement of the role check and of the start-up probe. More than the server gives itself
  * for the check (checks.ts), so that this strikes only a connection that has gone silent.
  */
-const CHECK_TIMEOUT_MS = 5_000;
+export const CHECK_TIMEOUT_MS = 5_000;
 
 const ignore = (): void => undefined;
 

@@ -346,6 +346,42 @@ const violations: Violation[] = [
       links: [[from, 'packages/identity']],
     }),
   ),
+  ...[
+    'modules/crm/src/violation.ts',
+    'apps/server/src/violation.ts',
+    'packages/platform/src/violation.ts',
+    'packages/db/src/violation.ts',
+    'packages/testing/src/violation.test.ts',
+    'poc/common/src/violation.ts',
+    'scripts/violation.ts',
+  ].map((file): Violation => ({
+    title: `${file} -> pg-boss`,
+    rule: 'queue-library-restricted',
+    files: { [file]: imports('pg-boss') },
+  })),
+  {
+    title: 'type-only import of the job library',
+    rule: 'queue-library-restricted',
+    files: {
+      'modules/crm/src/violation.ts': "import type { Job } from 'pg-boss';\nexport type J = Job;\n",
+    },
+  },
+  ...['modules/crm', 'packages/platform', 'packages/testing'].map((from): Violation => ({
+    title: `${from} -> @aibos/events/worker`,
+    rule: 'event-worker-restricted',
+    files: { [`${from}/src/violation.ts`]: imports('@aibos/events/worker') },
+    links: [[from, 'packages/events']],
+  })),
+  {
+    title: 'the root entry of events re-exporting the worker',
+    rule: 'event-worker-restricted',
+    files: { 'packages/events/src/index.ts': reexports('./worker/index.ts') },
+  },
+  {
+    title: 'a file of events beside the worker importing it',
+    rule: 'event-worker-restricted',
+    files: { 'packages/events/src/violation.ts': imports('./worker/process.ts') },
+  },
   {
     title: 'the root entry of identity re-exporting the adapter',
     rule: 'auth-adapter-restricted',
@@ -749,8 +785,10 @@ describe('boundary check', { timeout: BOUNDARY_TIMEOUT_MS }, () => {
     const run = spawnSync(
       join(root, 'node_modules/.bin/depcruise'),
       ['--config', '.dependency-cruiser.cjs', '--output-type', 'json', '.'],
-      { cwd: scratch, encoding: 'utf8' },
+      // The graph grows with the repository and has passed the megabyte Node reads by default.
+      { cwd: scratch, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
+    expect({ status: run.status, error: run.error }).toEqual({ status: 0, error: undefined });
     const { modules } = JSON.parse(run.stdout) as { modules: { source: string }[] };
     const sources = new Set(modules.map((m) => m.source));
     // Every directory the workspace globs name, so that a new package is covered by itself.

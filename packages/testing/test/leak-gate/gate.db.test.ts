@@ -27,6 +27,7 @@ const CHILD = 'app.leak_sample_child';
 const TENANTS = 'app.tenant';
 const USERS = 'app.app_user';
 const MEMBERS = 'app.membership';
+const JOBS = 'pgboss.job_common';
 const EVENTS = 'app.audit_event';
 const PLATFORM = 'app.platform_audit_event';
 const REFUSE = 'app.refuse_audit_change()';
@@ -36,6 +37,7 @@ const TABLES = [
   { name: MEMBERS, tenantColumn: 'tenant_id', auth: ['SELECT(id,tenant_id,user_id,type,status)'] },
   { name: 'app.org_node', tenantColumn: 'tenant_id', auth: [] },
   { name: EVENTS, tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.processed_event', tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -463,6 +465,7 @@ const RED: Red[] = [
     expected: [
       ['owner', 'app'],
       ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_queue'],
       ['runtime-role', 'app_runtime'],
     ],
   },
@@ -536,6 +539,7 @@ const RED: Red[] = [
     expected: [
       ['auth-grants', SAMPLE],
       ['runtime-grants', SAMPLE],
+      ['runtime-role', 'app_queue'],
     ],
   },
   {
@@ -543,7 +547,9 @@ const RED: Red[] = [
     owner: `GRANT SELECT (note) ON ${SAMPLE} TO PUBLIC`,
     expected: [
       ['auth-grants', SAMPLE],
+      ['runtime-grants', SAMPLE],
       ['runtime-grants', `${SAMPLE}.note`],
+      ['runtime-role', 'app_queue'],
     ],
   },
   {
@@ -555,6 +561,7 @@ const RED: Red[] = [
       ['executable-function', 'app.open()'],
       ['runtime-grants', 'app.open()'],
       ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_queue'],
       ['runtime-role', 'app_runtime'],
     ],
   },
@@ -634,13 +641,19 @@ const RED: Red[] = [
     superuser: 'GRANT EXECUTE ON FUNCTION set_config(text, text, boolean) TO PUBLIC',
     expected: [
       ['runtime-role', 'app_auth'],
+      ['runtime-role', 'app_queue'],
       ['runtime-role', 'app_runtime'],
     ],
   },
   {
     name: 'USAGE on a schema granted to PUBLIC',
     owner: 'GRANT USAGE ON SCHEMA app TO PUBLIC',
-    expected: only('runtime-grants', 'app'),
+    // The other two have it by an entry; app_queue must not.
+    expected: [
+      ['exact-privileges', 'app'],
+      ['runtime-grants', 'app'],
+      ['runtime-role', 'app_queue'],
+    ],
   },
   {
     name: 'a grant option held by app_runtime',
@@ -708,7 +721,7 @@ const RED: Red[] = [
     owner: `ALTER DEFAULT PRIVILEGES FOR ROLE app_owner ${change}`,
     expected: only('default-privileges', 'app_owner'),
   })),
-  ...(['app_runtime', 'app_auth'] as const).map((role) => ({
+  ...(['app_runtime', 'app_auth', 'app_queue'] as const).map((role) => ({
     name: `a stored setting on ${role}`,
     superuser: (database: string) =>
       `ALTER ROLE ${role} IN DATABASE ${database} SET statement_timeout = 0`,
@@ -835,6 +848,180 @@ const RED: Red[] = [
     owner: `ALTER TABLE ${USERS} ADD COLUMN mfa_secret text; GRANT SELECT ON ${USERS} TO ${role}`,
     expected: only('exact-privileges', USERS),
   })),
+  // The job queue: app_runtime adds a job and reads none, app_queue has nothing outside of it. What
+  // is said here about their columns, start-up says too.
+  ...[
+    ['app_runtime', 'SELECT', JOBS],
+    ['app_runtime', 'SELECT (data)', JOBS],
+    ['app_runtime', 'SELECT (id)', JOBS],
+    ['app_runtime', 'SELECT', 'pgboss.job'],
+    ['app_runtime', 'UPDATE (data)', JOBS],
+    ['app_runtime', 'DELETE', JOBS],
+    ['app_runtime', 'INSERT (state, priority, start_after)', JOBS],
+    ['app_runtime', 'SELECT (queued_count)', 'pgboss.queue'],
+    ['app_runtime', 'INSERT', 'pgboss.subscription'],
+    ['app_auth', 'SELECT', JOBS],
+    ['app_auth', 'INSERT', JOBS],
+    ['app_queue', 'INSERT', 'pgboss.queue'],
+    ['app_queue', 'UPDATE', 'pgboss.queue'],
+    ['app_queue', 'UPDATE (dead_letter)', 'pgboss.queue'],
+    ['app_queue', 'INSERT', 'pgboss.subscription'],
+  ].map(([role = '', privilege = '', name = '']): Red => ({
+    name: `${privilege} on ${name} granted to ${role}`,
+    owner: `GRANT ${privilege} ON ${name} TO ${role}`,
+    expected: [
+      ['exact-privileges', name],
+      ['runtime-role', role],
+    ],
+  })),
+  ...[
+    [MEMBERS, 'SELECT'],
+    [MEMBERS, 'SELECT (status)'],
+    ['app.processed_event', 'DELETE'],
+    [TENANTS, 'SELECT'],
+    [USERS, 'SELECT (email)'],
+  ].map(([name = '', privilege = '']): Red => ({
+    name: `${privilege} on ${name} granted to app_queue`,
+    owner: `GRANT ${privilege} ON ${name} TO app_queue`,
+    expected: [
+      ['exact-privileges', name],
+      ['runtime-grants', name],
+      ['runtime-role', 'app_queue'],
+    ],
+  })),
+  {
+    name: 'a table nobody listed, granted to app_queue',
+    owner: `GRANT SELECT ON ${SAMPLE} TO app_queue`,
+    expected: [
+      ['runtime-grants', SAMPLE],
+      ['runtime-role', 'app_queue'],
+    ],
+  },
+  {
+    name: 'USAGE on the application schema granted to app_queue',
+    owner: 'GRANT USAGE ON SCHEMA app TO app_queue',
+    expected: [
+      ['exact-privileges', 'app'],
+      ['runtime-grants', 'app'],
+      ['runtime-role', 'app_queue'],
+    ],
+  },
+  {
+    name: 'the opener granted to app_queue',
+    owner: `GRANT EXECUTE ON FUNCTION ${OPENER} TO app_queue`,
+    expected: [
+      ['exact-privileges', OPENER],
+      ['runtime-grants', OPENER],
+      ['runtime-role', 'app_queue'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'USAGE on the schema of the queue granted to app_auth',
+    owner: 'GRANT USAGE ON SCHEMA pgboss TO app_auth',
+    expected: [
+      ['exact-privileges', 'pgboss'],
+      ['runtime-role', 'app_auth'],
+    ],
+  },
+  ...(['app_runtime', 'app_queue'] as const).flatMap((role): Red[] => [
+    {
+      name: `CREATE on the schema of the queue granted to ${role}`,
+      owner: `GRANT CREATE ON SCHEMA pgboss TO ${role}`,
+      expected: [
+        ['exact-privileges', 'pgboss'],
+        ['runtime-grants', 'pgboss'],
+        ['runtime-role', role],
+      ],
+    },
+    {
+      name: `the function that makes a queue granted to ${role}`,
+      owner: `GRANT EXECUTE ON FUNCTION pgboss.create_queue(text, jsonb) TO ${role}`,
+      expected: [
+        ['executable-function', 'pgboss.create_queue(text, jsonb)'],
+        ['runtime-role', role],
+      ],
+    },
+  ]),
+  {
+    name: 'a job taken for any tenant',
+    owner: `ALTER POLICY publish_own ON ${JOBS} WITH CHECK (true)`,
+    expected: only('policy-exact', JOBS).concat(only('runtime-role', 'app_runtime')),
+  },
+  ...[
+    ['the settings of a job not compared any more', `DROP POLICY publish_as_queue ON ${JOBS}`],
+    [
+      'the settings of a job compared with nothing',
+      `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (true)`,
+    ],
+    [
+      // Beside the other one it would open what that one closes.
+      'the settings of a job compared by a permissive policy',
+      `DO $$ DECLARE expression text; BEGIN
+         SELECT pg_get_expr(polwithcheck, polrelid) INTO expression
+           FROM pg_policy WHERE polname = 'publish_as_queue';
+         DROP POLICY publish_as_queue ON ${JOBS};
+         EXECUTE format('CREATE POLICY publish_as_queue ON ${JOBS} FOR INSERT TO app_runtime
+                           WITH CHECK (%s)', expression);
+       END $$`,
+    ],
+  ].map(([name = '', owner = '']): Red => ({
+    ...{ name, owner },
+    expected: only('policy-exact', JOBS).concat(only('runtime-role', 'app_runtime')),
+  })),
+  ...[
+    ['the length of a job not limited any more', '(octet_length((data)::text) <= 16384)', 'true'],
+    ['a longer job allowed', '16384', '16385'],
+    [
+      'the length of a job measured as it is stored',
+      'octet_length((data)::text)',
+      'pg_column_size(data)',
+    ],
+  ].map(([name = '', before = '', after = '']): Red => ({
+    name,
+    owner: `DO $$ DECLARE expression text; changed text; BEGIN
+              SELECT pg_get_expr(polwithcheck, polrelid) INTO expression
+                FROM pg_policy WHERE polname = 'publish_as_queue';
+              changed := replace(expression, '${before}', '${after}');
+              ASSERT changed <> expression;
+              EXECUTE format('ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (%s)', changed);
+            END $$`,
+    expected: only('policy-exact', JOBS),
+  })),
+  {
+    name: 'one setting of a job not compared any more',
+    owner: `ALTER POLICY publish_as_queue ON ${JOBS} WITH CHECK (EXISTS (
+              SELECT FROM pgboss.queue q WHERE q.name = job_common.name
+                AND q.policy IS NOT DISTINCT FROM job_common.policy))`,
+    expected: only('policy-exact', JOBS),
+  },
+  {
+    name: 'a job taken for the tenant of the transaction, but for any actor',
+    owner: `ALTER POLICY publish_own ON ${JOBS} WITH CHECK (
+              data ->> 'tenantId' = (SELECT nullif(current_setting('app.tenant_id', true), '')))`,
+    expected: only('policy-exact', JOBS),
+  },
+  {
+    name: 'row-level security off on the jobs',
+    owner: `ALTER TABLE ${JOBS} DISABLE ROW LEVEL SECURITY`,
+    expected: [
+      ['rls-enabled', JOBS],
+      ['runtime-role', 'app_queue'],
+      ['runtime-role', 'app_runtime'],
+    ],
+  },
+  {
+    name: 'another clock for the queue',
+    owner: `CREATE OR REPLACE FUNCTION pgboss.job_now() RETURNS timestamptz
+              LANGUAGE sql STABLE AS 'SELECT now()'`,
+    expected: only('exact-definition', 'pgboss.job_now()'),
+  },
+  {
+    name: 'a partition by day in the schema of the queue',
+    owner: `CREATE TABLE pgboss.queue_stats_20270101 PARTITION OF pgboss.queue_stats
+              FOR VALUES FROM ('2027-01-01') TO ('2027-01-02')`,
+    expected: only('library-schema', 'pgboss.queue_stats_20270101'),
+  },
   // Of a tenant's rows, whoever they refer to: an action asks no policy and no privilege.
   ...[
     [
@@ -867,6 +1054,7 @@ const RED: Red[] = [
     name: 'a tenant root whose isolation column is not the whole key',
     owner: `ALTER TABLE ${MEMBERS} DROP CONSTRAINT membership_tenant_fkey;
             ALTER TABLE app.org_node DROP CONSTRAINT org_node_tenant_fkey;
+            ALTER TABLE app.processed_event DROP CONSTRAINT processed_event_tenant_fkey;
             ALTER TABLE ${EVENTS} DROP CONSTRAINT audit_event_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
@@ -1030,6 +1218,7 @@ describe('green: tenant_id and foreign keys', () => {
     const privileges = {
       app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
       app_auth: [],
+      app_queue: [],
     };
     const { violations } = await database.audit([
       ...ALLOWLIST,
@@ -1115,12 +1304,14 @@ describe('red', () => {
   });
 
   it('a connection that is not the role it stands for', async () => {
-    const { app_runtime, app_auth } = database.roleClients;
+    const { app_runtime, app_auth, app_queue } = database.roleClients;
     const { violations } = await auditCatalog(database.owner, ALLOWLIST, {
-      roleClients: { app_runtime: app_auth, app_auth: app_runtime },
+      roleClients: { app_runtime: app_auth, app_auth: app_queue, app_queue: app_runtime },
       minTenantTables: 0,
     });
-    expect(pairs(violations)).toEqual(['runtime-role app_auth', 'runtime-role app_runtime']);
+    expect(pairs(violations)).toEqual([
+      ...['runtime-role app_auth', 'runtime-role app_queue', 'runtime-role app_runtime'],
+    ]);
   });
 });
 
@@ -1149,10 +1340,10 @@ async function definitionOf(signature: string): Promise<string> {
 }
 
 /** What a new function of app_owner gives the application roles: nothing. */
-const NOBODY = { app_runtime: [], app_auth: [] };
+const NOBODY = { app_runtime: [], app_auth: [], app_queue: [] };
 
 /** What the default privileges give on a table of schema app. */
-const DML = { app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], app_auth: [] };
+const DML = { app_runtime: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'], app_auth: [], app_queue: [] };
 
 /** A table that every tenant sees whole, with no privilege yet, and its entries. */
 const globalTable = (name: string) => `
@@ -1170,7 +1361,7 @@ const globalEntries = (
     object,
     exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key'],
     reason: 'test',
-    privileges: { app_runtime: runtime, app_auth: auth },
+    privileges: { app_runtime: runtime, app_auth: auth, app_queue: [] },
     replacement: [
       {
         name: 'everyone',
@@ -1326,7 +1517,9 @@ describe('the allowlist', () => {
       'exact-privileges app.allowed()',
       'runtime-role app_runtime',
     ]);
-    expect(await audit(listed({ app_runtime: ['EXECUTE'], app_auth: [] }))).toEqual([]);
+    expect(await audit(listed({ app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] }))).toEqual(
+      [],
+    );
   });
 
   it('accepts an ordinary function that app_runtime executes, as it was reviewed', async () => {
@@ -1336,7 +1529,7 @@ describe('the allowlist', () => {
       `${create(1)}; GRANT EXECUTE ON FUNCTION app.plain(int) TO app_runtime`,
     );
     const signature = 'app.plain(integer)';
-    const privileges = { app_runtime: ['EXECUTE'], app_auth: [] };
+    const privileges = { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] };
     const sha256 = await definitionOf(signature);
     const plain = (more: Partial<AllowlistEntry>) =>
       entry(signature, ['executable-function'], more);
@@ -1358,7 +1551,7 @@ describe('the allowlist', () => {
       `CREATE AGGREGATE app.total(int) (SFUNC = int4pl, STYPE = int);
        GRANT EXECUTE ON FUNCTION app.total(int) TO app_runtime`,
     );
-    const privileges = { app_runtime: ['EXECUTE'], app_auth: [] };
+    const privileges = { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] };
     const allowed = entry('app.total(integer)', ['executable-function'], {
       privileges,
       sha256: '0'.repeat(64),
@@ -1597,7 +1790,7 @@ describe('the audit tables', () => {
     const trigger = { definition: 'x', sha256: 'x' };
     const stray: AllowlistEntry = {
       ...{ object: 'app.x', exempts: ['auth-grants'], reason: 'test', trigger },
-      privileges: { app_runtime: [], app_auth: [] },
+      privileges: { app_runtime: [], app_auth: [], app_queue: [] },
     };
     expect(await violations([...ALLOWLIST, stray])).toEqual(['stale-allowlist app.x']);
   });
@@ -1606,7 +1799,7 @@ describe('the audit tables', () => {
 const found = async (...entries: AllowlistItem[]) =>
   pairs((await database.audit([...ALLOWLIST, ...entries])).violations);
 
-describe('roles outside the three', () => {
+describe('roles outside the four', () => {
   it('a membership that opens the journal to both application roles', async () => {
     await withRole('NOLOGIN', async (mid) => {
       await database.owner.query(
@@ -1833,7 +2026,7 @@ describe('an allowlisted table', () => {
 
   it.each([
     ['a privilege of one role left out', { app_runtime: [] }],
-    ['a privilege no entry can list', { app_runtime: ['TRUNCATE'], app_auth: [] }],
+    ['a privilege no entry can list', { app_runtime: ['TRUNCATE'], app_auth: [], app_queue: [] }],
   ])('is rejected with %s', async (_name, privileges) => {
     const entry = { object: 'app.gone', exempts: ['auth-grants'], reason: 'test', privileges };
     expect(await found(entry as unknown as AllowlistEntry)).toEqual(['stale-allowlist app.gone']);
@@ -1870,7 +2063,7 @@ describe('an isolation column', () => {
     const { isolation, ...global } = root;
     expect(isolation).toBe('id');
     // As a global table it would have to list the columns.
-    const privileges = { app_runtime: ['SELECT(id)'], app_auth: [] };
+    const privileges = { app_runtime: ['SELECT(id)'], app_auth: [], app_queue: [] };
     const { tenantTables, globalTables } = await database.audit([
       ...rest,
       { ...global, privileges },
@@ -2011,7 +2204,7 @@ describe('a library schema', () => {
     schema: 'queue',
     reason: 'test',
     tables: DML,
-    sequences: { app_runtime: ['USAGE'], app_auth: [] },
+    sequences: { app_runtime: ['USAGE'], app_auth: [], app_queue: [] },
   };
 
   beforeEach(async () => {
@@ -2172,7 +2365,10 @@ describe('the schema of the authentication library', () => {
     [
       'a grant to PUBLIC',
       'GRANT SELECT ON auth.account TO PUBLIC',
-      ['exact-privileges auth.account', 'runtime-grants auth.account', ROLE],
+      [
+        ...['exact-privileges auth.account', 'runtime-grants auth.account'],
+        ...['runtime-role app_queue', ROLE],
+      ],
     ],
     [
       'TRUNCATE for app_auth',
@@ -2239,8 +2435,9 @@ describe('the schema of the authentication library', () => {
   });
 
   it('is an unknown schema without its entry, and no entry may be empty or name a table twice', async () => {
-    const rest = ALLOWLIST.filter((item) => !('kind' in item));
-    const real = ALLOWLIST.find((item) => 'kind' in item);
+    const isAuth = (item: AllowlistItem) => 'kind' in item && item.schema === 'auth';
+    const rest = ALLOWLIST.filter((item) => !isAuth(item));
+    const real = ALLOWLIST.find(isAuth);
     const audited = async (tables?: LibrarySchemaEntry['tables']) =>
       pairs(
         (await database.audit([...rest, ...(real && tables ? [{ ...real, tables }] : [])]))

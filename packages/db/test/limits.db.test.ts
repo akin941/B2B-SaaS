@@ -7,7 +7,7 @@ import { newId } from '@aibos/contracts';
 import { sql } from 'kysely';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { AuthDb, DbConfig } from '../src/bootstrap/index.ts';
+import { createQueueDatabase, type AuthDb, type DbConfig } from '../src/bootstrap/index.ts';
 import {
   TenantTxAbortedError,
   TenantTxClosedError,
@@ -505,7 +505,9 @@ it('a healthy transaction may take as long as the server allows it', async () =>
 });
 
 describe('the role check and locks', () => {
-  const TABLES = 'app.membership, app.tenant, app.app_user';
+  // Every table whose policies a check reads.
+  const TABLES = `app.membership, app.tenant, app.app_user, pgboss.job_common, pgboss.job,
+    pgboss.queue, pgboss.subscription, pgboss.version, pgboss.instance, pgboss.job_dependency`;
   let ways: (Way & { config: DbConfig; db: Db | AuthDb })[];
   beforeAll(async () => {
     ways = [];
@@ -552,6 +554,10 @@ describe('the role check and locks', () => {
         await inside(fresh, (tx) => write(tx, newId()));
         await fresh.close();
       }
+      const queue = await createQueueDatabase(
+        configFor(real.name, { role: 'app_queue', via: 'direct' }),
+      );
+      await queue.close();
       await noneLeft();
     });
     await calls();

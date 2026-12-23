@@ -39,6 +39,8 @@ const NO_CONTEXT: readonly Check[] = [
 const EVERYTHING = [...FOREIGN, ...NO_CONTEXT];
 /** MERGE meets the rows it can see, and is stopped at them. */
 const READS: readonly Check[] = ['foreign-select', 'foreign-update', 'foreign-delete'];
+/** `SELECT … FOR UPDATE` asks for an UPDATE of any column: where there was none, one is enough. */
+const LOCKS = ['foreign-select', 'no-context-select', 'bad-context'] as const;
 const ALL_READS = [...READS, 'no-context-select', 'bad-context'] as const;
 
 interface Subject {
@@ -61,6 +63,8 @@ interface Subject {
   update: string;
   /** app_runtime inserts named columns alone, so a column that a break adds is nobody's. */
   insertsByColumn: boolean;
+  /** A trigger refuses every change, whoever makes it: the audit, but not `app.processed_event`. */
+  guarded: boolean;
 }
 
 interface Mutation {
@@ -76,10 +80,12 @@ interface Mutation {
   /** Exactly the checks of the behaviour suite that report it. A part not named stays green. */
   behaviour: Expected;
   /**
-   * The same for an append-only table (no UPDATE and no DELETE, and a trigger that refuses both),
-   * where that changes what is seen.
+   * The same for an append-only table (app_runtime may neither UPDATE nor DELETE), where that changes
+   * what is seen.
    */
   appendOnly?: Expected;
+  /** The same for one where a trigger refuses both as well, to every role. */
+  guarded?: Expected;
   /** The same for the tenant root, where it is another; or why the break has no meaning for it. */
   root?: Expected | string;
   /** The break shows only through this privilege: where it is denied, the catalog alone sees it. */
@@ -409,8 +415,8 @@ const MUTATIONS: readonly Mutation[] = [
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
       ...(command !== 'INSERT' && { only: command }),
-      // Its UPDATE of the other tenant's row is refused, so the insert that fired it fails.
-      ...(command === 'INSERT' && { appendOnly: BROKEN_FACTORY }),
+      // The table's own trigger refuses the UPDATE of the other tenant's row, so the insert that fired it fails.
+      ...(command === 'INSERT' && { guarded: BROKEN_FACTORY }),
       // Its one row is changed again and again, and shows the trigger's fixed value only once.
       ...(command === 'UPDATE' && { root: { runtime: ['side-effect'] as const } }),
     };
@@ -524,8 +530,8 @@ const MUTATIONS: readonly Mutation[] = [
     // A lock (FOR UPDATE) is opened by the grant as well.
     behaviour: {
       runtime: [
-        ...(['own-row', 'foreign-select', 'foreign-update', 'tenant-move'] as const),
-        ...(['no-context-select', 'no-context-update', 'bad-context'] as const),
+        ...(['own-row', 'foreign-update', 'tenant-move', 'no-context-update'] as const),
+        ...LOCKS,
       ],
     },
     needs: 'no UPDATE',
@@ -538,9 +544,7 @@ const MUTATIONS: readonly Mutation[] = [
     // The policy still refuses, but not the privilege that was said to.
     behaviour: { runtime: ['tenant-move'] },
     // Where no column could be updated, one is enough to lock rows with.
-    appendOnly: {
-      runtime: ['own-row', 'foreign-select', 'tenant-move', 'no-context-select', 'bad-context'],
-    },
+    appendOnly: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
     needs: 'no MOVE',
   },
 ];
@@ -570,7 +574,14 @@ const tables = await (async () => {
         const readable = auth.length > 0;
         const insertsByColumn = listed?.some((one) => one.startsWith('INSERT(')) ?? false;
         const found = { table: name, key, column, readable, authRead, pinned };
-        return { ...found, denied, update, insertsByColumn };
+        const guarded = ALLOWLIST.some(
+          (item) =>
+            'object' in item &&
+            item.object.endsWith('_append_only') &&
+            item.trigger !== undefined &&
+            item.object.startsWith(`${name}.`),
+        );
+        return { ...found, denied, update, insertsByColumn, guarded };
       }),
     );
   } finally {
@@ -587,13 +598,13 @@ const visible = (checks: readonly Check[], { denied }: Subject) =>
       !(denied.includes('MOVE') && check === 'tenant-move'),
   );
 
-/** The table refuses every change: no UPDATE, no DELETE, and a trigger behind the privileges. */
 const isAppendOnly = ({ denied }: Pick<Subject, 'denied'>) =>
   denied.includes('UPDATE') && denied.includes('DELETE');
 
 /** What each part reports of this break on this table. */
 function expectedOf(mutation: Mutation, subject: Subject): Expected {
-  const { behaviour, root, opensAuth, only, needs, appendOnly } = mutation;
+  const { behaviour, root, opensAuth, only, needs, appendOnly, guarded } = mutation;
+  if (guarded && subject.guarded) return guarded;
   if (appendOnly && isAppendOnly(subject)) return appendOnly;
   if (only !== undefined && subject.denied.includes(only)) return {};
   const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
@@ -737,6 +748,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
   const refusedAnyway = (subject: Subject) =>
     STATEMENTS.filter(
       (sql) =>
+        // Also a lock (FOR UPDATE) and the second half of an upsert or a MERGE.
         (subject.denied.includes('UPDATE') && sql.includes('UPDATE')) ||
         (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),
@@ -986,7 +998,7 @@ const CORRECT_KEYS = ordinary.flatMap(({ table, subject }) =>
   ['ON DELETE CASCADE ON UPDATE CASCADE', 'ON DELETE SET NULL (elsewhere)', ''].map((action) => ({
     table,
     action,
-    refused: action !== '' && isAppendOnly(subject),
+    refused: action !== '' && subject.guarded,
   })),
 );
 

@@ -76,6 +76,10 @@ const FIELDS: Readonly<Record<string, Check>> = {
   code: name,
   sqlstate: text(/^[0-9A-Z]{5}$/),
   jobId: uuid,
+  /** Of a job: the name of its queue, which is that of its consumer and stands in a migration. */
+  queue: text(/^[a-z][a-z0-9_.]{0,99}$/),
+  /** Why a job was not done, in a word of packages/events; `code` is that of the error. */
+  reason: word,
   eventId: uuid,
   error: name,
   /** Files and lines of a stack. */
@@ -151,6 +155,12 @@ const FAILURES: Readonly<Record<string, string>> = {
   'port-failed': 'error',
   'not-ready': 'warn',
   'log-failed': 'error',
+  'job-failed': 'warn',
+  'job-rejected': 'error',
+  'job-dead-lettered': 'error',
+  'queue-error': 'error',
+  'queue-warning': 'warn',
+  'queue-without-consumer': 'warn',
 };
 
 /** The record of an entry: only what the closed set lets through. */

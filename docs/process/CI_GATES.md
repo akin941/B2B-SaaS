@@ -34,7 +34,7 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 
 - Yereldeki `pnpm test` ve `pnpm gate` değişmez: `test` = `test:packages` + `//#test:root` (test zorlar).
 - Kök betikler (`test:root`, `test:db`) tek tanım olmayı sürdürür; `suite-shards.ts` listeyi onlardan okur. Koşmadan önce parçaların birleşimini parçalanmamış kümeyle karşılaştırır: eksik, tekrarlı, silinmiş ama hâlâ adı yazılı dosya veya komut ve boş parça kırmızıdır (çıkış 2); bilinmeyen parça adı da. Birleşim kanıtı `leak-shards.ts` ile ortaktır (`scripts/ci/shards.ts`).
-- `scripts/ci/__tests__/test-distribution.test.ts`, iş akışı dosyalarındaki komutlardan hareketle Vitest'e her işin dosyalarını listeletir: hiçbir işin koşmadığı ya da iki işin koştuğu dosya kırmızıdır. `leak-gate/` altına veritabanı istemeyen bir test konursa hem `test` hem `db-leak` koşacağı için kırmızı olur; yeri `packages/testing/test/`'tir.
+- `scripts/ci/__tests__/test-distribution.test.ts`, iş akışı dosyalarındaki komutlardan hareketle Vitest'e her işin dosyalarını listeletir: hiçbir işin koşmadığı ya da iki işin koştuğu dosya kırmızıdır. `leak-gate/` altındaki veritabanı istemeyen bir testi hem `test` hem `db-leak` koşar: parça listesine yazılmamışsa `leak-shards` denetimi, yazılmışsa bu test kırmızıdır. Yeri `packages/testing/test/`'tir (mutation dağıtım kodu `shard.ts` de oradadır: sızıntı kapısının dışından içine import yasaktır).
 - `selection-record` kök testlerin sonucunu `ci-selftest` işinden alır.
 - Merge sonrası `tests` işi ve gecelik `stability` paketleri ve kök testleri `run-tests.ts` ile parçasız koşar. Gecelik `stability` her şeyi bilerek üç kez tekrarlar; "tam bir kez" kuralı orada yanındaki işler için geçerlidir.
 

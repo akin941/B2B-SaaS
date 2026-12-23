@@ -61,7 +61,7 @@ Askıya alınmış tenant kendini açamaz. **Askıya alma ve yeniden açma ayrı
 
 ### Diğer
 
-- `search_path` değeri şimdilik `pg_catalog, app, pg_temp`'tir; `auth` şemasını oluşturan A1-03 yalnız `packages/db/src/gate/auth-db.ts` içindeki `SEARCH_PATH` sabitini değiştirir.
+- `search_path` değeri `pg_catalog, app, auth, pg_temp`'tir (`packages/db/src/gate/auth-db.ts`, `SEARCH_PATH`). `auth` şemasındaki yetkiler: [ADR-0026](0026-auth-trial-result.md).
 
 ## Uygulama notları
 

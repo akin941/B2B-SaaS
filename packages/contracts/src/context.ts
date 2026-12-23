@@ -5,10 +5,8 @@
 import { z } from 'zod';
 
 /** One spelling per id: ids are compared as text in settings, logs and keys. */
-const uuid = () =>
-  z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, {
-    error: 'must be a lower-case UUID',
-  });
+export const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export const uuid = () => z.string().regex(ID_PATTERN, { error: 'must be a lower-case UUID' });
 
 export const TenantId = uuid().brand('TenantId');
 export type TenantId = z.infer<typeof TenantId>;

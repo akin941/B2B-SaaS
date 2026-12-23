@@ -1,6 +1,6 @@
 // The response side of the Anthropic Messages format: one message, or the same as server-sent
 // events.
-import type { ModelUsage } from './model-script.js';
+import type { ModelUsage } from './model-script.ts';
 
 export type ContentBlock =
   | { readonly type: 'text'; readonly text: string }

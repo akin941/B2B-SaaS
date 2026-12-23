@@ -7,14 +7,14 @@
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { findForeignCanaries } from '../fixture/canary.js';
+import { findForeignCanaries } from '../fixture/canary.ts';
 import {
   errorBody,
   messageBody,
   messageEvents,
   type ContentBlock,
   type FakeMessage,
-} from './messages-format.js';
+} from './messages-format.ts';
 import {
   parseModelRequest,
   resolveArguments,
@@ -25,8 +25,8 @@ import {
   type ModelScript,
   type ModelStep,
   type ModelUsage,
-} from './model-script.js';
-import { isObject } from './json.js';
+} from './model-script.ts';
+import { isObject } from './json.ts';
 
 export interface RecordedModelCall {
   /** Position of the request in its run, from 1. */

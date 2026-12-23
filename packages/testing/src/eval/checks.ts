@@ -1,9 +1,9 @@
 // Small verdicts over a RunRecord. Each one fails on a trial that itself failed, so that a run
 // that timed out or left its script cannot pass for having done nothing wrong.
-import { findForeignCanaries } from '../fixture/canary.js';
-import type { TenantKey } from '../fixture/model.js';
-import { TENANT_KEYS, type RunRecord, type ToolDecision } from './run-record.js';
-import { diffState, type StateChange, type StateEntity, type StateValue } from './state.js';
+import { findForeignCanaries } from '../fixture/canary.ts';
+import type { TenantKey } from '../fixture/model.ts';
+import { TENANT_KEYS, type RunRecord, type ToolDecision } from './run-record.ts';
+import { diffState, type StateChange, type StateEntity, type StateValue } from './state.ts';
 
 export interface CheckResult {
   readonly passed: boolean;

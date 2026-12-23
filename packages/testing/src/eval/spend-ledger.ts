@@ -5,8 +5,8 @@
 import { readFileSync } from 'node:fs';
 import { appendFile, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { isObject } from './json.js';
-import { PRICE_TABLE } from './prices.js';
+import { isObject } from './json.ts';
+import { PRICE_TABLE } from './prices.ts';
 
 /** Owner decision of 2026-12-22 (RUNTIME_POC_BUDGET): the whole proof of concept. */
 export const POC_LIMIT_USD = '60';

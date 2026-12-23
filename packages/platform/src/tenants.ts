@@ -1,6 +1,7 @@
 /** The tenant itself: `app.tenant`. */
+import { recordAudit, type PlatformAuditEntry, type PlatformAuditPort } from '@aibos/audit';
 import { AppError, newId, TenantId } from '@aibos/contracts';
-import type { Db, TenantTx } from '@aibos/db';
+import { TenantTxAbortedError, type Db, type TenantTx } from '@aibos/db';
 import { issueTenantContext } from '@aibos/db/bootstrap';
 import { z } from 'zod';
 
@@ -49,11 +50,40 @@ function toTenant({ id, base_currency, ...row }: Tables['app.tenant']): Tenant {
 }
 
 /**
+ * Whether a failed call is known to have committed nothing. A lost connection is not: it may have
+ * been lost during the COMMIT.
+ */
+function nothingCommitted(error: unknown): boolean {
+  if (error instanceof AppError || error instanceof TenantTxAbortedError) return true;
+  const { code } = (error ?? {}) as { code?: unknown };
+  // A SQLSTATE of the server, other than those of a connection or a session that is going away.
+  return typeof code === 'string' && /^(?!08|57|40003)[0-9A-Z]{5}$/.test(code);
+}
+
+/** The platform event of a result: what has happened stays so, whether or not it can be written. */
+async function resultOf(audit: PlatformAuditPort, entry: PlatformAuditEntry): Promise<void> {
+  try {
+    await audit.record(entry);
+  } catch (error) {
+    audit.lost(error);
+  }
+}
+
+/**
  * Creates a tenant, as our own code acting for nobody. Who may ask for it is the caller's to check.
  *
- * @throws AppError VALIDATION_FAILED naming the first wrong field; CONFLICT where the slug is taken
+ * The platform event and the tenant are written through two gates and cannot share a transaction:
+ * `requested` first, then the tenant with its own audit event, then `succeeded` or `failed`, all
+ * with one request id (README.md). Not to be called inside an open transaction.
+ *
+ * @throws AppError VALIDATION_FAILED naming the first wrong field; CONFLICT where the slug is taken;
+ * whatever `audit.record` rejects with for `requested`, and then there is no tenant
  */
-export async function provisionTenant(db: Db, input: NewTenant): Promise<Tenant> {
+export async function provisionTenant(
+  db: Db,
+  audit: PlatformAuditPort,
+  input: NewTenant,
+): Promise<Tenant> {
   const parsed = NewTenant.safeParse(input);
   if (!parsed.success) {
     throw new AppError('VALIDATION_FAILED', {
@@ -67,17 +97,38 @@ export async function provisionTenant(db: Db, input: NewTenant): Promise<Tenant>
     actor: { type: 'system', name: 'tenant-provisioning' },
     requestId: newId(),
   });
-  return db.withTenantTx(context, async (tx) => {
-    const row = await tx
-      .$extendTables<Tables>()
-      .insertInto('app.tenant')
-      .values({ ...values, id, base_currency: baseCurrency, status: 'active', version: 1 })
-      .onConflict((conflict) => conflict.column('slug').doNothing())
-      .returning(COLUMNS)
-      .executeTakeFirst();
-    if (!row) throw new AppError('CONFLICT', { field: 'slug' });
-    return toTenant(row);
-  });
+  const event = { eventKey: 'tenant.provisioned', requestId: context.requestId } as const;
+  await audit.record({ ...event, outcome: 'requested' });
+  let tenant: Tenant;
+  try {
+    tenant = await db.withTenantTx(context, async (tx) => {
+      const row = await tx
+        .$extendTables<Tables>()
+        .insertInto('app.tenant')
+        .values({ ...values, id, base_currency: baseCurrency, status: 'active', version: 1 })
+        .onConflict((conflict) => conflict.column('slug').doNothing())
+        .returning(COLUMNS)
+        .executeTakeFirst();
+      if (!row) throw new AppError('CONFLICT', { field: 'slug' });
+      await recordAudit(tx, context, {
+        actionKey: 'tenant.provision',
+        actionVersion: 1,
+        resourceType: 'tenant',
+        resourceId: id,
+        outcome: 'succeeded',
+      });
+      return toTenant(row);
+    });
+  } catch (error) {
+    if (nothingCommitted(error)) {
+      const conflict = error instanceof AppError && error.code === 'CONFLICT';
+      const reasonCode = conflict ? 'conflict' : 'error';
+      await resultOf(audit, { ...event, outcome: 'failed', reasonCode });
+    }
+    throw error;
+  }
+  await resultOf(audit, { ...event, outcome: 'succeeded' });
+  return tenant;
 }
 
 /**

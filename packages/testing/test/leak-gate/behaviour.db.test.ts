@@ -186,6 +186,26 @@ describe('known limit: how much there is, and other sessions', () => {
     expect(counts).toEqual({ estimate: all, live: all });
   });
 
+  // So the internal id of somebody else's row is no secret to whoever can run EXPLAIN.
+  it('EXPLAIN estimates tell where the ids of the rows of others lie', async () => {
+    await copy.superuser.query(
+      `INSERT INTO app.leak_sample (tenant_id, id, code)
+         SELECT '${copy.tenants[1]}', ('80000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+                'estimate-' || n FROM generate_series(1, 5000) n`,
+    );
+    await total();
+    const estimate = async (id: string) => {
+      const [plan] = await asStranger<Record<string, string>>(
+        `EXPLAIN SELECT 1 FROM app.leak_sample WHERE id < '${id}'`,
+      );
+      return Number(/rows=(\d+)/.exec(plan?.['QUERY PLAN'] ?? '')?.[1]);
+    };
+    const below = await estimate('7fffffff-ffff-4fff-8fff-ffffffffffff');
+    const above = await estimate('80000000-0000-4000-9000-000000000000');
+    expect(above).toBeGreaterThan(10 * below);
+    expect(await asStranger('SELECT id FROM app.leak_sample')).toEqual([]);
+  });
+
   it('pg_stats, with values from the rows, shows nothing', async () => {
     await total();
     const sql = `SELECT attname FROM pg_stats WHERE tablename = 'leak_sample'`;

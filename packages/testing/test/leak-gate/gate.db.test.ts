@@ -28,6 +28,7 @@ const TENANTS = 'app.tenant';
 const USERS = 'app.app_user';
 const MEMBERS = 'app.membership';
 const EVENTS = 'app.audit_event';
+const ACTIVE = 'app.active_tenant';
 const PLATFORM = 'app.platform_audit_event';
 const REFUSE = 'app.refuse_audit_change()';
 /** What every database here holds beside what a case adds. */
@@ -768,6 +769,9 @@ const RED: Red[] = [
     [USERS, 'UPDATE (id)'],
     [USERS, 'UPDATE (email)'],
     [USERS, 'DELETE'],
+    [ACTIVE, 'SELECT'],
+    [ACTIVE, 'UPDATE (user_id)'],
+    [ACTIVE, 'UPDATE (session_ref)'],
   ].map(([name = '', privilege = '']): Red => ({
     name: `${privilege} on ${name} granted to app_auth`,
     owner: `GRANT ${privilege} ON ${name} TO app_auth`,
@@ -796,6 +800,11 @@ const RED: Red[] = [
     [USERS, 'INSERT'],
     [USERS, 'UPDATE (email)'],
     [USERS, 'DELETE'],
+    [ACTIVE, 'SELECT'],
+    [ACTIVE, 'SELECT (session_ref)'],
+    [ACTIVE, 'INSERT'],
+    [ACTIVE, 'UPDATE'],
+    [ACTIVE, 'DELETE'],
   ].map(([name = '', privilege = '']): Red => ({
     name: `${privilege} on ${name} granted to app_runtime`,
     owner: `GRANT ${privilege} ON ${name} TO app_runtime`,
@@ -812,6 +821,8 @@ const RED: Red[] = [
     [USERS, 'own_account', `${PERSON.replace('user_id', 'id')} OR email LIKE '%.test'`],
     [USERS, 'tenant_members', 'true'],
     [USERS, 'tenant_members', `EXISTS (SELECT FROM ${MEMBERS})`],
+    [ACTIVE, 'own_active_tenant', 'true'],
+    [ACTIVE, 'own_active_tenant', `${PERSON} OR session_ref = 'x'`],
   ].map(([name = '', which = '', using = '']): Red => ({
     name: `${which} on ${name} USING (${using})`,
     owner: `ALTER POLICY ${which} ON ${name} USING (${using})`,
@@ -1877,6 +1888,60 @@ describe('an isolation column', () => {
     ]);
     expect(tenantTables).toHaveLength(TABLES.length - 1);
     expect(globalTables.map(({ name }) => name)).toContain('tenant');
+  });
+});
+
+describe('the table of a person', () => {
+  const own = ALLOWLIST.find(
+    (item): item is AllowlistEntry => 'object' in item && item.object === ACTIVE,
+  );
+  const rest = ALLOWLIST.filter((item) => item !== own);
+  const audited = async (change: Partial<AllowlistEntry>) => {
+    if (!own) throw new Error('no entry for the active tenant');
+    return database.audit([...rest, { ...own, ...change }]);
+  };
+
+  it('is neither a tenant table nor a global one', async () => {
+    const { tenantTables, globalTables, personTables, violations } = await audited({});
+    expect(violations).toEqual([]);
+    expect(personTables).toEqual([
+      { schema: 'app', name: 'active_tenant', personColumn: 'user_id' },
+    ]);
+    const others = [...tenantTables, ...globalTables].map(({ name }) => name);
+    expect(others).not.toContain('active_tenant');
+  });
+
+  it('is a tenant table, to be tried as one, without the word of its entry', async () => {
+    if (!own) throw new Error('no entry for the active tenant');
+    const { person, ...ordinary } = own;
+    expect(person).toBe('user_id');
+    const { tenantTables, personTables } = await database.audit([...rest, ordinary]);
+    expect(personTables).toEqual([]);
+    expect(tenantTables.map(({ name }) => name)).toContain('active_tenant');
+  });
+
+  it.each<[string, () => Partial<AllowlistEntry>, string]>([
+    [
+      'with a privilege for app_runtime',
+      () => ({ privileges: { app_runtime: ['SELECT(session_ref)'], app_auth: [] } }),
+      'app_runtime has nothing',
+    ],
+    [
+      'with a policy for app_runtime',
+      () => ({
+        replacement: (own?.replacement ?? []).map((policy) => ({
+          ...policy,
+          roles: ['app_auth', 'app_runtime'],
+        })),
+      }),
+      'for app_auth alone',
+    ],
+    ['without a tenant_id', () => ({ exempts: ['tenant-column', 'policy-exact'] }), 'is global'],
+  ])('is not accepted %s', async (_, change, detail) => {
+    const { violations } = await audited(change());
+    const stale = violations.find(({ rule }) => rule === 'stale-allowlist');
+    expect(stale?.object).toBe(ACTIVE);
+    expect(stale?.detail).toContain(detail);
   });
 });
 

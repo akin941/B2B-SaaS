@@ -854,6 +854,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
 const PERSON = `(SELECT nullif(current_setting('app.user_id', true), '')::uuid)`;
 const [USERS, MEMBERS, TENANTS] = ['app.app_user', 'app.membership', 'app.tenant'];
 const PLATFORM = 'app.platform_audit_event';
+const ACTIVE = 'app.active_tenant';
 const OWN = `user_id = ${PERSON}`;
 const MEMBER_OF = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.tenant_id = tenant.id)`;
 const MEMBER_HERE = `EXISTS (SELECT FROM ${MEMBERS} m WHERE m.user_id = app_user.id)`;
@@ -878,6 +879,7 @@ const account = using('own_account', USERS, `id = ${PERSON}`);
 const members = using('own_memberships', MEMBERS, OWN);
 const own = using('own_tenants', TENANTS, MEMBER_OF);
 const people = using('tenant_members', USERS, MEMBER_HERE);
+const active = using('own_active_tenant', ACTIVE, OWN);
 const granted = (privilege: string, table: string, role: string) => ({
   name: `${privilege} on ${table} granted to ${role}`,
   mutate: `GRANT ${privilege} ON ${table} TO ${role}`,
@@ -948,6 +950,44 @@ const SHARED: readonly SharedBreak[] = [
     revert: `ALTER TABLE ${PLATFORM} ${change === 'DISABLE' ? 'ENABLE' : 'FORCE'} ROW LEVEL SECURITY`,
     catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', PLATFORM] as const,
     global: [`global-access ${PLATFORM}`],
+  })),
+  // The table of a person: whoever could set another one's row would choose a tenant for them.
+  ...[
+    'true',
+    `${OWN} OR ${PERSON} IS NULL`,
+    `user_id = (SELECT current_setting('app.user_id', true)::uuid)`,
+    `${OWN} OR ${TENANT}`,
+    OWN.replace('=', '<='),
+    OWN.replace('=', '>='),
+  ].map((wrong): SharedBreak => ({ ...active(wrong), preLogin: [`auth-access ${ACTIVE}`] })),
+  { ...active('false'), preLogin: [`own-visible ${ACTIVE}`] },
+  {
+    name: `own_active_tenant on ${ACTIVE} WITH CHECK (true)`,
+    mutate: `ALTER POLICY own_active_tenant ON ${ACTIVE} WITH CHECK (true)`,
+    revert: `ALTER POLICY own_active_tenant ON ${ACTIVE} WITH CHECK (${OWN})`,
+    catalog: ['policy-exact', ACTIVE],
+    preLogin: [`auth-access ${ACTIVE}`],
+  },
+  ...['SELECT', 'SELECT (session_ref)', 'INSERT', 'UPDATE', 'DELETE'].map(
+    (privilege): SharedBreak => ({
+      ...granted(privilege, ACTIVE, 'app_runtime'),
+      preLogin: [`auth-access ${ACTIVE}`],
+    }),
+  ),
+  ...['UPDATE (user_id)', 'UPDATE (session_ref)'].map((privilege): SharedBreak => ({
+    ...granted(privilege, ACTIVE, 'app_auth'),
+    preLogin: [`auth-access ${ACTIVE}`],
+  })),
+  ...(['app_runtime', 'app_auth'] as const).map((role): SharedBreak => ({
+    ...granted('TRUNCATE', ACTIVE, role),
+    ...{ catalog: ['runtime-grants', ACTIVE], preLogin: [`auth-access ${ACTIVE}`] },
+  })),
+  ...(['DISABLE', 'NO FORCE'] as const).map((change) => ({
+    name: `${change} ROW LEVEL SECURITY on ${ACTIVE}`,
+    mutate: `ALTER TABLE ${ACTIVE} ${change} ROW LEVEL SECURITY`,
+    revert: `ALTER TABLE ${ACTIVE} ${change === 'DISABLE' ? 'ENABLE' : 'FORCE'} ROW LEVEL SECURITY`,
+    catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', ACTIVE] as const,
+    preLogin: [`auth-access ${ACTIVE}`],
   })),
   {
     name: 'the migration journal opened to a tenant',

@@ -68,8 +68,13 @@ CREATE POLICY publish_own ON pgboss.job_common FOR INSERT TO app_runtime
 -- of that queue. They are what keeps one job from stopping all others (a policy with a unique index,
 -- retries without end, a time that a sweep cannot add to). Restrictive, so that it holds beside every
 -- other policy. A setting without a value is equal to no value, and to nothing else.
+--
+-- And no longer than 16 KiB, measured as text and not as it is stored: a worker reads a job as text,
+-- and three kilobytes in the table can be a gigabyte of it (a number of 131,072 digits is stored in
+-- a few bytes, a control character is written as six). No fetch of the queue would get past such a
+-- job. `publishEvent` has the same limit (src/size.ts).
 CREATE POLICY publish_as_queue ON pgboss.job_common AS RESTRICTIVE FOR INSERT TO app_runtime
-  WITH CHECK (EXISTS (
+  WITH CHECK (octet_length(data::text) <= 16384 AND EXISTS (
     SELECT FROM pgboss.queue AS q JOIN pgboss.subscription AS s ON s.name = q.name
     WHERE q.name = job_common.name
       AND s.event = job_common.data ->> 'type'

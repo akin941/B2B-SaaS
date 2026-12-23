@@ -11,10 +11,16 @@ import {
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
 import { actorProblem } from './actors.ts';
+import { fitsInJob, MAX_JOB_BYTES } from './size.ts';
 
 /** The event was not published, and the change it belongs to must not be committed either. */
 export class EventPublishError extends Error {
-  override readonly name = 'EventPublishError';
+  override readonly name: string = 'EventPublishError';
+}
+
+/** The event is longer than a job may be: it carries data, where it should carry an id. */
+export class EventTooLargeError extends EventPublishError {
+  override readonly name = 'EventTooLargeError';
 }
 
 /** What a job takes from its queue, and nothing else of it. */
@@ -54,6 +60,7 @@ type Tables = {
  *
  * @throws EventPublishError for an event not made by `defineEvent`, a payload that is not the
  * event's, or an actor that no worker would accept. It names fields, never values
+ * @throws EventTooLargeError for an event of more than `MAX_JOB_BYTES`, as the database writes it
  */
 export async function publishEvent<E extends EventDefinition>(
   tx: TenantTx,
@@ -76,6 +83,12 @@ export async function publishEvent<E extends EventDefinition>(
     ...{ tenantId, actor, requestId },
     ...{ occurredAt: new Date().toISOString(), payload: parsed.data },
   });
+  const data = JSON.stringify(envelope);
+  if (!fitsInJob(data)) {
+    throw new EventTooLargeError(
+      `${event.type} is longer than ${String(MAX_JOB_BYTES)} bytes: an event carries ids, not data`,
+    );
+  }
   await tx
     .$extendTables<Tables>()
     .insertInto('pgboss.job_common')
@@ -88,7 +101,7 @@ export async function publishEvent<E extends EventDefinition>(
           // One job per consumer: the id is unique within a queue.
           sql<string>`${envelope.eventId}::uuid`.as('id'),
           'q.name',
-          sql`${JSON.stringify(envelope)}::jsonb`.as('data'),
+          sql`${data}::jsonb`.as('data'),
           sql<Date>`now() + q.retention_seconds * interval '1 second'`.as('keep_until'),
           ...SETTINGS.map((column) => `q.${column}` as const),
         ])

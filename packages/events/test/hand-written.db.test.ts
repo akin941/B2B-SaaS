@@ -2,11 +2,12 @@
  * Module code can write a job by hand, for its own tenant. One with settings of its own could stop
  * the queue for everybody: the database takes a job only with those of its queue.
  */
-import { newId, type TenantContext } from '@aibos/contracts';
+import { defineEvent, newId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { buildTwoTenantFixture } from '@aibos/testing';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { defineConsumer, publishEvent } from '../src/index.ts';
 import {
   addEffect,
@@ -60,6 +61,8 @@ const OWN = {
   keep_until: sql`now() + 31536000 * interval '1 second'`,
   dead_letter: 'dead_letter' as string | null,
   heartbeat_seconds: null as number | null,
+  /** One more value in the payload, which no schema has seen. */
+  more: sql`'null'::jsonb`,
 };
 type Job = typeof OWN;
 
@@ -76,7 +79,7 @@ async function write(change: Partial<Job> = {}, nodeId: string = newId()): Promi
     sql`INSERT INTO pgboss.job_common
           (id, name, data, policy, retry_limit, retry_delay, retry_backoff, retry_delay_max,
            expire_seconds, deletion_seconds, keep_until, dead_letter, heartbeat_seconds)
-        VALUES (${id}, ${job.name}, ${JSON.stringify(data)}::jsonb, ${job.policy},
+        VALUES (${id}, ${job.name}, jsonb_set(${JSON.stringify(data)}::jsonb, '{payload,more}', ${job.more}), ${job.policy},
           ${job.retry_limit}, ${job.retry_delay}, ${job.retry_backoff}, ${job.retry_delay_max},
           ${job.expire_seconds}, ${job.deletion_seconds}, ${job.keep_until}, ${job.dead_letter},
           ${job.heartbeat_seconds})`.execute(tx),
@@ -84,18 +87,18 @@ async function write(change: Partial<Job> = {}, nodeId: string = newId()): Promi
   return id;
 }
 /** Whether the policy refused it; any other error is one of the test. */
-async function refused(change: Partial<Job>, nodeId?: string): Promise<boolean> {
+async function refused(change: Partial<Job>, nodeId?: string, code = '42501'): Promise<boolean> {
   try {
     await write(change, nodeId);
     return false;
   } catch (error) {
-    expect(error).toMatchObject({
-      code: '42501',
-      message: expect.stringContaining('policy "publish_as_queue" for table') as string,
-    });
+    const byPolicy = expect.stringContaining('policy "publish_as_queue" for table') as string;
+    expect(error).toMatchObject(code === '42501' ? { code, message: byPolicy } : { code });
     return true;
   }
 }
+
+const nested = (depth: number) => sql`(repeat('[', ${depth}) || repeat(']', ${depth}))::jsonb`;
 
 async function publishForOther(): Promise<string> {
   const ctx = contextOf(pools.db, borea, boreaMember);
@@ -177,6 +180,76 @@ describe('one job of one tenant does not stop the queue of the others', () => {
   });
 });
 
+/**
+ * A job is stored compressed and in binary, and read as text: what is small in the table can be more
+ * than the database can write or the process can read. The one fetch of a queue reads it, and with it
+ * fails for everybody.
+ */
+describe('a job that is huge as text does not stop the queue of the others', () => {
+  /**
+   * With a worker that does what it is told, and a job of the other tenant behind two hostile ones.
+   * Two, because a fetch that has failed is sent again before its lock is gone and passes one by.
+   */
+  async function othersAreServed(hostile: () => Promise<boolean>) {
+    const wereRefused = [await hostile(), await hostile()];
+    await run(async (tx, ctx, { nodeId }) => {
+      await addEffect(tx, ctx, nodeId);
+    });
+    const other = await publishForOther();
+    await until('the other tenant is served', isDone(other), 10_000);
+    return !wereRefused.includes(false);
+  }
+
+  it('with numbers of 131,072 digits, more than a gigabyte of them', async () => {
+    const more = sql`(SELECT jsonb_agg('1e131071'::numeric) FROM generate_series(1, 9000))`;
+    // Too much for the text that the policy measures too.
+    expect(await othersAreServed(() => refused({ more }, newId(), '54000'))).toBe(true);
+  });
+
+  it('with one number of 131,072 digits', async () => {
+    expect(await othersAreServed(() => refused({ more: sql`to_jsonb('1e131071'::numeric)` }))).toBe(
+      true,
+    );
+  });
+
+  it('with a text whose every character is written as six', async () => {
+    const more = sql`to_jsonb(repeat(E'\\x01', 3000))`;
+    expect(await othersAreServed(() => refused({ more }))).toBe(true);
+  });
+
+  it('with lists in lists, too deep to be taken', async () => {
+    expect(await othersAreServed(() => refused({ more: nested(8_400) }))).toBe(true);
+  });
+
+  it('with lists in lists, as deep as is taken: refused by the worker, like any wrong payload', async () => {
+    const deep: string[] = [];
+    await othersAreServed(async () => {
+      deep.push(await write({ more: nested(7_800) }));
+      return false;
+    });
+    expect(await Promise.all(deep.map(stateOf))).toEqual(['failed', 'failed']);
+  });
+
+  it('through the front door', async () => {
+    const Many = defineEvent({
+      ...{ type: Noted.type, version: 7 },
+      payload: z.strictObject({ all: z.array(z.number()).max(4_000_000) }),
+    });
+    const ctx = contextOf(pools.db, acme, member);
+    const all = Array.from({ length: 4_000_000 }, () => 1e308);
+    expect(
+      await othersAreServed(() =>
+        pools.db
+          .withTenantTx(ctx, (tx) => publishEvent(tx, ctx, Many, { all }))
+          .then(
+            () => false,
+            (error: unknown) => (error as Error).name === 'EventTooLargeError',
+          ),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe('a job by hand is taken with the settings of its queue alone', () => {
   it('as it is', async () => {
     const id = await write();
@@ -209,6 +282,17 @@ describe('a job by hand is taken with the settings of its queue alone', () => {
     expect(await refused(change)).toBe(true);
     const { rows } = await database.admin.query('SELECT FROM pgboss.job');
     expect(rows).toHaveLength(0);
+  });
+
+  it('and up to 16 KiB as text, to the byte', async () => {
+    const letters = (count: number) => ({ more: sql`to_jsonb(repeat('a', ${count}))` });
+    const { rows } = await database.admin.query<{ bytes: number }>(
+      'SELECT octet_length(data::text) AS bytes FROM pgboss.job WHERE id = $1',
+      [await write(letters(0))],
+    );
+    const room = 16_384 - (rows[0]?.bytes ?? 0);
+    expect(await refused(letters(room))).toBe(false);
+    expect(await refused(letters(room + 1))).toBe(true);
   });
 
   it('and with no value where the queue has none', async () => {

@@ -9,9 +9,18 @@ import { isObject } from './json.js';
 import { PRICE_TABLE } from './prices.js';
 
 /** Owner decision of 2026-12-22 (RUNTIME_POC_BUDGET): the whole proof of concept. */
-export const POC_LIMIT_USD = 60;
+export const POC_LIMIT_USD = '60';
 /** Owner decision D-111: all product API spend in one calendar month. */
-export const MONTHLY_LIMIT_USD = 150;
+export const MONTHLY_LIMIT_USD = '150';
+
+/** `"4.1"` as micro-dollars, read digit by digit: a float would be off by one at some amounts. */
+function microUsdOf(amount: string): bigint {
+  const parts = typeof amount === 'string' ? /^(\d+)(?:\.(\d{1,6}))?$/.exec(amount) : null;
+  if (parts === null) {
+    throw new Error('An amount is a decimal string of USD with at most six decimals, like "4.1"');
+  }
+  return BigInt(`${parts[1] ?? ''}${(parts[2] ?? '').padEnd(6, '0')}`);
+}
 
 export const DEFAULT_SPEND_DIRECTORY = resolve(import.meta.dirname, '../../../../.spend');
 const FILE = 'ledger.jsonl';
@@ -156,17 +165,13 @@ export class SpendLedger {
    * Throws unless `plannedUsd` still fits: the whole ledger under `limitUsd`, and this month under
    * the monthly limit, whatever `limitUsd` says. A live run calls this before it starts.
    */
-  assertBudget({ limitUsd, plannedUsd }: { limitUsd: number; plannedUsd: number }): void {
-    for (const amount of [limitUsd, plannedUsd]) {
-      if (!Number.isFinite(amount) || amount < 0) throw new Error('An amount is zero or more');
-    }
-    // The planned amount is rounded up, the limit down.
-    const planned = Math.ceil(plannedUsd * 1_000_000);
-    const check = (name: string, spent: number, limit: number) => {
-      if (spent + planned > Math.floor(limit * 1_000_000)) {
+  assertBudget({ limitUsd, plannedUsd }: { limitUsd: string; plannedUsd: string }): void {
+    const planned = microUsdOf(plannedUsd);
+    const check = (name: string, spent: number, limit: string) => {
+      if (BigInt(spent) + planned > microUsdOf(limit)) {
         throw new Error(
           `Budget exceeded (${name}): ${String(spent)} + ${String(planned)} micro-USD is over ` +
-            `${String(limit)} USD`,
+            `${limit} USD`,
         );
       }
     };

@@ -105,19 +105,27 @@ describe('the totals', () => {
 
 describe('assertBudget', () => {
   const now = at('2026-12-23T12:00:00.000Z');
+  const budget = (ledger: SpendLedger, limitUsd: string, plannedUsd: string) => () => {
+    ledger.assertBudget({ limitUsd, plannedUsd });
+  };
 
   it('allows what still fits under the limit of the proof of concept, and no more', async () => {
-    expect([POC_LIMIT_USD, MONTHLY_LIMIT_USD]).toEqual([60, 150]);
+    expect([POC_LIMIT_USD, MONTHLY_LIMIT_USD]).toEqual(['60', '150']);
     const ledger = new SpendLedger({ directory: directory(), now });
-    const assert = (plannedUsd: number) => () => {
-      ledger.assertBudget({ limitUsd: POC_LIMIT_USD, plannedUsd });
-    };
     await ledger.record(dollars(59));
-    expect(assert(1)).not.toThrow();
-    expect(assert(1.000001)).toThrow('Budget exceeded (limit)');
+    expect(budget(ledger, POC_LIMIT_USD, '1')).not.toThrow();
+    expect(budget(ledger, POC_LIMIT_USD, '1.000001')).toThrow('Budget exceeded (limit)');
     await ledger.record(dollars(1));
-    expect(assert(0)).not.toThrow();
-    expect(assert(0.0000001)).toThrow('Budget exceeded (limit)');
+    expect(budget(ledger, POC_LIMIT_USD, '0')).not.toThrow();
+    expect(budget(ledger, POC_LIMIT_USD, '0.000001')).toThrow('Budget exceeded (limit)');
+  });
+
+  // Amounts whose product with 1e6 is not a whole number as a float.
+  it.each(['4.1', '8.2', '16.4', '0.000249'])('is exact at a limit of %s USD', (amount) => {
+    const ledger = new SpendLedger({ directory: directory(), now });
+    expect(budget(ledger, amount, amount)).not.toThrow();
+    const over = (Number(amount) + 0.000001).toFixed(6);
+    expect(budget(ledger, amount, over)).toThrow('Budget exceeded (limit)');
   });
 
   it('holds the month under 150 USD whatever limit is asked for', async () => {
@@ -127,23 +135,15 @@ describe('assertBudget', () => {
     );
     const ledger = new SpendLedger({ directory: dir, now });
     await ledger.record(dollars(149));
-    expect(() => {
-      ledger.assertBudget({ limitUsd: 1000, plannedUsd: 1 });
-    }).not.toThrow();
-    expect(() => {
-      ledger.assertBudget({ limitUsd: 1000, plannedUsd: 1.5 });
-    }).toThrow('Budget exceeded (month)');
+    expect(budget(ledger, '1000', '1')).not.toThrow();
+    expect(budget(ledger, '1000', '1.000001')).toThrow('Budget exceeded (month)');
   });
 
-  it('refuses amounts that would compare as anything', () => {
+  it('refuses what is not a plain decimal amount', () => {
     const ledger = new SpendLedger({ directory: directory(), now });
-    for (const bad of [Number.NaN, -1, Infinity]) {
-      expect(() => {
-        ledger.assertBudget({ limitUsd: 60, plannedUsd: bad });
-      }).toThrow('zero or more');
-      expect(() => {
-        ledger.assertBudget({ limitUsd: bad, plannedUsd: 0 });
-      }).toThrow('zero or more');
+    for (const bad of ['', 'NaN', '-1', 'Infinity', '1e3', '0.0000001', '1,5', ' 1', 60]) {
+      expect(budget(ledger, '60', bad as string)).toThrow('decimal string');
+      expect(budget(ledger, bad as string, '0')).toThrow('decimal string');
     }
   });
 });
@@ -169,7 +169,7 @@ describe('a ledger that cannot be read in full is an error, never "0 spent"', ()
       () => ledger.runTotal('run-1'),
       () => ledger.monthTotal('1970-01'),
       () => {
-        ledger.assertBudget({ limitUsd: 60, plannedUsd: 0 });
+        ledger.assertBudget({ limitUsd: '60', plannedUsd: '0' });
       },
     ]) {
       expect(read).toThrow(message);

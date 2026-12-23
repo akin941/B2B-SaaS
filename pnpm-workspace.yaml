@@ -23,3 +23,9 @@ allowBuilds: {}
 blockExoticSubdeps: true
 # Refuses a version published with weaker evidence (provenance, trusted publisher) than an earlier one.
 trustPolicy: no-downgrade
+
+# Edges that are not there: optional peers of the authentication library that pnpm would link to
+# our test tools and our database driver. The dependency policy has them on a closed list.
+overrides:
+  'better-auth>vitest': '-'
+  'better-auth>pg': '-'

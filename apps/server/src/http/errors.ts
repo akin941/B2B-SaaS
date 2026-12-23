@@ -2,7 +2,6 @@
 import { AppError, ErrorBody, type ErrorCode, type ErrorParams } from '@aibos/contracts';
 import { TenantTxAbortedError } from '@aibos/db';
 import { DbCheckError } from '@aibos/db/bootstrap';
-import type { FastifyReply } from 'fastify';
 
 export const STATUS: Readonly<Record<ErrorCode, number>> = {
   VALIDATION_FAILED: 400,
@@ -49,10 +48,15 @@ export interface Failure {
   readonly params?: ErrorParams | undefined;
 }
 
+/** A code that nobody listed, from a caller without types, is an internal error. */
+const known = (code: unknown): code is ErrorCode =>
+  typeof code === 'string' && Object.hasOwn(STATUS, code);
+
 export function failureOf(error: unknown): Failure {
   if (error instanceof AppError) {
     // An internal error has nothing to say to a client.
-    return { code: error.code, params: error.code === 'INTERNAL' ? undefined : error.params };
+    if (!known(error.code) || error.code === 'INTERNAL') return { code: 'INTERNAL' };
+    return { code: error.code, params: error.params };
   }
   if (isRetryable(error)) return { code: 'UNAVAILABLE' };
   const { code } = (error ?? {}) as { code?: unknown };
@@ -60,13 +64,31 @@ export function failureOf(error: unknown): Failure {
   return { code: 'INTERNAL' };
 }
 
-export function sendFailure(reply: FastifyReply, requestId: string, failure: Failure) {
+/** The part of a reply that an answer needs: only server.ts knows whose it is. */
+interface Sendable<R> {
+  header(name: string, value: string): unknown;
+  code(status: number): R;
+  type(contentType: string): R;
+  send(body: string): R;
+}
+
+/**
+ * `retry` says that nothing was done, so the same request may be sent again. Only then does the
+ * answer invite it: after a handler has run, a retry could repeat a write.
+ */
+export function sendFailure<R extends Sendable<R>>(
+  reply: R,
+  requestId: string,
+  failure: Failure,
+  retry = false,
+) {
   const { code, params } = failure;
   const error = { code, ...(params && { params }), requestId };
   const parsed = ErrorBody.safeParse({ error });
   // Parameters that are no plain values are left out rather than sent.
   const body = parsed.success ? parsed.data : { error: { code, requestId } };
-  if (code === 'UNAVAILABLE') void reply.header('retry-after', String(RETRY_AFTER_SECONDS));
+  if (code === 'UNAVAILABLE' && retry)
+    void reply.header('retry-after', String(RETRY_AFTER_SECONDS));
   return reply
     .code(STATUS[code])
     .type('application/json; charset=utf-8')

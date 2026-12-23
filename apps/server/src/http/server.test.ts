@@ -1,17 +1,20 @@
 /** The guard, the bypasses and what leaves the server, with stub ports and no database. */
+import { createInterimPolicy } from '@aibos/authz';
 import { AppError, ErrorBody, newId, TenantContext, type ErrorCode } from '@aibos/contracts';
 import { TenantTxAbortedError, TenantTxRefusedError, type Db } from '@aibos/db';
 import { DbCheckError } from '@aibos/db/bootstrap';
 import { defineRoute, type RouteDefinition } from '@aibos/registry';
 import { connect } from 'node:net';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { LogEntry } from './log.ts';
 import {
   buildServer,
-  REQUEST_MARGIN_MS,
-  requestTimeoutMs,
+  GATE_POOL_WAIT_MS,
+  handlerTimeoutMs,
+  shutdownLimitMs,
   type HttpConfig,
+  type HttpServer,
   type ServerPorts,
 } from './server.ts';
 
@@ -19,7 +22,10 @@ const CONFIG: HttpConfig = {
   bodyLimitBytes: 2_000,
   maxJsonDepth: 8,
   headersTimeoutMs: 10_000,
+  requestTimeoutMs: 15_000,
+  portTimeoutMs: 5_000,
   transactionTimeoutMs: 60_000,
+  handlerMarginMs: 15_000,
   trustedProxies: [],
 };
 
@@ -327,50 +333,19 @@ describe('the guard matrix', () => {
 });
 
 describe('a route added any other way stops the start-up', () => {
-  const handler = () => 'bypass';
-
-  it.each<[string, (app: ReturnType<typeof server>['app']) => unknown]>([
-    ['fastify.get', (app) => app.get('/api/v1/bypass', handler)],
-    ['fastify.post', (app) => app.post('/api/v1/bypass', handler)],
-    ['fastify.head', (app) => app.head('/api/v1/session', handler)],
-    ['fastify.options', (app) => app.options('/api/v1/session', handler)],
-    ['fastify.all', (app) => app.all('/api/v1/bypass', handler)],
-    ['fastify.route', (app) => app.route({ method: 'GET', url: '/api/v1/bypass', handler })],
-  ])('%s', async (_, add) => {
+  it('leaves no way to add one, or anything around the guard, to what is returned', () => {
     const { app } = server();
-    expect(() => add(app)).toThrow('not declared with defineRoute');
-    // Nothing was added.
-    expect((await app.inject({ url: '/api/v1/bypass' })).statusCode).toBe(404);
-  });
-
-  it.each(['', '/api/v1/plugin'])('a plugin with the prefix "%s"', async (prefix) => {
-    const { app } = server();
-    void app.register(
-      async (child) => {
-        await Promise.resolve();
-        child.get('/bypass', handler);
-      },
-      { prefix },
-    );
-    await expect(app.ready()).rejects.toThrow('not declared with defineRoute');
-  });
-
-  it('a not-found handler of a plugin', async () => {
-    const { app } = server();
-    void app.register(
-      async (child) => {
-        await Promise.resolve();
-        child.setNotFoundHandler(handler);
-      },
-      { prefix: '/api/v1/plugin' },
-    );
-    await expect(app.ready()).rejects.toThrow('not-found handler is fixed');
-  });
-
-  it('while the declared routes start', async () => {
-    const { app } = server();
-    await app.ready();
-    await app.close();
+    expect(Object.keys(app).sort()).toEqual(['close', 'inject', 'listen']);
+    expect(Object.getPrototypeOf(app)).toBe(Object.prototype);
+    expect(Object.isFrozen(app)).toBe(true);
+    // @ts-expect-error no error handler that could send what an error says
+    expect(app.setErrorHandler).toBeUndefined();
+    // @ts-expect-error no hook that could answer before the guard
+    expect(app.addHook).toBeUndefined();
+    // @ts-expect-error no server underneath to listen on
+    expect(app.server).toBeUndefined();
+    // @ts-expect-error no way to add a route
+    expect(app.get).toBeUndefined();
   });
 
   it('has no HEAD route beside a GET route', async () => {
@@ -381,7 +356,6 @@ describe('a route added any other way stops the start-up', () => {
   });
 
   it.each<[string, () => RouteDefinition[], string]>([
-    ['two routes with one id', () => [open(() => ({})), { ...open(() => ({})) }], 'defineRoute'],
     [
       'a hand-made route',
       () => [{ ...open(() => ({})), access: { kind: 'session' } }],
@@ -407,6 +381,21 @@ describe('a route added any other way stops the start-up', () => {
   ])('%s', (_, routes, message) => {
     const { all } = ports();
     expect(() => buildServer({ routes: routes(), ports: all, config: CONFIG })).toThrow(message);
+  });
+
+  it('a list that answers differently when it is read again', async () => {
+    const declared = open(() => ({ name: 'declared' }));
+    const forged = { ...declared, path: '/api/v1/forged', id: 'sample.forged' };
+    let reads = 0;
+    const routes = {
+      *[Symbol.iterator]() {
+        yield reads++ === 0 ? declared : forged;
+      },
+    } as unknown as RouteDefinition[];
+    const { all } = ports();
+    const app = buildServer({ routes, ports: all, config: CONFIG });
+    expect((await app.inject({ url: '/api/v1/forged' })).statusCode).toBe(404);
+    expect((await app.inject({ url: '/api/v1/open' })).statusCode).toBe(200);
   });
 });
 
@@ -447,8 +436,9 @@ describe('the tenant and the actor never come from the request', () => {
       ...tenantRequest,
       url: `/api/v1/tenant/a1?__proto__=${other}&limit=1`,
     });
-    expect([200, 400]).toContain(reply.statusCode);
-    expect(JSON.stringify(calls.map(({ args }) => args['input']))).not.toContain(other);
+    expectError(reply, 400, 'VALIDATION_FAILED');
+    expect(reply.body).not.toContain(other);
+    expect(calls).toEqual([]);
   });
 
   it('is ignored in a header', async () => {
@@ -480,16 +470,14 @@ describe('what a client sends', () => {
     expect(calls).toEqual([]);
   });
 
-  it.each([
-    ['a query on a route without one', '/api/v1/session?a=1'],
-    ['a body on a route without one', '/api/v1/open'],
-  ])('refuses %s', async (_, url) => {
+  it('refuses a query on a route without one', async () => {
     const { app, calls } = server();
-    if (url.includes('?')) {
-      expectError(await app.inject({ url }), 400, 'VALIDATION_FAILED');
-      expect(calls).toEqual([]);
-      return;
-    }
+    const reply = await app.inject({ url: '/api/v1/session?a=1' });
+    expectError(reply, 400, 'VALIDATION_FAILED');
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a body on a route without one', async () => {
     let ran = 0;
     const route = defineRoute({
       id: 'sample.bare',
@@ -502,9 +490,10 @@ describe('what a client sends', () => {
         return {};
       },
     });
-    const bare = serving(route).app;
-    expectError(await bare.inject({ method: 'POST', url, payload: {} }), 400, 'VALIDATION_FAILED');
-    expect((await bare.inject({ method: 'POST', url })).statusCode).toBe(200);
+    const { app } = serving(route);
+    const url = '/api/v1/open';
+    expectError(await app.inject({ method: 'POST', url, payload: {} }), 400, 'VALIDATION_FAILED');
+    expect((await app.inject({ method: 'POST', url })).statusCode).toBe(200);
     expect(ran).toBe(1);
   });
 
@@ -597,9 +586,9 @@ describe('what leaves the server', () => {
   });
 
   it.each<[string, unknown, string]>([
-    ['an undeclared field', { name: 'n', secretField: 'canary' }, 'secretField'],
-    ['a nested one', { name: 'n', inner: { n: 1, secretField: 'canary' } }, 'inner.secretField'],
-    ['one in a list', { name: 'n', list: [{ n: 1, secretField: 'canary' }] }, 'list.0.secretField'],
+    ['an undeclared field', { name: 'n', secretField: 'canary' }, '<key>'],
+    ['a nested one', { name: 'n', inner: { n: 1, secretField: 'canary' } }, 'inner.<key>'],
+    ['one in a list', { name: 'n', list: [{ n: 1, secretField: 'canary' }] }, 'list.0.<key>'],
     ['a name that is data', { name: 'n', 'canary@example.test': 1 }, '<key>'],
     ['a wrong type', { name: { canary: true } }, 'name'],
     ['nothing', undefined, ''],
@@ -616,7 +605,20 @@ describe('what leaves the server', () => {
         fields: [field],
       }),
     ]);
-    expect(JSON.stringify(logs)).not.toContain('canary');
+    expect(JSON.stringify(logs)).not.toMatch(/canary|secretField/);
+  });
+
+  it('logs a mismatch of thousands of fields in a few lines', async () => {
+    const many = Object.fromEntries(
+      Array.from({ length: 6_000 }, (_, i) => [`key${String(i)}`, i]),
+    );
+    const list = Array.from({ length: 6_000 }, () => ({ n: 'canary' }));
+    const { app, logs } = serving(open(() => ({ name: 'n', inner: { n: 1, ...many }, list })));
+    expectError(await app.inject({ url: '/api/v1/open' }), 500, 'INTERNAL');
+    expect(logs).toEqual([expect.objectContaining({ count: 6_001 })]);
+    expect((logs[0]?.['fields'] as string[]).length).toBe(5);
+    expect(JSON.stringify(logs).length).toBeLessThan(500);
+    expect(JSON.stringify(logs)).not.toMatch(/key1|canary/);
   });
 
   it('drops what is not a field: a toJSON and a prototype', async () => {
@@ -672,7 +674,8 @@ describe('what leaves the server', () => {
     const reply = await app.inject({ url: '/api/v1/open' });
     const error = expectError(reply, status, code);
     expect(error.params).toEqual(code === 'INTERNAL' ? undefined : { field: 'code' });
-    expect(reply.headers['retry-after']).toBe(code === 'UNAVAILABLE' ? '5' : undefined);
+    // The handler has run: nobody knows that nothing was done.
+    expect(reply.headers['retry-after']).toBeUndefined();
   });
 
   const limit = (code: string) => Object.assign(new Error('canary'), { code });
@@ -698,66 +701,264 @@ describe('what leaves the server', () => {
     const reply = await app.inject({ url: '/api/v1/open' });
     expectError(reply, status, status === 503 ? 'UNAVAILABLE' : 'INTERNAL');
     expect(reply.body).not.toContain('canary');
-    expect(reply.headers['retry-after']).toBe(status === 503 ? '5' : undefined);
+    expect(reply.headers['retry-after']).toBeUndefined();
   });
 });
 
 describe('time limits', () => {
-  const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const SHORT = { transactionTimeoutMs: 100, requestMarginMs: 100 };
+  const after = <T>(ms: number, value: T) =>
+    new Promise<T>((resolve) => setTimeout(resolve, ms, value));
+  const fake = () => vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const HANDLER_MS = handlerTimeoutMs(CONFIG);
 
-  it('a request outlives the longest transaction by the margin', () => {
-    for (const transactionTimeoutMs of [1_000, 60_000, 600_000]) {
-      const config = { ...CONFIG, transactionTimeoutMs };
-      expect(requestTimeoutMs(config)).toBe(transactionTimeoutMs + REQUEST_MARGIN_MS);
-      const { app } = serving(
-        open(() => ({ name: 'n' })),
-        config,
-      );
-      expect(app.server.requestTimeout).toBe(transactionTimeoutMs + REQUEST_MARGIN_MS);
-      expect(app.server.timeout).toBeGreaterThan(app.server.requestTimeout);
-    }
-    // The wait for a connection of the gate, and time to answer.
-    expect(REQUEST_MARGIN_MS).toBeGreaterThan(10_000);
+  it('gives a handler the transaction limit and a margin above the wait for a connection', () => {
+    expect(HANDLER_MS).toBe(CONFIG.transactionTimeoutMs + CONFIG.handlerMarginMs);
+    expect(CONFIG.handlerMarginMs).toBeGreaterThan(GATE_POOL_WAIT_MS);
   });
 
-  it('answers a handler that takes too long as temporary', async () => {
-    const route = open(() => later(2_000).then(() => ({ name: 'canary' })));
-    const { app } = serving(route, SHORT);
-    expectError(await app.inject({ url: '/api/v1/open' }), 503, 'UNAVAILABLE');
+  it.each<[keyof HttpConfig, number]>([
+    ['handlerMarginMs', 0],
+    ['handlerMarginMs', -500],
+    ['handlerMarginMs', Number.NaN],
+    ['handlerMarginMs', Number.POSITIVE_INFINITY],
+    ['handlerMarginMs', GATE_POOL_WAIT_MS],
+    ['requestTimeoutMs', 0],
+    ['portTimeoutMs', -1],
+    ['portTimeoutMs', 1.5],
+    ['transactionTimeoutMs', Number.NaN],
+    ['transactionTimeoutMs', 2 ** 31],
+    ['headersTimeoutMs', 0],
+    ['bodyLimitBytes', Number.NaN],
+  ])('does not start with %s = %d', (name, value) => {
+    expect(() => server({}, { [name]: value })).toThrow(
+      name === 'transactionTimeoutMs' ? 'HTTP' : name,
+    );
   });
 
-  it('answers a handler within the limit', async () => {
-    const route = open(() => later(50).then(() => ({ name: 'n' })));
-    const { app } = serving(route, SHORT);
-    expect((await app.inject({ url: '/api/v1/open' })).statusCode).toBe(200);
+  it('starts with the smallest margin that is above the wait', () => {
+    expect(() => server({}, { handlerMarginMs: GATE_POOL_WAIT_MS + 1 })).not.toThrow();
   });
 
-  it('runs no handler when a port answers after the deadline', async () => {
-    const slow = () => later(400).then(() => session);
-    const { app, calls } = server({ sessions: { resolve: slow } }, SHORT);
-    expectError(await app.inject(tenantRequest), 503, 'UNAVAILABLE');
-    await later(400);
+  it('counts the time of a handler from when it is called, not from the request', async () => {
+    fake();
+    const slowPort = () => after(CONFIG.portTimeoutMs - 1, session);
+    let done = false;
+    const route = defineRoute({
+      id: 'sample.open',
+      method: 'GET',
+      path: '/api/v1/open',
+      access: { kind: 'session' },
+      response: z.strictObject({ done: z.boolean() }),
+      handler: () => after(HANDLER_MS - 1, { done: true }),
+    });
+    const { all } = ports({ sessions: { resolve: slowPort } });
+    const app = buildServer({ routes: [route], ports: all, config: CONFIG });
+    const reply = app.inject({ url: '/api/v1/open' }).finally(() => (done = true));
+    await vi.advanceTimersByTimeAsync(CONFIG.portTimeoutMs + HANDLER_MS - 3);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await reply).statusCode).toBe(200);
+  });
+
+  it('answers a handler that takes too long as of unknown outcome: no retry', async () => {
+    fake();
+    const { app } = serving(open(() => after(HANDLER_MS * 2, { name: 'canary' })));
+    const reply = app.inject({ url: '/api/v1/open' });
+    await vi.advanceTimersByTimeAsync(HANDLER_MS);
+    const late = await reply;
+    expectError(late, 503, 'UNAVAILABLE');
+    expect(late.headers['retry-after']).toBeUndefined();
+  });
+
+  it.each(['sessions', 'tenants', 'policy'] as const)(
+    'gives up on the %s port with a retry, and runs no handler, also not later',
+    async (port) => {
+      fake();
+      const answers = {
+        sessions: session,
+        tenants: null,
+        policy: { allowed: true, reason: 'x' },
+      };
+      const slow = () => after(CONFIG.portTimeoutMs * 2, answers[port]);
+      const method = port === 'policy' ? 'authorize' : 'resolve';
+      const { app, calls } = server({ [port]: { [method]: slow } });
+      const reply = app.inject(tenantRequest);
+      await vi.advanceTimersByTimeAsync(CONFIG.portTimeoutMs);
+      const late = await reply;
+      expectError(late, 503, 'UNAVAILABLE');
+      expect(late.headers['retry-after']).toBe('5');
+      await vi.advanceTimersByTimeAsync(CONFIG.portTimeoutMs * 2);
+      expect(calls).toEqual([]);
+    },
+  );
+
+  it('gives the ports one limit together', async () => {
+    fake();
+    const most = CONFIG.portTimeoutMs * 0.6;
+    const { app, calls } = server({
+      sessions: { resolve: () => after(most, session) },
+      policy: { authorize: () => after(most, { allowed: true, reason: 'x' }) },
+    });
+    const reply = app.inject(tenantRequest);
+    await vi.advanceTimersByTimeAsync(CONFIG.portTimeoutMs * 2);
+    expectError(await reply, 503, 'UNAVAILABLE');
     expect(calls).toEqual([]);
   });
 });
 
+/** An error path in which something else fails. */
+describe('a failure inside the answer to a failure', () => {
+  const throwing = () => {
+    throw new Error('canary-log');
+  };
+  const rejecting = () => Promise.reject(new Error('canary-log'));
+  const boom = () => {
+    throw new Error('canary-handler');
+  };
+
+  it.each<[string, () => unknown]>([
+    ['throws', throwing],
+    ['rejects', rejecting],
+  ])('of a log that %s does not fail the request', async (_, log) => {
+    const failing = buildServer({
+      routes: [open(boom)],
+      ports: ports({ log }).all,
+      config: CONFIG,
+    });
+    const mismatch = buildServer({
+      routes: [open(() => ({ name: 'n', extra: 'canary-row' }))],
+      ports: ports({ log }).all,
+      config: CONFIG,
+    });
+    const port = server({ log, sessions: { resolve: boom } }).app;
+    for (const [reply, status, code] of [
+      [await failing.inject({ url: '/api/v1/open' }), 500, 'INTERNAL'],
+      [await mismatch.inject({ url: '/api/v1/open' }), 500, 'INTERNAL'],
+      [await port.inject(tenantRequest), 401, 'UNAUTHENTICATED'],
+    ] as const) {
+      expectError(reply, status, code);
+      expect(reply.body).not.toContain('canary');
+    }
+  });
+
+  it.each<[string, () => unknown]>([
+    ['a code that nobody listed', () => new AppError('TEAPOT' as ErrorCode, { a: 'canary' })],
+    ['a code of the prototype', () => new AppError('toString' as ErrorCode)],
+    [
+      'an error that cannot be read',
+      () => ({
+        get code(): string {
+          throw new Error('canary-getter');
+        },
+      }),
+    ],
+  ])('of %s is a plain INTERNAL', async (_, make) => {
+    const { app } = serving(
+      open(() => {
+        throw make();
+      }),
+    );
+    const reply = await app.inject({ url: '/api/v1/open' });
+    const error = expectError(reply, 500, 'INTERNAL');
+    expect(Object.keys(error).sort()).toEqual(['code', 'requestId']);
+    expect(reply.body).not.toMatch(/canary|FST_|statusCode/);
+  });
+});
+
+describe('text that the database cannot take', () => {
+  const other = '\\ud800';
+  it.each<[string, object, string]>([
+    ['a NUL in a body value', { payload: '{"name":"a\\u0000b"}' }, 'body.name'],
+    ['a lone surrogate', { payload: `{"name":"${other}"}` }, 'body.name'],
+    ['a NUL in a list', { payload: '{"name":"n","tags":["ok","\\u0000"]}' }, 'body.tags.1'],
+    ['a NUL in a query', { url: '/api/v1/tenant/a1?limit=1%00' }, 'query.limit'],
+    ['a NUL in the path', { url: '/api/v1/tenant/a%00' }, 'params.accountId'],
+    ['a NUL in a name', { payload: '{"name":"n","a\\u0000":1}' }, 'body'],
+  ])('refuses %s with the field and no value', async (_, change, fields) => {
+    const { app, calls } = server();
+    const headers = { 'content-type': 'application/json' };
+    const reply = await app.inject({
+      ...tenantRequest,
+      headers,
+      payload: '{"name":"n"}',
+      ...change,
+    });
+    expect(expectError(reply, 400, 'VALIDATION_FAILED').params).toEqual({ fields });
+    expect(calls).toEqual([]);
+  });
+
+  it('takes other text as it is', async () => {
+    const { app, calls } = server();
+    const reply = await app.inject({ ...tenantRequest, payload: { name: 'İş \u{1F600}' } });
+    expect(reply.statusCode).toBe(200);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe('a method that no route declares', () => {
+  it.each(['QUERY', 'HEAD', 'OPTIONS', 'PROPFIND', 'TRACE'])(
+    '%s is as unknown as a path, and no failure to log',
+    async (method) => {
+      const { app, calls, logs } = server();
+      for (const url of ['/api/v1/session', '/nothing']) {
+        const reply = await app.inject({ method: method as 'GET', url });
+        expect(reply.statusCode).toBe(404);
+      }
+      expect(calls).toEqual([]);
+      expect(logs).toEqual([]);
+    },
+  );
+});
+
+describe('the interim policy', () => {
+  const route = (method: 'GET' | 'DELETE' | 'POST', permission: 'crm.account.read') =>
+    defineRoute({
+      id: 'crm.account.remove',
+      method,
+      path: '/api/v1/accounts',
+      access: { kind: 'tenant', permission },
+      response: z.strictObject({}),
+      handler: () => ({}),
+    });
+  const build = (method: 'GET' | 'DELETE' | 'POST', listed: 'crm.account.read'[]) =>
+    buildServer({
+      routes: [route(method, 'crm.account.read')],
+      ports: ports({ policy: createInterimPolicy({ memberPermissions: listed }) }).all,
+      config: CONFIG,
+    });
+
+  it.each(['DELETE', 'POST'] as const)(
+    'does not start with a %s route on a member permission',
+    (method) => {
+      expect(() => build(method, ['crm.account.read'])).toThrow('interim member permission');
+    },
+  );
+
+  it('serves a GET route on a member permission, and a write route on one that nobody has', () => {
+    expect(() => build('GET', ['crm.account.read'])).not.toThrow();
+    expect(() => build('DELETE', [])).not.toThrow();
+  });
+});
+
 describe('on a socket', () => {
-  const apps: ReturnType<typeof server>['app'][] = [];
+  const apps: HttpServer[] = [];
   afterEach(async () => {
     await Promise.all(apps.splice(0).map((app) => app.close()));
   });
 
-  const listening = async (app: ReturnType<typeof server>['app']): Promise<string> => {
+  const listening = async (app: HttpServer): Promise<number> => {
     apps.push(app);
     return app.listen({ host: '127.0.0.1', port: 0 });
   };
 
   /** What the server sends to a client that writes this and then waits. */
-  const raw = (address: string, text: string) =>
+  const raw = (port: number, text: string) =>
     new Promise<string>((resolve, reject) => {
       let received = '';
-      const socket = connect(Number(new URL(address).port), '127.0.0.1', () => {
+      const socket = connect(port, '127.0.0.1', () => {
         socket.write(text);
       });
       socket.setEncoding('utf8');
@@ -768,24 +969,68 @@ describe('on a socket', () => {
       });
     });
 
-  it('gives up on headers that do not end', async () => {
-    const address = await listening(server({}, { headersTimeoutMs: 200 }).app);
-    const answer = await raw(address, 'GET /api/v1/session HTTP/1.1\r\nHost: x\r\n');
-    expect(answer).toMatch(/^HTTP\/1\.1 408 /);
-  });
+  const head = (length: number) =>
+    'POST /api/v1/public HTTP/1.1\r\nHost: x\r\nConnection: close\r\n' +
+    `Content-Type: application/json\r\nContent-Length: ${String(length)}\r\n\r\n`;
 
-  it('gives up on a body that does not end', async () => {
-    const config = { transactionTimeoutMs: 200, requestMarginMs: 100, headersTimeoutMs: 100 };
-    const { app, calls } = server({}, config);
-    const address = await listening(app);
-    const head =
-      'POST /api/v1/public HTTP/1.1\r\nHost: x\r\n' +
-      'Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{';
-    await raw(address, head);
+  it.each<[string, string]>([
+    ['headers', 'GET /api/v1/session HTTP/1.1\r\nHost: x\r\n'],
+    ['a body', `${head(100)}{`],
+  ])('gives up on %s that do not end', async (_, text) => {
+    const { app, calls } = server({}, { headersTimeoutMs: 200, requestTimeoutMs: 300 });
+    const answer = await raw(await listening(app), text);
+    expect(answer).toMatch(/^HTTP\/1\.1 408 /);
+    const body = ErrorBody.parse(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n') + 4)));
+    expect(body.error.code).toBe('VALIDATION_FAILED');
     expect(calls).toEqual([]);
   });
 
-  it('runs a POST handler to its end within the limit, the body read', async () => {
+  it.each<[string, string, number]>([
+    ['what is no HTTP', 'canary /api/v1/secret\r\n\r\n', 400],
+    ['headers too large', `GET /api/v1/canary HTTP/1.1\r\nX: ${'a'.repeat(40_000)}\r\n\r\n`, 431],
+  ])('answers %s with no version, path or text of the request', async (_, text, status) => {
+    const answer = await raw(await listening(server().app), text);
+    expect(answer).toMatch(new RegExp(`^HTTP/1\\.1 ${String(status)} `));
+    expect(answer).not.toMatch(/canary|fastify|node|api\/v1|\d+\.\d+\.\d+|server:/i);
+  });
+
+  it('runs the handler for a body that arrives slowly but within the limit', async () => {
+    const { app, calls } = server({}, { requestTimeoutMs: 2_000 });
+    const port = await listening(app);
+    const answer = await new Promise<string>((resolve) => {
+      let received = '';
+      const socket = connect(port, '127.0.0.1', () => {
+        socket.write(head(2));
+        setTimeout(() => socket.write('{}'), 300);
+      });
+      socket.on('data', (data) => (received += String(data)));
+      socket.on('close', () => {
+        resolve(received);
+      });
+    });
+    expect(answer).toMatch(/^HTTP\/1\.1 200 /);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not log a client that goes away while it sends', async () => {
+    const { app, logs, calls } = server();
+    const port = await listening(app);
+    for (let i = 0; i < 20; i++) {
+      await new Promise<void>((resolve) => {
+        const socket = connect(port, '127.0.0.1', () => {
+          socket.write(`${head(100)}{`, () => setTimeout(() => socket.resetAndDestroy(), 5));
+        });
+        socket.on('close', () => {
+          resolve();
+        });
+      });
+    }
+    await app.close();
+    expect(logs).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('runs a POST handler to its end, the body read', async () => {
     const route = defineRoute({
       id: 'sample.slow',
       method: 'POST',
@@ -793,10 +1038,11 @@ describe('on a socket', () => {
       access: { kind: 'public', reason: 'test' },
       body: z.strictObject({}),
       response: z.strictObject({}),
-      handler: () => new Promise<Record<string, never>>((resolve) => setTimeout(resolve, 200, {})),
+      handler: () => new Promise<Record<string, never>>((resolve) => setTimeout(resolve, 500, {})),
     });
-    const address = await listening(serving(route).app);
-    const reply = await fetch(`${address}/api/v1/slow`, {
+    // Longer than the receive limit: the handler's time is its own.
+    const port = await listening(serving(route, { requestTimeoutMs: 200 }).app);
+    const reply = await fetch(`http://127.0.0.1:${String(port)}/api/v1/slow`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
@@ -804,27 +1050,48 @@ describe('on a socket', () => {
     expect(reply.status).toBe(200);
   });
 
-  it.each([
-    [[], '127.0.0.1'],
-    [['127.0.0.1'], '203.0.113.7'],
-    [['192.0.2.1'], '127.0.0.1'],
-  ])('with the trusted proxies %j sees the client %s', async (trustedProxies, expected) => {
-    const route = defineRoute({
-      id: 'sample.open',
-      method: 'GET',
-      path: '/api/v1/open',
-      access: { kind: 'public', reason: 'test' },
-      response: z.strictObject({}),
-      handler: () => ({}),
+  it.each<[string, string]>([
+    ['nothing', ''],
+    ['its headers, byte by byte', 'GET /api/v1/session HTTP/1.1\r\nX: '],
+    ['its body, byte by byte', `${head(1_000)}{`],
+  ])('closes although a client goes on sending %s', async (_, start) => {
+    const { app } = server({}, { headersTimeoutMs: 500, requestTimeoutMs: 500 });
+    const port = await listening(app);
+    const socket = connect(port, '127.0.0.1');
+    socket.on('error', () => undefined);
+    await new Promise((resolve) => socket.once('connect', resolve));
+    if (start !== '') socket.write(start);
+    const drip = setInterval(() => socket.write(' '), 50);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const started = performance.now();
+    await app.close();
+    clearInterval(drip);
+    socket.destroy();
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  it('closes after the running requests, within the shutdown limit', async () => {
+    const release = Promise.withResolvers<Record<string, never>>();
+    const entered = Promise.withResolvers<undefined>();
+    const route = open(() => {
+      entered.resolve(undefined);
+      return release.promise.then(() => ({ name: 'n' }));
     });
-    const { app } = serving(route, { trustedProxies });
-    let seen: string | undefined;
-    app.addHook('onResponse', (request, _, done) => {
-      seen = request.ip;
-      done();
-    });
-    const address = await listening(app);
-    await fetch(`${address}/api/v1/open`, { headers: { 'x-forwarded-for': '203.0.113.7' } });
-    await expect.poll(() => seen).toBe(expected);
+    const config = { ...CONFIG, requestTimeoutMs: 200 };
+    const { app } = serving(route, config);
+    const port = await listening(app);
+    const running = fetch(`http://127.0.0.1:${String(port)}/api/v1/open`);
+    await entered.promise;
+    let closed = false;
+    const closing = app.close().then(() => (closed = true));
+    // Past several sweeps: a request that has arrived is not cut off.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(closed).toBe(false);
+    release.resolve({});
+    expect((await running).status).toBe(200);
+    await closing;
+    expect(shutdownLimitMs(config)).toBe(
+      200 + config.portTimeoutMs + handlerTimeoutMs(config) + 5_000,
+    );
   });
 });

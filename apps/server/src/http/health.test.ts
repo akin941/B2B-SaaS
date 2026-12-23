@@ -1,25 +1,30 @@
 import { newId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
+import { DbCheckError } from '@aibos/db/bootstrap';
 import { describe, expect, it, vi } from 'vitest';
 import { healthRoutes } from './health.ts';
+import type { Log, LogEntry } from './log.ts';
 import { buildServer } from './server.ts';
 
-function serving(ping: () => Promise<void>, timeoutMs?: number) {
+function serving(ping: () => Promise<void>, timeoutMs?: number, log: Log = () => undefined) {
   const none = () => Promise.resolve(null);
   return buildServer({
-    routes: healthRoutes({ ping, ...(timeoutMs !== undefined && { timeoutMs }) }),
+    routes: healthRoutes({ ping, log, ...(timeoutMs !== undefined && { timeoutMs }) }),
     ports: {
       sessions: { resolve: none },
       tenants: { resolve: none },
       policy: { authorize: () => Promise.resolve({ allowed: false, reason: newId() }) },
       db: {} as Db,
-      log: () => undefined,
+      log,
     },
     config: {
       bodyLimitBytes: 100,
       maxJsonDepth: 2,
       headersTimeoutMs: 1_000,
+      requestTimeoutMs: 1_000,
+      portTimeoutMs: 1_000,
       transactionTimeoutMs: 1_000,
+      handlerMarginMs: 15_000,
       trustedProxies: [],
     },
   });
@@ -44,6 +49,31 @@ describe('health', () => {
     const answer = await get(app, 'ready');
     expect(answer).toEqual(NOT_READY);
     expect(JSON.stringify(answer)).not.toContain('canary');
+  });
+
+  it('logs which check failed and the kind of error, and no message', async () => {
+    const logs: LogEntry[] = [];
+    const failed = new DbCheckError('role', 'canary-bypassrls');
+    const app = serving(
+      () => Promise.reject(failed),
+      undefined,
+      (entry) => logs.push(entry),
+    );
+    expect(await get(app, 'ready')).toEqual(NOT_READY);
+    expect(logs[0]).toMatchObject({ event: 'not-ready', check: 'role', error: 'DbCheckError' });
+    expect(JSON.stringify(logs)).not.toContain('canary');
+  });
+
+  it('is not ready, and says nothing more, when the log throws too', async () => {
+    const app = serving(
+      () => Promise.reject(new Error('canary')),
+      undefined,
+      () => {
+        throw new Error('canary-log');
+      },
+    );
+    const answer = await get(app, 'ready');
+    expect(answer).toEqual(NOT_READY);
   });
 
   it('is not ready when the database takes too long', async () => {

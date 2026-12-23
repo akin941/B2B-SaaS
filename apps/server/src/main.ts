@@ -28,9 +28,13 @@ function reason(error: unknown): string {
 
 async function api(): Promise<void> {
   const server = await startApi(process.env);
+  let stopping = false;
   const stop = () => {
+    // A second signal, of either kind, ends the process at once.
+    if (stopping) process.exit(EXIT.failed);
+    stopping = true;
     say('stopping');
-    // A request that never ends must not keep the process for good. A second signal ends it.
+    // A request that never ends must not keep the process for good.
     setTimeout(() => {
       say('running requests did not finish in time');
       process.exit(EXIT.failed);
@@ -45,8 +49,8 @@ async function api(): Promise<void> {
       },
     );
   };
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  process.on('SIGINT', stop);
   // After the handlers: whoever reads this line may send a signal at once.
   say(`listening on port ${String(server.port)}`);
 }

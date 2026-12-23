@@ -1,13 +1,14 @@
 /** `api` mode: the database checks, then the server; on the way out, the other way round. */
 import { createInterimPolicy } from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
+import type { Db } from '@aibos/db';
 import { createDb } from '@aibos/db/bootstrap';
 import type { SessionResolver, TenantContextResolver } from '@aibos/identity';
 import type { RouteDefinition } from '@aibos/registry';
-import type { AddressInfo } from 'node:net';
 import { ApiEnv } from './config.ts';
 import { stderrLog } from './http/log.ts';
-import { buildServer, requestTimeoutMs, type HttpConfig } from './http/server.ts';
+import type { GuardPorts } from './http/guard.ts';
+import { buildServer, handlerTimeoutMs, shutdownLimitMs, type HttpConfig } from './http/server.ts';
 import {
   collectRoutes,
   INTERIM_MEMBER_PERMISSIONS,
@@ -15,29 +16,41 @@ import {
   type RouteDependencies,
 } from './routes.ts';
 
-/** Until A1-04b: nobody is signed in, so only public routes answer. */
 const noSessions: SessionResolver = { resolve: () => Promise.resolve(null) };
 const noTenants: TenantContextResolver = { resolve: () => Promise.resolve(null) };
 
 export interface Api {
   readonly port: number;
-  /** For how long `close` may reasonably take. */
+  /** What a handler has, from the same transaction limit that the gate was given. */
+  readonly handlerTimeoutMs: number;
+  /** For how long `close` may take at most. */
   readonly closeLimitMs: number;
   /** Takes no new request, finishes the running ones, then closes the pool. */
   close(): Promise<void>;
 }
 
+export interface ApiOptions {
+  readonly routes?: (dependencies: RouteDependencies) => readonly RouteDefinition[];
+  /** Who is calling. Until A1-04b: nobody, so only public routes answer. */
+  readonly ports?: (db: Db) => Partial<Pick<GuardPorts, 'sessions' | 'tenants' | 'policy'>>;
+}
+
 export async function startApi(
   env: Readonly<Record<string, string | undefined>>,
-  routesOf: (dependencies: RouteDependencies) => readonly RouteDefinition[] = (dependencies) =>
-    collectRoutes(routePackages(dependencies)),
+  options: ApiOptions = {},
 ): Promise<Api> {
+  const routesOf =
+    options.routes ??
+    ((dependencies: RouteDependencies) => collectRoutes(routePackages(dependencies)));
   const config = loadConfig(ApiEnv, env);
   const http: HttpConfig = {
     bodyLimitBytes: config.HTTP_BODY_LIMIT_BYTES,
     maxJsonDepth: config.HTTP_MAX_JSON_DEPTH,
     headersTimeoutMs: config.HTTP_HEADERS_TIMEOUT_MS,
+    requestTimeoutMs: config.HTTP_REQUEST_TIMEOUT_MS,
+    portTimeoutMs: config.HTTP_PORT_TIMEOUT_MS,
     transactionTimeoutMs: config.DB_TRANSACTION_TIMEOUT_MS,
+    handlerMarginMs: config.HTTP_HANDLER_MARGIN_MS,
     trustedProxies: config.HTTP_TRUSTED_PROXIES,
   };
   const policy = createInterimPolicy({ memberPermissions: INTERIM_MEMBER_PERMISSIONS });
@@ -50,17 +63,25 @@ export async function startApi(
     transactionTimeoutMs: config.DB_TRANSACTION_TIMEOUT_MS,
   });
   try {
-    const app = buildServer({
-      routes: routesOf({ ping: () => db.ping() }),
-      ports: { sessions: noSessions, tenants: noTenants, policy, db, log: stderrLog },
+    const server = buildServer({
+      routes: routesOf({ ping: () => db.ping(), log: stderrLog }),
+      ports: {
+        sessions: noSessions,
+        tenants: noTenants,
+        policy,
+        db,
+        log: stderrLog,
+        ...options.ports?.(db),
+      },
       config: http,
     });
-    await app.listen({ host: config.HTTP_HOST, port: config.HTTP_PORT });
+    const port = await server.listen({ host: config.HTTP_HOST, port: config.HTTP_PORT });
     return {
-      port: (app.server.address() as AddressInfo).port,
-      closeLimitMs: requestTimeoutMs(http) + 5_000,
+      port,
+      handlerTimeoutMs: handlerTimeoutMs(http),
+      closeLimitMs: shutdownLimitMs(http),
       close: async () => {
-        await app.close();
+        await server.close();
         await db.close();
       },
     };

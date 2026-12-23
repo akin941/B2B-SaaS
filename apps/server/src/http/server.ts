@@ -1,6 +1,8 @@
 /**
- * The HTTP server. Routes come from `defineRoute` and from nowhere else; every request runs
- * session, tenant, policy, input, handler, response, in that order.
+ * The HTTP server, and the only file that touches Fastify. Routes come from `defineRoute` and from
+ * nowhere else; every request runs session, tenant, policy, input, handler, response, in that
+ * order. What `buildServer` returns cannot add a hook, an error handler or a route: what a route
+ * needs, it gets through the route contract.
  */
 import { AppError, newId, RequestId } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
@@ -10,11 +12,17 @@ import {
   type RouteDefinition,
   type RouteInput,
 } from '@aibos/registry';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
-import { failureOf, sendFailure } from './errors.ts';
+import Fastify, {
+  type FastifyReply,
+  type FastifyRequest,
+  type InjectOptions,
+  type LightMyRequestResponse,
+} from 'fastify';
+import type { AddressInfo, Socket } from 'node:net';
+import { failureOf, sendFailure, type Failure } from './errors.ts';
 import { authorize, type Grant, type GuardPorts } from './guard.ts';
-import { isDeeperThan } from './json.ts';
-import { errorFields, stderrLog, type Log } from './log.ts';
+import { isDeeperThan, unstorableText } from './json.ts';
+import { errorFields, safely, stderrLog, type Log } from './log.ts';
 
 export interface ServerPorts extends GuardPorts {
   /** Given to the handlers of tenant routes. */
@@ -27,34 +35,73 @@ export interface HttpConfig {
   readonly maxJsonDepth: number;
   /** For how long the request line and headers may take. */
   readonly headersTimeoutMs: number;
-  /** The transaction limit of the database gate: the request limit is derived from it. */
+  /** For how long receiving a request, its body included, may take. */
+  readonly requestTimeoutMs: number;
+  /** For how long the session, tenant and policy ports may take together. */
+  readonly portTimeoutMs: number;
+  /** The transaction limit of the database gate, as given to `createDb`. */
   readonly transactionTimeoutMs: number;
+  /** What a handler gets beyond that limit. */
+  readonly handlerMarginMs: number;
   /** Addresses or networks of the proxies whose forwarding headers count. Empty: none. */
   readonly trustedProxies: readonly string[];
-  readonly requestMarginMs?: number;
 }
 
-/**
- * By how much a request outlives the longest transaction: 10 seconds, for which the gate waits for
- * a connection, and 5 for the rest. So the database ends the transaction before the server gives
- * up on the request, and nothing goes on after the client was told that it failed.
- */
-export const REQUEST_MARGIN_MS = 15_000;
+/** For how long the database gate waits for a connection (packages/db, connections.ts). */
+export const GATE_POOL_WAIT_MS = 10_000;
 
-export const requestTimeoutMs = (config: HttpConfig): number =>
-  config.transactionTimeoutMs + (config.requestMarginMs ?? REQUEST_MARGIN_MS);
+/**
+ * For how long a handler may run, counted from when it is called: the longest transaction and a
+ * margin above the wait for a connection. So the database ends the transaction before the server
+ * gives up on the handler, and nothing commits after the client was told that it failed.
+ */
+export const handlerTimeoutMs = (config: HttpConfig): number =>
+  config.transactionTimeoutMs + config.handlerMarginMs;
+
+/** The longest that one request can take, from its first byte to the end of its handler. */
+const requestLimitMs = (config: HttpConfig): number =>
+  config.requestTimeoutMs + config.portTimeoutMs + handlerTimeoutMs(config);
+
+/** For how long `close` may take at most: a container's stop period must be longer. */
+export const shutdownLimitMs = (config: HttpConfig): number => requestLimitMs(config) + 5_000;
+
+export interface HttpServer {
+  /** The port that it listens on. */
+  listen(options: { host: string; port: number }): Promise<number>;
+  close(): Promise<void>;
+  /** A request without a socket. */
+  inject(options: InjectOptions | string): Promise<LightMyRequestResponse>;
+}
 
 const MAX_REPORTED_FIELDS = 10;
+const MAX_LOGGED_FIELDS = 5;
+const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 
-/** Rejects with `UNAVAILABLE` at the deadline. The work is not stopped: its transaction is. */
-async function within<T>(deadline: number, work: () => T | Promise<T>): Promise<T> {
-  const left = deadline - performance.now();
-  if (left <= 0) throw new AppError('UNAVAILABLE');
+function assertConfig(config: HttpConfig): void {
+  const { bodyLimitBytes, maxJsonDepth, headersTimeoutMs, requestTimeoutMs } = config;
+  const { portTimeoutMs, transactionTimeoutMs, handlerMarginMs } = config;
+  const numbers = {
+    ...{ bodyLimitBytes, maxJsonDepth, headersTimeoutMs, requestTimeoutMs },
+    ...{ portTimeoutMs, transactionTimeoutMs, handlerMarginMs },
+  };
+  const wrong = Object.entries(numbers).flatMap(([name, value]) =>
+    Number.isSafeInteger(value) && value > 0 ? [] : [name],
+  );
+  if (handlerMarginMs <= GATE_POOL_WAIT_MS) wrong.push('handlerMarginMs');
+  // Node's timers take no more than this; a longer one would fire at once.
+  if (!(shutdownLimitMs(config) < 2 ** 31)) wrong.push('the sum of the time limits');
+  if (wrong.length > 0) {
+    throw new Error(`Invalid HTTP config: ${[...new Set(wrong)].join(', ')}`);
+  }
+}
+
+/** Calls `work`, and gives up on it after `ms`. The work is not stopped. */
+async function within<T>(ms: number, work: () => T | Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       reject(new AppError('UNAVAILABLE'));
-    }, left);
+    }, ms);
   });
   try {
     return await Promise.race([work(), late]);
@@ -85,8 +132,13 @@ async function parsedInput(route: RouteDefinition, request: FastifyRequest): Pro
       continue;
     }
     const result = await schema.safeParseAsync(value);
-    if (result.success) input[location] = result.data;
-    else for (const { path } of result.error.issues) wrong.add([location, ...path].join('.'));
+    if (result.success) {
+      input[location] = result.data;
+      // Only now: every name in it is one that the schema declares.
+      for (const path of unstorableText(value, [location])) wrong.add(path);
+    } else {
+      for (const { path } of result.error.issues) wrong.add([location, ...path].join('.'));
+    }
   }
   if (wrong.size > 0) {
     const fields = [...wrong].slice(0, MAX_REPORTED_FIELDS).join(',');
@@ -95,7 +147,18 @@ async function parsedInput(route: RouteDefinition, request: FastifyRequest): Pro
   return input as RouteInput;
 }
 
-function assertRoutes(routes: readonly RouteDefinition[]): void {
+/** The first few paths of the schema; a name that the handler made up may itself be data. */
+function mismatched(issues: readonly { code: string; path: PropertyKey[] }[]) {
+  const fields = issues.map((issue) => {
+    const path = issue.path.map(String);
+    if (issue.code === 'unrecognized_keys') path.push('<key>');
+    return path.join('.').slice(0, 100);
+  });
+  const unique = [...new Set(fields)];
+  return { fields: unique.slice(0, MAX_LOGGED_FIELDS), count: unique.length };
+}
+
+function assertRoutes(routes: readonly RouteDefinition[], policy: ServerPorts['policy']): void {
   const ids = new Set<string>();
   const places = new Set<string>();
   for (const route of routes) {
@@ -106,26 +169,82 @@ function assertRoutes(routes: readonly RouteDefinition[]): void {
     if (places.has(place)) throw new Error(`Two routes answer ${route.method} ${route.path}`);
     ids.add(route.id);
     places.add(place);
+    const { id, method, access } = route;
+    if (access.kind === 'tenant') {
+      policy.assertServes?.({ id, method, permission: access.permission });
+    }
   }
+}
+
+/** Node's answer to what it cannot read: no version, no path, nothing of the request. */
+function clientError(error: NodeJS.ErrnoException, socket: Socket): void {
+  if (error.code === 'ECONNRESET' || !socket.writable) {
+    socket.destroy();
+    return;
+  }
+  const [status, body] =
+    error.code === 'ERR_HTTP_REQUEST_TIMEOUT'
+      ? [
+          '408 Request Timeout',
+          JSON.stringify({ error: { code: 'VALIDATION_FAILED', requestId: newId() } }),
+        ]
+      : error.code === 'HPE_HEADER_OVERFLOW'
+        ? [
+            '431 Request Header Fields Too Large',
+            '{"error":"Request Header Fields Too Large",' +
+              '"message":"Exceeded maximum allowed HTTP header size","statusCode":431}',
+          ]
+        : ['400 Bad Request', '{"error":"Bad Request","message":"Client Error","statusCode":400}'];
+  socket.write(
+    `HTTP/1.1 ${status}\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n` +
+      `Content-Type: application/json\r\nConnection: close\r\n\r\n${body}`,
+  );
+  socket.destroy(error);
 }
 
 export function buildServer(options: {
   routes: readonly RouteDefinition[];
   ports: ServerPorts;
   config: HttpConfig;
-}): FastifyInstance {
-  const { routes, ports, config } = options;
-  const log = ports.log ?? stderrLog;
-  assertRoutes(routes);
-  const timeout = requestTimeoutMs(config);
+}): HttpServer {
+  const { ports, config } = options;
+  // Read once: a list that answers differently the next time is checked as it is registered.
+  const routes = [...options.routes];
+  const log = safely(ports.log ?? stderrLog);
+  assertConfig(config);
+  assertRoutes(routes, ports.policy);
 
-  const fail = (request: FastifyRequest, error: unknown, route?: string) => {
-    const failure = failureOf(error);
-    if (failure.code === 'INTERNAL' || failure.code === 'UNAVAILABLE') {
-      const requestId = request.id;
-      log({ event: 'request-failed', route, requestId, ...errorFields(error) });
+  /** Requests whose handler was called: of those, nobody knows that nothing was done. */
+  const invoked = new WeakSet<FastifyRequest>();
+
+  /** The answer to a failure. Nothing here may reach Fastify's own, which sends the message. */
+  const respond = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    error: unknown,
+    route?: string,
+  ): FastifyReply => {
+    const requestId = request.id;
+    try {
+      const { code } = (error ?? {}) as { code?: unknown };
+      // The client went away while it was sending: no failure of ours, and nobody to answer.
+      const gone = !request.raw.complete && request.raw.destroyed && code === 'ECONNRESET';
+      const failure: Failure = gone ? { code: 'VALIDATION_FAILED' } : failureOf(error);
+      if (failure.code === 'INTERNAL' || failure.code === 'UNAVAILABLE') {
+        log({ event: 'request-failed', route, requestId, ...errorFields(error) });
+      }
+      return sendFailure(reply, requestId, failure, !invoked.has(request));
+    } catch {
+      const body = `{"error":{"code":"INTERNAL","requestId":"${requestId}"}}`;
+      try {
+        return reply.code(500).header('content-type', 'application/json').send(body);
+      } catch {
+        reply.hijack();
+        reply.raw.statusCode = 500;
+        reply.raw.end(body);
+        return reply;
+      }
     }
-    return failure;
   };
 
   const app = Fastify({
@@ -135,29 +254,41 @@ export function buildServer(options: {
     requestIdHeader: false,
     // A HEAD route of Fastify's making would be one that nobody declared.
     exposeHeadRoutes: false,
+    // The one below is the only one there will ever be.
+    allowErrorHandlerOverride: false,
     bodyLimit: config.bodyLimitBytes,
-    requestTimeout: timeout,
-    // An idle socket is closed only after a request on it would have been given up.
-    connectionTimeout: timeout + 5_000,
+    requestTimeout: config.requestTimeoutMs,
+    // An idle socket is closed only after any request on it would have been given up.
+    connectionTimeout: requestLimitMs(config) + 5_000,
     http: {
       headersTimeout: config.headersTimeoutMs,
       // How often Node looks for late requests; its default is 30 seconds.
-      connectionsCheckingInterval: Math.min(1_000, config.headersTimeoutMs),
+      connectionsCheckingInterval: Math.min(
+        1_000,
+        config.headersTimeoutMs,
+        config.requestTimeoutMs,
+      ),
     },
     trustProxy: config.trustedProxies.length > 0 ? [...config.trustedProxies] : false,
     frameworkErrors: (error, request, reply) => {
-      void sendFailure(reply, request.id, fail(request, error));
+      void respond(request, reply, error);
     },
+    clientErrorHandler: clientError,
   });
 
   app.setErrorHandler((error, request, reply) =>
-    sendFailure(reply, request.id, fail(request, error, request.routeOptions.url)),
+    respond(request, reply, error, request.routeOptions.url),
   );
   app.setNotFoundHandler((request, reply) => sendFailure(reply, request.id, { code: 'NOT_FOUND' }));
   // A handler for unknown paths under a prefix would be a route that declares nothing.
   app.setNotFoundHandler = () => {
     throw new Error('The not-found handler is fixed: declare routes with defineRoute');
   };
+
+  // A method that no route can declare is as unknown as a path.
+  app.addHook('onRequest', (request, _, done) => {
+    done(METHODS.has(request.method) ? undefined : new AppError('NOT_FOUND'));
+  });
 
   // Node keeps the connection of a request that was running when the server began to close, until
   // its idle limit: so the answer says that it is the last one.
@@ -196,7 +327,7 @@ export function buildServer(options: {
     }
   });
 
-  const granted = new WeakMap<FastifyRequest, { grant: Grant; deadline: number }>();
+  const granted = new WeakMap<FastifyRequest, Grant>();
 
   for (const route of routes) {
     registering = route;
@@ -205,18 +336,18 @@ export function buildServer(options: {
       url: route.path,
       // Before the body is read: who may not call learns nothing about what would be accepted.
       onRequest: async (request) => {
-        const deadline = performance.now() + timeout;
         const caller = {
           requestId: RequestId.parse(request.id),
           headers: Object.freeze({ ...request.headers }),
         };
-        const grant = await within(deadline, () => authorize(route, caller, ports, log));
-        granted.set(request, { grant, deadline });
+        const grant = await within(config.portTimeoutMs, () =>
+          authorize(route, caller, ports, log),
+        );
+        granted.set(request, grant);
       },
       handler: async (request, reply) => {
-        const authorized = granted.get(request);
-        if (!authorized) throw new Error('A route ran without authorization');
-        const { grant, deadline } = authorized;
+        const grant = granted.get(request);
+        if (!grant) throw new Error('A route ran without authorization');
         const input = await parsedInput(route, request);
         const requestId = RequestId.parse(request.id);
         const args = {
@@ -225,20 +356,14 @@ export function buildServer(options: {
           ...(grant.kind === 'session' && { session: grant.session }),
           ...(grant.kind === 'tenant' && { ctx: grant.ctx, db: ports.db }),
         };
-        const result = await within(deadline, () => route.handler(args));
+        invoked.add(request);
+        // Its own time, whatever receiving the request and the ports have used.
+        const result = await within(handlerTimeoutMs(config), () => route.handler(args));
         const response = await route.response.safeParseAsync(result);
         const body = response.success ? JSON.stringify(response.data) : undefined;
         if (body === undefined) {
-          const fields = (response.error?.issues ?? []).flatMap((issue) => {
-            const path = issue.path.join('.');
-            if (issue.code !== 'unrecognized_keys') return [path];
-            // A name that is no identifier may itself be data.
-            return issue.keys.map((key) => {
-              const name = /^[A-Za-z_]\w{0,63}$/.test(key) ? key : '<key>';
-              return path === '' ? name : `${path}.${name}`;
-            });
-          });
-          log({ event: 'response-mismatch', route: route.id, requestId, fields });
+          const found = mismatched(response.error?.issues ?? [{ code: 'none', path: [] }]);
+          log({ event: 'response-mismatch', route: route.id, requestId, ...found });
           return sendFailure(reply, requestId, { code: 'INTERNAL' });
         }
         return reply.type('application/json; charset=utf-8').send(body);
@@ -246,5 +371,49 @@ export function buildServer(options: {
     });
     registering = undefined;
   }
-  return app;
+
+  const connections = new Set<Socket>();
+  /** The requests of a connection that are not answered yet. */
+  const pending = new WeakMap<Socket, Set<{ complete: boolean }>>();
+  app.server.on('connection', (socket) => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+  });
+  app.server.on('request', (request, response) => {
+    const requests = pending.get(request.socket) ?? new Set();
+    pending.set(request.socket, requests.add(request));
+    response.once('close', () => requests.delete(request));
+  });
+
+  /**
+   * Node stops watching its time limits once it closes. Whoever is idle or still sending after the
+   * limit for receiving a request is cut off; a request that has arrived has its handler's time.
+   */
+  const close = async (): Promise<void> => {
+    const sweep = setInterval(() => {
+      for (const socket of connections) {
+        const running = [...(pending.get(socket) ?? [])].some((request) => request.complete);
+        if (!running) socket.destroy();
+      }
+    }, config.requestTimeoutMs);
+    const last = setTimeout(() => {
+      app.server.closeAllConnections();
+    }, requestLimitMs(config));
+    try {
+      await app.close();
+    } finally {
+      clearInterval(sweep);
+      clearTimeout(last);
+    }
+  };
+
+  let closed: Promise<void> | undefined;
+  return Object.freeze<HttpServer>({
+    listen: async ({ host, port }) => {
+      await app.listen({ host, port });
+      return (app.server.address() as AddressInfo).port;
+    },
+    close: () => (closed ??= close()),
+    inject: async (request) => app.inject(request),
+  });
 }

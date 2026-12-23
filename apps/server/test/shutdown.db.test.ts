@@ -1,4 +1,6 @@
 /** The way out: running requests end before the pool closes, and nothing new is taken. */
+import { newId } from '@aibos/contracts';
+import { issueTenantContext } from '@aibos/db/bootstrap';
 import { createScratchDatabase, localConnection, type ScratchDb } from '@aibos/db/test-support';
 import { defineRoute } from '@aibos/registry';
 import { resolve } from 'node:path';
@@ -36,25 +38,27 @@ describe('shutdown', () => {
     const entered = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
     let ping: () => Promise<void> = () => Promise.reject(new Error('not started'));
-    const api = await startApi(env(), (dependencies) => {
-      ping = dependencies.ping;
-      return [
-        ...collectRoutes(routePackages(dependencies)),
-        defineRoute({
-          id: 'test.slow',
-          method: 'GET',
-          path: '/api/v1/slow',
-          access: { kind: 'public', reason: 'test' },
-          response: z.strictObject({ done: z.boolean() }),
-          handler: async () => {
-            entered.resolve(undefined);
-            await release.promise;
-            // The pool is still there for the running request.
-            await ping();
-            return { done: true };
-          },
-        }),
-      ];
+    const api = await startApi(env(), {
+      routes: (dependencies) => {
+        ping = dependencies.ping;
+        return [
+          ...collectRoutes(routePackages(dependencies)),
+          defineRoute({
+            id: 'test.slow',
+            method: 'GET',
+            path: '/api/v1/slow',
+            access: { kind: 'public', reason: 'test' },
+            response: z.strictObject({ done: z.boolean() }),
+            handler: async () => {
+              entered.resolve(undefined);
+              await release.promise;
+              // The pool is still there for the running request.
+              await ping();
+              return { done: true };
+            },
+          }),
+        ];
+      },
     });
     const address = `http://127.0.0.1:${String(api.port)}`;
     const running = fetch(`${address}/api/v1/slow`);
@@ -71,5 +75,56 @@ describe('shutdown', () => {
     await closing;
     expect(performance.now() - answered).toBeLessThan(5_000);
     await expect(ping()).rejects.toThrow('closed');
+  });
+});
+
+describe('the limits of a handler', () => {
+  it('come from the transaction limit that the database gate is given', async () => {
+    const userId = newId();
+    const api = await startApi(
+      { ...env(), DB_TRANSACTION_TIMEOUT_MS: '1000', HTTP_HANDLER_MARGIN_MS: '10001' },
+      {
+        ports: (db) => ({
+          sessions: {
+            resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }),
+          },
+          tenants: {
+            resolve: ({ requestId }) =>
+              Promise.resolve(
+                issueTenantContext(db, {
+                  tenantId: newId(),
+                  actor: { type: 'human', userId, membershipId: newId() },
+                  requestId,
+                }),
+              ),
+          },
+          policy: { authorize: () => Promise.resolve({ allowed: true, reason: 'test' }) },
+        }),
+        routes: () => [
+          defineRoute({
+            id: 'test.work.read',
+            method: 'GET',
+            path: '/api/v1/work',
+            access: { kind: 'tenant', permission: 'test.work.read' },
+            response: z.strictObject({ done: z.boolean() }),
+            handler: async ({ ctx, db }) => {
+              // Six statements of 0.3 s: each within its limit, together past the transaction's.
+              await db.withTenantTx(ctx, async (tx) => {
+                for (let i = 0; i < 6; i++) {
+                  await tx
+                    .selectNoFrom((eb) => eb.fn('pg_sleep', [eb.val(0.3)]).as('slept'))
+                    .execute();
+                }
+              });
+              return { done: true };
+            },
+          }),
+        ],
+      },
+    );
+    expect(api.handlerTimeoutMs).toBe(1_000 + 10_001);
+    const reply = await fetch(`http://127.0.0.1:${String(api.port)}/api/v1/work`);
+    expect(reply.status).toBe(503);
+    await api.close();
   });
 });

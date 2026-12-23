@@ -5,15 +5,20 @@
 import type { PermissionKey } from '@aibos/authz';
 import type { RouteDefinition } from '@aibos/registry';
 import { healthRoutes } from './http/health.ts';
+import type { Log } from './http/log.ts';
 
 /** What the routes of the packages need. */
 export interface RouteDependencies {
   readonly ping: () => Promise<void>;
+  readonly log?: Log;
 }
 
 export const routePackages = ({
   ping,
-}: RouteDependencies): readonly (readonly RouteDefinition[])[] => [healthRoutes({ ping })];
+  log,
+}: RouteDependencies): readonly (readonly RouteDefinition[])[] => [
+  healthRoutes({ ping, ...(log && { log }) }),
+];
 
 export const collectRoutes = (
   packages: readonly (readonly RouteDefinition[])[],

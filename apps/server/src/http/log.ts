@@ -9,6 +9,30 @@ export const stderrLog: Log = (entry) => {
   process.stderr.write(`${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`);
 };
 
+const LOG_FAILED = '{"event":"log-failed"}\n';
+
+/** A log that never fails who calls it: whatever a logger does, a request goes on. */
+export function safely(log: Log): Log {
+  const lastResort = () => {
+    try {
+      process.stderr.write(LOG_FAILED);
+    } catch {
+      // Nowhere left to say it.
+    }
+  };
+  // It says `void`, and may still hand back a promise.
+  const heard: (entry: LogEntry) => unknown = log;
+  return (entry) => {
+    try {
+      // A logger that turns out to be asynchronous must not reject unheard: that ends the process.
+      const result = heard(entry);
+      if (result instanceof Promise) result.catch(lastResort);
+    } catch {
+      lastResort();
+    }
+  };
+}
+
 /** File, line and column of the stack, after the message: a message can look like a stack line. */
 function frames(error: Error): string[] {
   const { message, stack } = error;

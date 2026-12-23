@@ -73,7 +73,10 @@ async function serving(work: (tx: TenantTx) => Promise<unknown>, limits: Partial
       bodyLimitBytes: 1_000,
       maxJsonDepth: 8,
       headersTimeoutMs: 10_000,
+      requestTimeoutMs: 15_000,
+      portTimeoutMs: 15_000,
       transactionTimeoutMs: limits.transactionTimeoutMs ?? 60_000,
+      handlerMarginMs: 15_000,
       trustedProxies: [],
     },
   });
@@ -90,7 +93,8 @@ async function serving(work: (tx: TenantTx) => Promise<unknown>, limits: Partial
 }
 
 const OK = [200, undefined, undefined];
-const RETRY = [503, 'UNAVAILABLE', '5'];
+// After a handler has run there is no invitation to try again.
+const UNAVAILABLE = [503, 'UNAVAILABLE', undefined];
 
 describe('a tenant route', () => {
   it('runs its transaction with the context of the request', async () => {
@@ -124,19 +128,24 @@ describe('a tenant route', () => {
     ],
   ])('answers 503 after %s', async (_, work, limits) => {
     const server = await serving(work, limits);
-    expect(await server.request()).toEqual(RETRY);
+    expect(await server.request()).toEqual(UNAVAILABLE);
     await server.close();
   });
 
   it('answers 503 when the pool has no free connection', async () => {
+    const entered = Promise.withResolvers<undefined>();
     const release = Promise.withResolvers<undefined>();
-    const server = await serving(() => release.promise, {
-      poolSize: 1,
-      idleInTransactionTimeoutMs: 60_000,
-    });
+    const server = await serving(
+      () => {
+        entered.resolve(undefined);
+        return release.promise;
+      },
+      { poolSize: 1, idleInTransactionTimeoutMs: 60_000 },
+    );
     const first = server.request();
-    await later(200);
-    expect(await server.request()).toEqual(RETRY);
+    // It holds the only connection now.
+    await entered.promise;
+    expect(await server.request()).toEqual(UNAVAILABLE);
     release.resolve(undefined);
     expect(await first).toEqual(OK);
     await server.close();

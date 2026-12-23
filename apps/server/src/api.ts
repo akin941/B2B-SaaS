@@ -2,13 +2,27 @@
 import { createInterimPolicy } from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
 import type { Db } from '@aibos/db';
-import { createDb } from '@aibos/db/bootstrap';
-import { authSettings, type SessionResolver, type TenantContextResolver } from '@aibos/identity';
+import { createAuthDb, createDb, type AuthDb } from '@aibos/db/bootstrap';
+import {
+  authSettings,
+  createSessionResolver,
+  createSessions,
+  createTenantContextResolver,
+  type AuthPort,
+  type Sessions,
+} from '@aibos/identity';
+import { createBetterAuthPort } from '@aibos/identity/better-auth';
 import type { RouteDefinition } from '@aibos/registry';
 import { ApiEnv } from './config.ts';
 import type { GuardPorts } from './http/guard.ts';
-import { stderrLog, type Log } from './logging.ts';
-import { buildServer, handlerTimeoutMs, shutdownLimitMs, type HttpConfig } from './http/server.ts';
+import { errorFields, safely, stderrLog, type Log } from './logging.ts';
+import {
+  buildServer,
+  handlerTimeoutMs,
+  shutdownLimitMs,
+  type HttpConfig,
+  type ServerPorts,
+} from './http/server.ts';
 import {
   collectRoutes,
   INTERIM_MEMBER_PERMISSIONS,
@@ -16,8 +30,33 @@ import {
   type RouteDependencies,
 } from './routes.ts';
 
-const noSessions: SessionResolver = { resolve: () => Promise.resolve(null) };
-const noTenants: TenantContextResolver = { resolve: () => Promise.resolve(null) };
+/** Who is calling and for which tenant, from the database; and what the session routes do. */
+export function sessionParts(given: {
+  readonly db: Db;
+  readonly authDb: AuthDb;
+  readonly auth: AuthPort;
+  readonly log: Log;
+}): {
+  readonly sessions: Sessions;
+  readonly ports: Pick<ServerPorts, 'sessions' | 'tenants' | 'limited'>;
+} {
+  const { db, authDb, auth } = given;
+  const log = safely(given.log);
+  const sessions = createSessions({
+    ...{ auth, authDb },
+    lost: (error, requestId) => {
+      log({ event: 'audit-failed', level: 'error', requestId, ...errorFields(error) });
+    },
+  });
+  return {
+    sessions,
+    ports: {
+      sessions: createSessionResolver({ auth, authDb }),
+      tenants: createTenantContextResolver({ db, authDb }),
+      limited: (session, caller) => sessions.limited(session, caller),
+    },
+  };
+}
 
 export interface Api {
   readonly port: number;
@@ -25,7 +64,7 @@ export interface Api {
   readonly handlerTimeoutMs: number;
   /** For how long `close` may take at most. */
   readonly closeLimitMs: number;
-  /** Takes no new request, finishes the running ones, then closes the pool. */
+  /** Takes no new request, finishes the running ones, then closes the pools. */
   close(): Promise<void>;
 }
 
@@ -33,7 +72,7 @@ export interface ApiOptions {
   /** Where the server writes; standard error unless a test says otherwise. */
   readonly log?: Log;
   readonly routes?: (dependencies: RouteDependencies) => readonly RouteDefinition[];
-  /** Who is calling. Until A1-04b: nobody, so only public routes answer. */
+  /** In place of the ones that ask the database; for tests. */
   readonly ports?: (db: Db) => Partial<Pick<GuardPorts, 'sessions' | 'tenants' | 'policy'>>;
 }
 
@@ -46,8 +85,8 @@ export async function startApi(
     ((dependencies: RouteDependencies) => collectRoutes(routePackages(dependencies)));
   const config = loadConfig(ApiEnv, env);
   const log = options.log ?? stderrLog;
-  // Checked before anything is opened; what they are for comes with the port (A1-04b).
-  authSettings(config);
+  // Checked before anything is opened.
+  const auth = authSettings(config);
   const http: HttpConfig = {
     bodyLimitBytes: config.HTTP_BODY_LIMIT_BYTES,
     maxJsonDepth: config.HTTP_MAX_JSON_DEPTH,
@@ -57,22 +96,40 @@ export async function startApi(
     transactionTimeoutMs: config.DB_TRANSACTION_TIMEOUT_MS,
     handlerMarginMs: config.HTTP_HANDLER_MARGIN_MS,
     trustedProxies: config.HTTP_TRUSTED_PROXIES,
+    allowedOrigins: [auth.origin],
+    requestsPerMinute: config.HTTP_SESSION_REQUESTS_PER_MINUTE,
+    denialsPerMinute: config.HTTP_SESSION_DENIALS_PER_MINUTE,
   };
   const policy = createInterimPolicy({ memberPermissions: INTERIM_MEMBER_PERMISSIONS });
-  const db = await createDb({
+  const database = {
     host: config.DB_HOST,
     port: config.DB_PORT,
     database: config.DB_NAME,
-    user: config.DB_USER,
-    password: config.DB_PASSWORD,
     transactionTimeoutMs: config.DB_TRANSACTION_TIMEOUT_MS,
+  };
+  const db = await createDb({
+    ...{ ...database, user: config.DB_USER, password: config.DB_PASSWORD },
   });
+  let authDb: AuthDb | undefined;
   try {
+    const preLogin = await createAuthDb({
+      ...{ ...database, user: config.DB_AUTH_USER, password: config.DB_AUTH_PASSWORD },
+    });
+    authDb = preLogin;
+    const { sessions, ports } = sessionParts({
+      ...{ db, authDb: preLogin, log },
+      auth: await createBetterAuthPort(preLogin, auth),
+    });
     const server = buildServer({
-      routes: routesOf({ ping: () => db.ping(), log }),
+      // Ready once both pools answer: without either nobody gets in.
+      routes: routesOf({
+        ping: async () => {
+          await Promise.all([db.ping(), preLogin.ping()]);
+        },
+        ...{ sessions, log },
+      }),
       ports: {
-        sessions: noSessions,
-        tenants: noTenants,
+        ...ports,
         policy,
         db,
         log,
@@ -87,11 +144,11 @@ export async function startApi(
       closeLimitMs: shutdownLimitMs(http),
       close: async () => {
         await server.close();
-        await db.close();
+        await Promise.all([db.close(), preLogin.close()]);
       },
     };
   } catch (error) {
-    await db.close();
+    await Promise.all([db.close(), authDb?.close()]);
     throw error;
   }
 }

@@ -89,6 +89,7 @@ async function start(env: Record<string, string>) {
       PATH: process.env['PATH'] ?? '',
       ...{ DB_HOST: host, DB_PORT: String(port), DB_NAME: scratch.name, DB_USER: 'app_runtime' },
       DB_PASSWORD_FILE: resolve(root, 'infra/compose/.secrets/app_runtime_password'),
+      DB_AUTH_PASSWORD_FILE: resolve(root, 'infra/compose/.secrets/app_auth_password'),
       ...{ HTTP_PORT: '0', CANARY_TENANT: tenantId, CANARY_USER: userId },
       ...{ AUTH_SECRET_FILE: authSecret, AUTH_ORIGIN: 'https://app.example.test' },
       ...env,
@@ -121,7 +122,10 @@ async function start(env: Record<string, string>) {
 async function send(address: string, path: string, body: string, headers = {}) {
   const reply = await fetch(`${address}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers },
+    headers: {
+      ...{ 'content-type': 'application/json', origin: 'https://app.example.test' },
+      ...headers,
+    },
     body,
   });
   return reply.status;

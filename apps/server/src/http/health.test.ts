@@ -13,6 +13,7 @@ function serving(ping: () => Promise<void>, timeoutMs?: number, log: Log = () =>
     ports: {
       sessions: { resolve: none },
       tenants: { resolve: none },
+      limited: () => Promise.resolve(),
       policy: {
         assertServes: () => undefined,
         authorize: () => Promise.resolve({ allowed: false, reason: newId() }),
@@ -29,6 +30,9 @@ function serving(ping: () => Promise<void>, timeoutMs?: number, log: Log = () =>
       transactionTimeoutMs: 1_000,
       handlerMarginMs: 15_000,
       trustedProxies: [],
+      allowedOrigins: ['https://app.example.test'],
+      requestsPerMinute: 100_000,
+      denialsPerMinute: 100_000,
     },
   });
 }

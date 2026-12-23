@@ -1,13 +1,14 @@
 /**
  * The HTTP server, and the only file that touches Fastify. Routes come from `defineRoute` and from
- * nowhere else; every request runs session, tenant, policy, input, handler, response, in that
- * order. What `buildServer` returns cannot add a hook, an error handler or a route: what a route
+ * nowhere else; every request runs origin, session, limits, tenant, policy, input, handler,
+ * response, cookies, in that order. What `buildServer` returns cannot add a hook, an error handler or a route: what a route
  * needs, it gets through the route contract.
  */
 import { recordDenied } from '@aibos/audit';
 import { AppError, newId, RequestId, type TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import { POOL_WAIT_MS } from '@aibos/db/bootstrap';
+import type { Caller, ResolvedSession } from '@aibos/identity';
 import {
   isRouteDefinition,
   type InputLocation,
@@ -21,18 +22,22 @@ import Fastify, {
   type LightMyRequestResponse,
 } from 'fastify';
 import { isIP, type AddressInfo, type Socket } from 'node:net';
+import { recordCookies } from './cookies.ts';
 import { failureOf, sendFailure, type Failure } from './errors.ts';
 import { authorize, Denial, type Grant, type GuardPorts } from './guard.ts';
 import { isDeeperThan, unstorableText } from './json.ts';
+import { LimitExceeded, SessionLimiter, type SessionLimits } from './session-limit.ts';
 import { errorFields, safely, stderrLog, type Log } from '../logging.ts';
 
 export interface ServerPorts extends GuardPorts {
   /** Given to the handlers of tenant routes. */
   readonly db: Db;
+  /** Writes the one event for the requests of a session that its limits refuse in a minute. */
+  readonly limited: (session: ResolvedSession, caller: Caller) => Promise<void>;
   readonly log?: Log;
 }
 
-export interface HttpConfig {
+export interface HttpConfig extends SessionLimits {
   readonly bodyLimitBytes: number;
   readonly maxJsonDepth: number;
   /** For how long the request line and headers may take. */
@@ -47,6 +52,11 @@ export interface HttpConfig {
   readonly handlerMarginMs: number;
   /** Addresses or networks of the proxies whose forwarding headers count. Empty: none. */
   readonly trustedProxies: readonly string[];
+  /**
+   * Where the pages that call us come from, as a browser's `Origin` says it. At least one: every
+   * request but GET and HEAD must name one of them.
+   */
+  readonly allowedOrigins: readonly string[];
 }
 
 /**
@@ -79,13 +89,17 @@ export interface HttpServer {
 const MAX_REPORTED_FIELDS = 10;
 const MAX_LOGGED_FIELDS = 5;
 const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+/** They change nothing, whoever makes a browser send them. */
+const SAFE_METHODS = new Set(['GET', 'HEAD']);
 
 function assertConfig(config: HttpConfig): void {
   const { bodyLimitBytes, maxJsonDepth, headersTimeoutMs, requestTimeoutMs } = config;
-  const { portTimeoutMs, transactionTimeoutMs, handlerMarginMs } = config;
+  const { portTimeoutMs, transactionTimeoutMs, handlerMarginMs, allowedOrigins } = config;
+  const { requestsPerMinute, denialsPerMinute } = config;
   const numbers = {
     ...{ bodyLimitBytes, maxJsonDepth, headersTimeoutMs, requestTimeoutMs },
     ...{ portTimeoutMs, transactionTimeoutMs, handlerMarginMs },
+    ...{ requestsPerMinute, denialsPerMinute },
   };
   const wrong = Object.entries(numbers).flatMap(([name, value]) =>
     Number.isSafeInteger(value) && value > 0 ? [] : [name],
@@ -93,21 +107,37 @@ function assertConfig(config: HttpConfig): void {
   if (handlerMarginMs <= POOL_WAIT_MS) wrong.push('handlerMarginMs');
   // Node's timers take no more than this; a longer one would fire at once.
   if (!(shutdownLimitMs(config) < 2 ** 31)) wrong.push('the sum of the time limits');
+  // Not a pattern and no path: what a browser sends is compared as it is.
+  const isOrigin = (text: string) => URL.canParse(text) && new URL(text).origin === text;
+  if (allowedOrigins.length === 0 || !allowedOrigins.every(isOrigin)) wrong.push('allowedOrigins');
   if (wrong.length > 0) {
     throw new Error(`Invalid HTTP config: ${[...new Set(wrong)].join(', ')}`);
   }
 }
 
-/** Calls `work`, and gives up on it after `ms`. The work is not stopped. */
-async function within<T>(ms: number, work: () => T | Promise<T>): Promise<T> {
+/**
+ * Calls `work`, and gives up on it after `ms`. The work is not stopped: what it rejects with after
+ * that, which nobody waits for any more, goes to `afterwards`.
+ */
+async function within<T>(
+  ms: number,
+  work: () => T | Promise<T>,
+  afterwards: (error: unknown) => void = () => undefined,
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
+  let givenUp = false;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      givenUp = true;
       reject(new AppError('UNAVAILABLE'));
     }, ms);
   });
+  const running = (async () => work())();
+  running.catch((error: unknown) => {
+    if (givenUp) afterwards(error);
+  });
   try {
-    return await Promise.race([work(), late]);
+    return await Promise.race([running, late]);
   } finally {
     clearTimeout(timer);
   }
@@ -125,6 +155,12 @@ async function atMost(ms: number, work: Promise<void>): Promise<void> {
     clearTimeout(timer);
   }
 }
+
+/**
+ * Where the request comes from: the peer, or what the proxies we trust say of it. Of a socket that
+ * is gone Node knows nothing.
+ */
+const addressOf = ({ ip }: { readonly ip?: string | undefined }): string => ip ?? '';
 
 /** Paths of the schema, never a value or a name that the client made up. */
 async function parsedInput(route: RouteDefinition, request: FastifyRequest): Promise<RouteInput> {
@@ -247,6 +283,8 @@ export function buildServer(options: {
   const log = safely(ports.log ?? stderrLog);
   assertConfig(config);
   assertRoutes(routes, ports.policy);
+  const limiter = new SessionLimiter(config);
+  const origins = new Set(config.allowedOrigins);
 
   /** Requests whose handler was called: of those, nobody knows that nothing was done. */
   const invoked = new WeakSet<FastifyRequest>();
@@ -292,6 +330,20 @@ export function buildServer(options: {
     return atMost(left, written);
   };
 
+  /** The same for the one event of a session that has asked too much. */
+  const recordLimit = (
+    { session }: LimitExceeded,
+    caller: Caller,
+    route: string,
+    left: number,
+  ): Promise<void> => {
+    const { requestId } = caller;
+    const written = (async () => ports.limited(session, caller))().catch((error: unknown) => {
+      log({ event: 'audit-failed', level: 'error', route, requestId, ...errorFields(error) });
+    });
+    return atMost(left, written);
+  };
+
   /** The answer to a failure. Nothing here may reach Fastify's own, which sends the message. */
   const respond = (
     request: FastifyRequest,
@@ -306,7 +358,9 @@ export function buildServer(options: {
       const gone = !request.raw.complete && request.raw.destroyed && code === 'ECONNRESET';
       const failure: Failure = gone ? { code: 'VALIDATION_FAILED' } : failureOf(error);
       if (failure.code === 'INTERNAL' || failure.code === 'UNAVAILABLE') {
-        log({ event: 'request-failed', route, requestId, ...errorFields(error) });
+        // The answer of a port or service that found no other: what matters is what it was.
+        const told = error instanceof AppError && error.cause !== undefined ? error.cause : error;
+        log({ event: 'request-failed', route, requestId, ...errorFields(told) });
       }
       return sendFailure(reply, requestId, failure, !invoked.has(request));
     } catch {
@@ -316,6 +370,7 @@ export function buildServer(options: {
       } catch {
         reply.hijack();
         reply.raw.statusCode = 500;
+        reply.raw.setHeader('cache-control', 'no-store');
         reply.raw.end(body);
         return reply;
       }
@@ -418,24 +473,38 @@ export function buildServer(options: {
 
   for (const route of routes) {
     registering = route;
+    // Whatever it answers is about somebody's session, a refusal included.
+    const uncached = route.access.kind !== 'public' || route.cookies.length > 0;
     app.route({
       method: route.method,
       url: route.path,
       // Before the body is read: who may not call learns nothing about what would be accepted.
-      onRequest: async (request) => {
-        const caller = {
-          requestId: RequestId.parse(request.id),
-          headers: Object.freeze({ ...request.headers }),
-        };
+      onRequest: async (request, reply) => {
+        const requestId = RequestId.parse(request.id);
         seen.set(request, { route: route.id });
+        if (uncached) void reply.header('cache-control', 'no-store');
+        // Before the session is read, signing in included: a page of somebody else's can make a
+        // browser send the cookie, but not this header with our origin.
+        const { origin } = request.headers;
+        if (!SAFE_METHODS.has(route.method) && (origin === undefined || !origins.has(origin))) {
+          log({ event: 'origin-refused', level: 'warn', route: route.id, requestId });
+          throw new AppError('FORBIDDEN');
+        }
+        const caller = { requestId, headers: Object.freeze({ ...request.headers }) };
         const asked = performance.now();
+        const left = () => config.portTimeoutMs - (performance.now() - asked);
         let grant: Grant;
         try {
-          grant = await within(config.portTimeoutMs, () => authorize(route, caller, ports, log));
+          grant = await within(config.portTimeoutMs, () =>
+            authorize(route, caller, ports, limiter, log),
+          );
         } catch (error) {
           if (error instanceof Denial) {
             seen.set(request, { route: route.id, ctx: error.ctx });
-            await recordDenial(error, route.id, config.portTimeoutMs - (performance.now() - asked));
+            await recordDenial(error, route.id, left());
+          } else if (error instanceof LimitExceeded && error.first) {
+            const from = { requestId, clientIp: addressOf(request) };
+            await recordLimit(error, from, route.id, left());
           }
           throw error;
         }
@@ -447,15 +516,33 @@ export function buildServer(options: {
         if (!grant) throw new Error('A route ran without authorization');
         const input = await parsedInput(route, request);
         const requestId = RequestId.parse(request.id);
+        const cookies = recordCookies();
+        const declared = route.headers.flatMap((name) => {
+          const value = request.headers[name];
+          return typeof value === 'string' ? [[name, value] as const] : [];
+        });
         const args = {
           input,
           requestId,
+          ...(route.cookies.length > 0 && { cookies: cookies.recorder }),
+          ...(route.headers.length > 0 && {
+            headers: Object.freeze(Object.fromEntries(declared)),
+          }),
+          ...(route.clientAddress && { clientAddress: addressOf(request) }),
           ...(grant.kind === 'session' && { session: grant.session }),
           ...(grant.kind === 'tenant' && { ctx: grant.ctx, db: ports.db }),
         };
         invoked.add(request);
         // Its own time, whatever receiving the request and the ports have used.
-        const result = await within(handlerTimeoutMs(config), () => route.handler(args));
+        const result = await within(
+          handlerTimeoutMs(config),
+          () => route.handler(args),
+          (error) => {
+            // The client was told that nobody knows; here it is known, or known to be unknown.
+            const late = { event: 'handler-failed-late', level: 'error', route: route.id };
+            log({ ...late, requestId, ...errorFields(error) });
+          },
+        );
         const response = await route.response.safeParseAsync(result);
         const body = response.success ? JSON.stringify(response.data) : undefined;
         if (body === undefined) {
@@ -463,6 +550,9 @@ export function buildServer(options: {
           log({ event: 'response-mismatch', route: route.id, requestId, ...found });
           return sendFailure(reply, requestId, { code: 'INTERNAL' });
         }
+        // Only here: no other answer sets or clears one, whatever the handler has noted.
+        const noted = cookies.values();
+        if (noted.length > 0) void reply.header('set-cookie', noted);
         return reply.type('application/json; charset=utf-8').send(body);
       },
     });

@@ -22,6 +22,7 @@ import {
   type ServerPorts,
 } from './server.ts';
 
+const ORIGIN = 'https://app.example.test';
 const CONFIG: HttpConfig = {
   bodyLimitBytes: 2_000,
   maxJsonDepth: 8,
@@ -31,10 +32,13 @@ const CONFIG: HttpConfig = {
   transactionTimeoutMs: 60_000,
   handlerMarginMs: 15_000,
   trustedProxies: [],
+  allowedOrigins: [ORIGIN],
+  requestsPerMinute: 100_000,
+  denialsPerMinute: 100_000,
 };
 
 const userId = newId();
-const session = { userId, sessionId: 'session-1' };
+const session = { userId, sessionId: 'session-1', expiresAt: new Date(Date.now() + 60_000) };
 const contextFor = (requestId: string, change: object = {}) =>
   TenantContext.parse({
     tenantId: newId(),
@@ -59,6 +63,7 @@ function ports(change: Partial<Record<keyof ServerPorts, unknown>> = {}) {
       authorize: () => Promise.resolve({ allowed: true, reason: 'test' }),
     },
     db,
+    limited: () => Promise.resolve(),
     log: (entry: LogEntry) => (entry.event === 'request' ? requests : logs).push(entry),
     ...change,
   } as ServerPorts;
@@ -113,10 +118,21 @@ function sample() {
 
 const tenantRequest = { method: 'POST', url: '/api/v1/tenant/a1', payload: { name: 'n' } } as const;
 
+/** As a page of ours sends its requests, unless the test says otherwise. */
+const fromPage = (app: HttpServer): HttpServer => ({
+  ...app,
+  inject: (request) =>
+    app.inject(
+      typeof request === 'string'
+        ? request
+        : { ...request, headers: { origin: ORIGIN, ...request.headers } },
+    ),
+});
+
 function server(change: Parameters<typeof ports>[0] = {}, config: Partial<HttpConfig> = {}) {
   const { routes, calls } = sample();
   const { all, logs, requests } = ports(change);
-  const app = buildServer({ routes, ports: all, config: { ...CONFIG, ...config } });
+  const app = fromPage(buildServer({ routes, ports: all, config: { ...CONFIG, ...config } }));
   return { app, calls, logs, requests };
 }
 
@@ -140,7 +156,9 @@ const open = (
 
 function serving(route: RouteDefinition, change: Partial<HttpConfig> = {}) {
   const { all, logs } = ports();
-  const app = buildServer({ routes: [route], ports: all, config: { ...CONFIG, ...change } });
+  const app = fromPage(
+    buildServer({ routes: [route], ports: all, config: { ...CONFIG, ...change } }),
+  );
   return { app, logs };
 }
 
@@ -213,6 +231,12 @@ describe('the guard matrix', () => {
     [
       'a session without a user',
       { sessions: { resolve: answer({ sessionId: 's' }) } },
+      401,
+      'UNAUTHENTICATED',
+    ],
+    [
+      'a session without an end',
+      { sessions: { resolve: answer({ userId, sessionId: 's' }) } },
       401,
       'UNAUTHENTICATED',
     ],
@@ -347,7 +371,7 @@ describe('the guard matrix', () => {
 
 describe('a route added any other way stops the start-up', () => {
   it('leaves no way to add one, or anything around the guard, to what is returned', () => {
-    const { app } = server();
+    const app = buildServer({ routes: [], ports: ports().all, config: CONFIG });
     expect(Object.keys(app).sort()).toEqual(['close', 'inject', 'listen']);
     expect(Object.getPrototypeOf(app)).toBe(Object.prototype);
     expect(Object.isFrozen(app)).toBe(true);
@@ -1048,7 +1072,7 @@ describe('on a socket', () => {
     });
 
   const head = (length: number) =>
-    'POST /api/v1/public HTTP/1.1\r\nHost: x\r\nConnection: close\r\n' +
+    `POST /api/v1/public HTTP/1.1\r\nHost: x\r\nOrigin: ${ORIGIN}\r\nConnection: close\r\n` +
     `Content-Type: application/json\r\nContent-Length: ${String(length)}\r\n\r\n`;
 
   it.each<[string, string]>([
@@ -1134,7 +1158,7 @@ describe('on a socket', () => {
     const port = await listening(serving(route, { requestTimeoutMs: 200 }).app);
     const reply = await fetch(`http://127.0.0.1:${String(port)}/api/v1/slow`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: ORIGIN },
       body: '{}',
     });
     expect(reply.status).toBe(200);

@@ -1,5 +1,5 @@
 /**
- * Who may run a route: session, then tenant, then policy. Whatever a port does other than answer
+ * Who may run a route: session, then its limits, then tenant, then policy. Whatever a port does other than answer
  * well and positively is a refusal.
  */
 import { AppError, TenantContext, UserId, type ErrorCode } from '@aibos/contracts';
@@ -13,6 +13,7 @@ import type {
 import type { RouteDefinition } from '@aibos/registry';
 import { z } from 'zod';
 import { isRetryable } from './errors.ts';
+import type { SessionLimiter } from './session-limit.ts';
 import { errorFields, type Log } from '../logging.ts';
 
 export interface GuardPorts {
@@ -41,6 +42,7 @@ export type Grant =
 const Session: z.ZodType<ResolvedSession> = z.object({
   userId: UserId,
   sessionId: z.string().min(1),
+  expiresAt: z.date(),
 });
 const Decision = z.object({ allowed: z.boolean(), reason: z.string() });
 
@@ -48,6 +50,7 @@ export async function authorize(
   route: RouteDefinition,
   request: SessionRequest,
   ports: GuardPorts,
+  limiter: SessionLimiter,
   log: Log,
 ): Promise<Grant> {
   const { access, id } = route;
@@ -70,10 +73,12 @@ export async function authorize(
     return answer === null ? null : Session.parse(answer);
   });
   if (session === null) throw new AppError('UNAUTHENTICATED');
+  limiter.admit(session, route);
   if (access.kind === 'session') return { kind: 'session', session };
 
   const ctx = await ask('tenant', 'FORBIDDEN', async () => {
-    const answer = await ports.tenants.resolve({ ...session, requestId });
+    const { userId, sessionId } = session;
+    const answer = await ports.tenants.resolve({ userId, sessionId, requestId });
     if (answer === null) return null;
     const { actor, requestId: of } = TenantContext.parse(answer);
     // Over HTTP it is the signed-in person who acts, in this very request.
@@ -86,6 +91,10 @@ export async function authorize(
   if (ctx === null) throw new AppError('FORBIDDEN');
 
   const { permission } = access;
+  const denied = (): Denial => {
+    limiter.denied(session);
+    return new Denial(ctx, permission);
+  };
   let allowed: boolean;
   try {
     allowed = await ask('policy', 'FORBIDDEN', async () => {
@@ -93,9 +102,9 @@ export async function authorize(
     });
   } catch (error) {
     // A policy that fails refuses as well; one that asks for a retry has not refused.
-    if (error instanceof AppError) throw new Denial(ctx, permission);
+    if (error instanceof AppError && !isRetryable(error)) throw denied();
     throw error;
   }
-  if (!allowed) throw new Denial(ctx, permission);
+  if (!allowed) throw denied();
   return { kind: 'tenant', ctx };
 }

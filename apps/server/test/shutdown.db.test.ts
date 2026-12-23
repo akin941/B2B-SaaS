@@ -29,6 +29,7 @@ function env(): Record<string, string> {
     DB_NAME: scratch.name,
     DB_USER: 'app_runtime',
     DB_PASSWORD_FILE: resolve(secrets, 'app_runtime_password'),
+    DB_AUTH_PASSWORD_FILE: resolve(secrets, 'app_auth_password'),
     AUTH_SECRET_FILE: resolve(secrets, 'auth_secret'),
     AUTH_ORIGIN: 'https://app.example.test',
     HTTP_PORT: '0',
@@ -88,7 +89,8 @@ describe('the limits of a handler', () => {
       {
         ports: (db) => ({
           sessions: {
-            resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }),
+            resolve: () =>
+              Promise.resolve({ userId: userId as never, sessionId: 's', expiresAt: new Date() }),
           },
           tenants: {
             resolve: ({ requestId }) =>

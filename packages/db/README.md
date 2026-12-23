@@ -47,7 +47,18 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
   | `idleInTransactionTimeoutMs` | `fn`'in deyim çalıştırmadığı süre | 5 sn | 1 dk |
   | `transactionTimeoutMs` | transaction'ın tamamı | 1 dk | 10 dk |
 
-  İlkinde bağlantı kalır; öteki ikisinde sunucu bağlantıyı kapatır. İleti yalnız sunucunun söylediği nedeni yazar: yöneticinin iptal ettiği bir deyim için "süre aşıldı" denmez.
+  Bunları sunucu uygular; ilkinde bağlantı kalır, öteki ikisinde sunucu bağlantıyı kapatır. İleti yalnız sunucunun söylediği nedeni yazar: yöneticinin iptal ettiği bir deyim için "süre aşıldı" denmez.
+- **Cevap vermeyen bağlantı** (ağ kopması, donmuş pooler): sunucunun sınırları burada işe yaramaz, çünkü sunucunun dediği duyulmaz. Kapı her iletisinin cevabını kendi süresiyle bekler; süre dolunca bağlantıyı kapatır, havuza koymaz. Tek ayar `answerTimeoutMs`'dir (`DbConfig`; varsayılan 5 sn, 100 ms – 30 sn, kapatılamaz): sunucunun kendisine tanınan sürenin **üstüne** beklenen süre. Sağlıklı bir işlemi kesmez.
+
+  | Kapının beklediği | En çok | Dolunca |
+  |---|---|---|
+  | `BEGIN`, açıcı (her biri) | `answerTimeoutMs` | `DbCheckError` (`connection`); `fn` çağrılmaz, hiçbir şey çalışmamıştır |
+  | `fn`'in bir deyimi | `statementTimeoutMs + answerTimeoutMs` | `TenantTxAbortedError`; sıradaki deyimler gönderilmez |
+  | deyim çalıştırmayan `fn` | `idleInTransactionTimeoutMs + answerTimeoutMs` | `TenantTxAbortedError` |
+  | `COMMIT` | transaction'ın kalan süresi `+ answerTimeoutMs` | `TenantTxOutcomeUnknownError` |
+  | `ROLLBACK` | `answerTimeoutMs` | asıl hata aynen döner |
+
+  `COMMIT`'in süresi uzundur, çünkü ertelenmiş kısıtlar (deferred constraint) onun içinde denetlenir ve PostgreSQL orada `statementTimeoutMs`'yi uygulamaz, yalnız `transactionTimeoutMs`'yi. Varsayılanlarla sessiz bir `COMMIT` en geç 65 sn'de sonuçlanır; kısaltmak için `transactionTimeoutMs` düşürülür. `BEGIN` pooler'ın kuyruğunda da bekler: pooler `answerTimeoutMs`'den uzun süre doluysa çağrı `DbCheckError` ile döner ve güvenle yinelenebilir.
 - `db.close()` aynı `Db`'nin açık transaction'ı içinde çağrılamaz (`TenantTxRefusedError`); kendini beklerdi.
 
 ### `withTenantTx` hangi hatalarla reddeder
@@ -58,12 +69,15 @@ export async function renameAccount(tx: TenantTx, id: string, name: string) {
 | `TenantContextError` | bağlam bu `Db` için verilmemiş; bağlantı alınmaz |
 | `NestedTenantTxError` | bu akışta zaten açık bir transaction var |
 | `TenantTxClosedError` | `fn` bitince süren sorgu; ya da biten `tx`'in kullanılması |
-| `TenantTxAbortedError` | gizlenen deyim hatası, iptal edilen deyim, süre sınırı, kapanan bağlantı |
+| `TenantTxAbortedError` | gizlenen deyim hatası, iptal edilen deyim, süre sınırı, kapanan veya cevap vermeyen bağlantı: hiçbir şey commit edilmedi |
+| `TenantTxOutcomeUnknownError` | `COMMIT` gönderildikten sonra bağlantı koptu veya cevap vermedi: **commit edilip edilmediği bilinmiyor** |
 | `TenantTxRefusedError` | izin verilmeyen deyim veya kullanım |
-| `DbCheckError` | 10 sn içinde bağlantı yok, rol denetimi başarısız, `Db` kapalı |
+| `DbCheckError` | 10 sn içinde bağlantı yok, transaction açılırken bağlantı cevap vermedi, rol denetimi başarısız, `Db` kapalı |
 | sürücünün hatası (`code`: SQLSTATE) | sunucunun reddettiği deyim veya COMMIT |
 
-`DbCheckError` yalnız `@aibos/db/bootstrap`'tadır: modül onu yakalamaz, yukarı bırakır; yalnız composition root ele alır. Bağlantı COMMIT sırasında koparsa sonuç bilinmez.
+`DbCheckError` yalnız `@aibos/db/bootstrap`'tadır: modül onu yakalamaz, yukarı bırakır; yalnız composition root ele alır.
+
+**Sonuç bilinmiyorsa (`TenantTxOutcomeUnknownError`, `@aibos/db`):** iş yapılmış da olabilir, yapılmamış da; kapı bunu ayırt edemez. İş yalnız **idempotent ise** yinelenir (ör. aynı kimlikle ekleme ve `ON CONFLICT`); değilse önce yeni bir transaction'da yapılıp yapılmadığına bakılır. Sunucu, bağlantı koptuktan sonra da `COMMIT`'i transaction süresi dolana kadar bitirebilir: hemen bakıp "yok" görmek kesin kanıt değildir. Kullanıcıya "kaydedilmedi" denmez. `TenantTxAbortedError`'ın alt sınıfı **değildir**, çünkü o "hiçbir şey commit edilmedi" demektir. Oturumu sonlandıran her sunucu hatası (`FATAL`; transaction süresinin `COMMIT` sırasında dolması dahil) buraya girer; sunucunun `COMMIT`'i açıkça reddetmesi (ör. `23505`) girmez, o sürücünün hatasıdır.
 
 ### Yakalanmamış retler
 
@@ -93,7 +107,7 @@ Süreç genelindeki ret politikasının sahibi composition root'tur: başka bir 
 
 ## Hazır olma (`ping()`)
 
-`/health/ready` için: tenant yoktur, bu yüzden `withTenantTx` kullanılamaz. `ping()` havuzdan, rol denetimi güncel bir bağlantı alır ve tek sabit deyimi (`SELECT 1`) çalıştırır. Girdi almaz, veri döndürmez, havuzu dışa vermez. Bağlantı alınamazsa, rol denetimi başarısızsa (bir bağlantıdaki başarısızlık hepsini yeniden denetletir) veya `Db` kapalıysa `DbCheckError` ile reddeder; hangi türden olursa olsun açık bir transaction içinde `TenantTxRefusedError` verir. `AuthDb` aynı `ping()`'i taşır: iki havuzu olan süreç ikisi de cevap verince hazırdır. Bağlantı bekleme süresi iki kapıda da `POOL_WAIT_MS`'dir. `ping()` bütünüyle en geç 5 sn içinde sonuçlanır. Rol denetiminin her deyiminin de 5 sn sürücü sınırı vardır (`withTenantTx` aynı denetimi bekler); cevap vermeyen bağlantı havuza dönmez, atılır.
+`/health/ready` için: tenant yoktur, bu yüzden `withTenantTx` kullanılamaz. `ping()` havuzdan, rol denetimi güncel bir bağlantı alır ve tek sabit deyimi (`SELECT 1`) çalıştırır. Girdi almaz, veri döndürmez, havuzu dışa vermez. Bağlantı alınamazsa, rol denetimi başarısızsa (bir bağlantıdaki başarısızlık hepsini yeniden denetletir) veya `Db` kapalıysa `DbCheckError` ile reddeder; hangi türden olursa olsun açık bir transaction içinde `TenantTxRefusedError` verir. `AuthDb` aynı `ping()`'i taşır: iki havuzu olan süreç ikisi de cevap verince hazırdır. Bağlantı bekleme süresi iki kapıda da `POOL_WAIT_MS`'dir. `ping()` bütünüyle en geç 5 sn içinde sonuçlanır. Rol denetiminin ve açılıştaki pooler denemesinin her deyimi en çok 5 sn beklenir (`withTenantTx` aynı denetimi bekler); cevap vermeyen bağlantı havuza dönmez, kapatılır.
 
 ## Tenant bağlamı
 
@@ -133,6 +147,16 @@ auth.withUserTx(userId, (tx) => …);  // bu kişi değiştirilebilir (durum, gi
 Rol denetimi her yeni bağlantıda ve bir bağlantının son denetiminden `recheckIntervalMs` (varsayılan 60 sn, en çok 5 dk) sonra, transaction açılmadan önce yinelenir. Bir bağlantıda başarısız olursa bütün bağlantılar yeniden denetlenir. **Kalan pencere:** çalışma rolüne açılıştan sonra verilen bir yetki (ör. `BYPASSRLS`) bir sonraki denetime kadar **etkilidir** ve süren transaction'lar kesilmez.
 
 Rol ayrıca `set_config`'i, sorgu metni çalıştıran yerleşikleri ve `pg_settings` güncellemesini çalıştıramamalı; `pg_catalog` dışında yalnız açıcıyı, yetkiyi devredemeden, çalıştırabilmelidir. Bu, iki rolün her biri için kendi açıcısıyla geçerlidir. Bir açıcıyı rolü ve sahibi dışında hiçbir rol, `set_config`'i `app_owner` dışında hiçbir rol çalıştıramamalı; `app` şemasının sahibi `app_owner` olmalıdır. Kendi bootstrap dosyamızla kurulmamış (ör. yönetilen) bir veritabanında `createDb` bu yüzden başlamaz; önce `infra/compose/initdb/per-database/database.sql` bir superuser ile `psql --single-transaction --set ON_ERROR_STOP=1 --file …` ile uygulanır (yeniden çalıştırılabilir). Bu iki seçenek olmadan çalıştırılmaz: `REVOKE` ile `GRANT` arasında uygulama yetkisiz kalır ve `psql` hatadan sonra devam eder. Yerelde `pnpm db:reset` yeter. Hata iletisi eksikleri yazar; bu çareyi yalnız dosyanın gerçekten onardığı durumlarda ekler. Dosyanın onaramadıkları: açıcının başka argüman tipli bir eşi (açılış reddedilir), başka argüman **adlı** bir açıcı (dosya hata verir ve yukarıdaki seçeneklerle hiçbir şey değiştirmez; önce eski fonksiyon silinir) ve dosyanın tanımadığı bir role verilmiş yetki (`test/drift.db.test.ts`).
+
+### Rol denetimi ve kilitler
+
+Denetim **hiçbir uygulama tablosunun kilidini beklemez**: policy ifadelerini tabloyu açmadan okur. Bir migration bir tabloyu ne kadar süre `ACCESS EXCLUSIVE` tutarsa tutsun, o tabloya dokunmayan transaction'lar, `ping()` ve yeni süreçler çalışmaya devam eder. Kanıt: `test/limits.db.test.ts`.
+
+- **Bitirilemeyen denetim başarısız denetimdir;** ilk denetimde de, daha önce geçmiş bir bağlantının yinelenen denetiminde de. Önceki sonuç uzatılmaz (grace yoktur). Geriye yalnız PostgreSQL'in kendi kataloğunun kilitlenmesi kalır (ör. `VACUUM FULL pg_policy`); o sürede çağrılar `DbCheckError` (`connection`, `55P03`) verir ve kilit bırakılınca düzelir.
+- Denetim kendi kısa transaction'ında, sunucu tarafı sınırlarla koşar (kilit 2 sn, deyim 3 sn, boşta 5 sn): sunucu işini bizden önce kendisi keser, bekleyen bağlantı kalmaz.
+- Migration'ın yaptığı sapma commit edildiği anda görünür ve en geç bir `recheckIntervalMs` içinde reddedilir.
+
+**Migration yazarı için:** kilit artık başka işleri durdurmaz, ama **kilitli tabloyu kullanan** her transaction bekler ve `statementTimeoutMs`'de (30 sn) `TenantTxAbortedError` ile düşer; beklerken havuzdan bir bağlantı tutar. Yeterince istek o tabloyu beklerse havuz dolar ve ilgisiz istekler de bağlantı bulamaz. Kilit kısa tutulur: tablo başına ayrı migration, uzun veri doldurma ayrı adımda, kilit almadan önce `SET LOCAL lock_timeout`.
 
 ### Tablo sapması
 

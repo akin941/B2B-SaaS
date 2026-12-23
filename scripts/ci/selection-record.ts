@@ -27,13 +27,20 @@ export interface SelectionRecord {
 /** The jobs whose failures can be attributed; a failure of any other job cannot. */
 const ATTRIBUTABLE = ['test', 'ci-selftest', 'db-tests', 'db-leak', 'db-check'];
 
-function failedTests(needs: Needs): FailedTask[] {
+/** The tasks the `test` job names. */
+function namedTests(needs: Needs): FailedTask[] {
   if (needs['test']?.result !== 'failure') return [];
   try {
     return JSON.parse(needs['test'].outputs?.failed ?? '[]') as FailedTask[];
   } catch {
     return [];
   }
+}
+
+/** And the root self-tests, which run in a job of their own: its result is their result. */
+function failedTests(needs: Needs): FailedTask[] {
+  const self = needs['ci-selftest']?.result === 'failure';
+  return [...namedTests(needs), ...(self ? [{ id: '//#test:root', directory: '' }] : [])];
 }
 
 function included(task: FailedTask, selection: Selection): boolean {
@@ -59,7 +66,7 @@ export function record(
   const unattributed =
     Object.keys(needs).length === 0 ||
     failedJobs.some((job) => !ATTRIBUTABLE.includes(job) || needs[job]?.result !== 'failure') ||
-    (needs['test']?.result === 'failure' && tests.length === 0);
+    (needs['test']?.result === 'failure' && namedTests(needs).length === 0);
   let escape: SelectionRecord['escape'] = 'not-measurable';
   if (selection?.mode === 'full') {
     escape = 'no';
@@ -74,10 +81,7 @@ export function record(
     rules: [...new Set(selection?.reasons.map((reason) => reason.rule))],
     selectedPackages: selection?.selectedPackages ?? [],
     failedJobs,
-    failedPackages: [
-      ...tests.map((task) => task.id),
-      ...(needs['ci-selftest']?.result === 'failure' ? ['//#test:root'] : []),
-    ],
+    failedPackages: tests.map((task) => task.id),
     escape,
   };
 }

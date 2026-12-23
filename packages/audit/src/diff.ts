@@ -21,7 +21,8 @@ export const MAX_FIELD_CHANGES = 100;
 /** Thrown where an entry cannot be written as it is. Names paths and limits, never a value. */
 export class AuditEntryError extends Error {
   override readonly name = 'AuditEntryError';
-  readonly problem: 'unclassified-field' | 'unsupported-value' | 'too-large' | 'invalid';
+  readonly problem:
+    'unclassified-field' | 'unsupported-value' | 'too-large' | 'invalid' | 'context';
 
   constructor(problem: AuditEntryError['problem'], detail: string) {
     super(`Invalid audit entry (${problem}): ${detail}`);

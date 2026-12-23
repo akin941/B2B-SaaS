@@ -3,7 +3,7 @@
  * tenant context alone: an entry has no such field.
  */
 import { newId, type Actor, type TenantContext } from '@aibos/contracts';
-import type { Db, TenantTx } from '@aibos/db';
+import { isOpenedWith, type Db, type TenantTx } from '@aibos/db';
 import { z } from 'zod';
 import { AuditEntryError, MAX_FIELD_CHANGES, type FieldChange } from './diff.ts';
 
@@ -112,6 +112,10 @@ export async function recordAudit(
   const events = tx.$extendTables<Tables>();
   let row: ReturnType<typeof checked>;
   try {
+    // Who acted is what the transaction was opened for, not what an object claims.
+    if (!isOpenedWith(tx, ctx)) {
+      throw new AuditEntryError('context', 'not the context this transaction was opened with');
+    }
     row = checked(entry);
   } catch (error) {
     // A statement that the database refuses: after it the transaction commits nothing.

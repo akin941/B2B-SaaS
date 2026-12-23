@@ -214,6 +214,28 @@ describe('the tables are append-only', () => {
   });
 });
 
+describe('the time of an event', () => {
+  it.each(['2001-01-01', 'infinity', 'now'])(
+    "is the database's: app_runtime cannot write %s",
+    async (when) => {
+      const tenant = await newTenant();
+      const call = db.withTenantTx(tenant.ctx, (tx) =>
+        tx
+          .$extendTables<{ 'app.audit_event': Record<string, unknown> }>()
+          .insertInto('app.audit_event')
+          .values({
+            ...{ tenant_id: tenant.id, id: newId(), actor_type: 'system', actor_id: 'x' },
+            ...{ action_key: 'a', action_version: 1, resource_type: 'r', outcome: 'succeeded' },
+            ...{ request_id: newId(), occurred_at: when },
+          })
+          .execute(),
+      );
+      await expect(call).rejects.toMatchObject({ code: '42501' });
+      expect(await events(tenant.id)).toEqual([]);
+    },
+  );
+});
+
 describe('the grants', () => {
   it('are what the catalog says, and no more', async () => {
     const { rows } = await superuser.query<Record<string, string>>(
@@ -231,10 +253,12 @@ describe('the grants', () => {
        GROUP BY c.relname, r.rolname, a.privilege_type
        ORDER BY 1, 2, 3`,
     );
-    console.info(rows);
     const columns = 'columns client_ip_prefix,event_key,id,outcome,reason_code,request_id,user_id';
+    const written =
+      'columns action_key,action_version,actor_id,actor_type,content_refs,field_changes,id,' +
+      'idempotency_key,on_behalf_of,outcome,reason,request_id,resource_id,resource_type,tenant_id';
     expect(rows).toEqual([
-      { table: 'audit_event', role: 'app_runtime', privilege: 'INSERT', level: 'table' },
+      { table: 'audit_event', role: 'app_runtime', privilege: 'INSERT', level: written },
       { table: 'audit_event', role: 'app_runtime', privilege: 'SELECT', level: 'table' },
       { table: 'platform_audit_event', role: 'app_auth', privilege: 'INSERT', level: columns },
     ]);
@@ -318,8 +342,51 @@ describe('recordAudit', () => {
   it('cannot be used to write into another tenant than the transaction is for', async () => {
     const [a, b] = [await newTenant(), await newTenant()];
     const call = db.withTenantTx(a.ctx, (tx) => recordAudit(tx, b.ctx, entry()));
-    await expect(call).rejects.toMatchObject({ code: '42501' });
+    await expect(call).rejects.toMatchObject({ problem: 'context' });
     expect([await events(a.id), await events(b.id)]).toEqual([[], []]);
+  });
+
+  it.each<[string, (tenant: Tenant) => TenantContext]>([
+    ['a copy of its own context', ({ ctx }) => ({ ...ctx })],
+    [
+      'a copy with another person and request',
+      ({ ctx }) => ({
+        ...ctx,
+        actor: { type: 'human', userId: newId(), membershipId: newId() } as never,
+        requestId: newId() as never,
+      }),
+    ],
+    ['the context of another request of the tenant', ({ id }) => contextOf(id)],
+  ])('refuses %s, and commits nothing also when swallowed', async (_, other) => {
+    const tenant = await newTenant();
+    for (const swallowed of [false, true]) {
+      const call = db.withTenantTx(tenant.ctx, async (tx) => {
+        await rename(tx, 'changed');
+        const written = recordAudit(tx, other(tenant), entry());
+        await (swallowed ? written.catch(() => undefined) : written);
+      });
+      await (swallowed
+        ? expect(call).rejects.toThrow(TenantTxAbortedError)
+        : expect(call).rejects.toMatchObject({ name: 'AuditEntryError', problem: 'context' }));
+      expect([await nameOf(tenant.id), await events(tenant.id)]).toEqual(['T', []]);
+    }
+  });
+
+  it('writes through any handle made of the transaction', async () => {
+    const tenant = await newTenant();
+    await db.withTenantTx(tenant.ctx, async (tx) => {
+      const handles = [tx.$extendTables<TenantTable>(), tx.withSchema('app'), tx.withoutPlugins()];
+      for (const handle of handles) await recordAudit(handle as TenantTx, tenant.ctx, entry());
+    });
+    expect(await events(tenant.id)).toHaveLength(3);
+  });
+
+  it('refuses a transaction that is over', async () => {
+    const tenant = await newTenant();
+    const kept = await db.withTenantTx(tenant.ctx, (tx) => Promise.resolve(tx));
+    const call = recordAudit(kept, tenant.ctx, entry());
+    await expect(call).rejects.toMatchObject({ problem: 'context' });
+    expect(await events(tenant.id)).toEqual([]);
   });
 
   it('shows a tenant its own events and no other', async () => {

@@ -429,9 +429,17 @@ const AUDIT: readonly AllowlistEntry[] = [
     exempts: ['policy-exact'],
     reason:
       'The tenant policy and no other. app_runtime adds events and reads them; it changes and ' +
-      'removes none. app_auth has nothing here',
+      'removes none, and does not say when one happened. app_auth has nothing here',
     replacement: [tenantPolicy('tenant_id')],
-    privileges: { app_runtime: ['SELECT', 'INSERT'], app_auth: [] },
+    privileges: {
+      app_runtime: [
+        'SELECT',
+        'INSERT(tenant_id,id,actor_type,actor_id,on_behalf_of,action_key,action_version,' +
+          'resource_type,resource_id,outcome,reason,field_changes,content_refs,request_id,' +
+          'idempotency_key)',
+      ],
+      app_auth: [],
+    },
   },
   {
     object: 'app.platform_audit_event',

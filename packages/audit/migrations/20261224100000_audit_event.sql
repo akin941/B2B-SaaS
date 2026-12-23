@@ -50,8 +50,13 @@ CREATE POLICY tenant_isolation ON app.audit_event FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
 -- Stated, not inherited: events are added and read, never changed or removed. app_auth has nothing.
+-- INSERT column by column, without occurred_at: the time of an event is the database's.
 REVOKE ALL ON app.audit_event FROM app_runtime, app_auth;
-GRANT SELECT, INSERT ON app.audit_event TO app_runtime;
+GRANT SELECT,
+      INSERT (tenant_id, id, actor_type, actor_id, on_behalf_of, action_key, action_version,
+              resource_type, resource_id, outcome, reason, field_changes, content_refs, request_id,
+              idempotency_key)
+  ON app.audit_event TO app_runtime;
 -- Append-only for every role, the owner included: privileges alone do not hold the owner.
 CREATE TRIGGER audit_event_append_only BEFORE UPDATE OR DELETE ON app.audit_event
   FOR EACH ROW EXECUTE FUNCTION app.refuse_audit_change();

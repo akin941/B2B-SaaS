@@ -59,6 +59,8 @@ interface Subject {
   denied: readonly WritePrivilege[];
   /** What it holds instead of `UPDATE`, where that is not the whole table's. */
   update: string;
+  /** app_runtime inserts named columns alone, so a column that a break adds is nobody's. */
+  insertsByColumn: boolean;
 }
 
 interface Mutation {
@@ -566,7 +568,9 @@ const tables = await (async () => {
         const authRead = auth.find((privilege) => privilege.startsWith('SELECT')) ?? '';
         const pinned = listed !== undefined;
         const readable = auth.length > 0;
-        return { table: name, key, column, readable, authRead, pinned, denied, update };
+        const insertsByColumn = listed?.some((one) => one.startsWith('INSERT(')) ?? false;
+        const found = { table: name, key, column, readable, authRead, pinned };
+        return { ...found, denied, update, insertsByColumn };
       }),
     );
   } finally {
@@ -643,6 +647,9 @@ async function withCopy(work: (copy: Copy) => Promise<void>): Promise<void> {
 
 const PARTS: readonly Part[] = ['runtime', 'owner', 'auth', 'indirect', 'global', 'preLogin'];
 
+/** As whoever added the column would: the row factory fills it. */
+const writable = (table: string) => `GRANT INSERT (elsewhere) ON ${table} TO app_runtime`;
+
 const checksOf = (findings: readonly Finding[]): Check[] =>
   [...new Set(findings.map((finding) => finding.check))].sort();
 
@@ -697,6 +704,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
       const client = superuser ? copy.superuser : copy.owner;
 
       await client.query(mutate(table, subject));
+      if (refers && subject.insertsByColumn) await client.query(writable(table));
       const { violations } = await copy.audit();
       const factories = refers && referring(table, subject);
       const broken = await copy.behaviour(table, factories);
@@ -794,8 +802,11 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
              REFERENCES ${subject.other} (tenant_id, ${subject.otherKey}) ${action}`,
         );
         // An action is a finding of the catalog, whether or not it can do harm today.
+        if (subject.insertsByColumn) await copy.owner.query(writable(table));
         const rules = (await copy.audit()).violations.map(({ rule }) => rule);
-        expect(rules).toEqual(action === '' ? [] : ['fk-cascade']);
+        // The entry lists the columns: one more is a difference of its own.
+        const wider = subject.insertsByColumn ? ['exact-privileges'] : [];
+        expect(rules).toEqual([...wider, ...(action === '' ? [] : ['fk-cascade'])]);
         const { runtime } = await copy.behaviour(table, referring(table, subject));
         // The action would rewrite or remove an audit record, which its trigger refuses.
         if (refused) expect(checksOf(runtime.findings)).toEqual(['foreign-reference']);

@@ -7,7 +7,7 @@ import { AppError, newId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { asTreeError, refused } from './errors.ts';
+import { ARCHIVING, asTreeError, PLACING, refused, type OnArchived } from './errors.ts';
 import { isSameName, normalizedName } from './names.ts';
 import { NODE_TYPES, NodeView, RANK } from './node.ts';
 import { parsedInput, type Operation } from './operation.ts';
@@ -41,13 +41,28 @@ const view = ({ id, type, name, status, parent_id, version }: Row): NodeView => 
   ...{ id, type, parentId: parent_id, name, status, version },
 });
 
+/** For how long a command waits, in all, for another tree change of its tenant. */
+const TREE_WAIT_MS = 1_000;
+
 /**
  * One tree change of a tenant at a time, until the caller's transaction ends. A legal entity has no
- * parent row to lock, and two names that differ in case only are no conflict to the database.
+ * parent row to lock, and two names that differ in case only are no conflict to the database. Asked
+ * for and asked again, never queued for: a waiting command holds a connection of the pool that all
+ * tenants share, so it gives up soon, before it has read or written anything.
+ *
+ * @throws AppError VERSION_CONFLICT where another change still runs after `TREE_WAIT_MS`
  */
 async function lockTree(tx: TenantTx, ctx: TenantContext): Promise<void> {
   const key = `organization.tree:${ctx.tenantId}`;
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(tx);
+  const until = performance.now() + TREE_WAIT_MS;
+  for (let pause = 10; ; pause = Math.min(pause * 2, 100)) {
+    const { rows } = await sql<{ locked: boolean }>`
+      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`.execute(tx);
+    if (rows[0]?.locked === true) return;
+    const left = until - performance.now();
+    if (left <= 0) throw new AppError('VERSION_CONFLICT');
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pause, left)));
+  }
 }
 
 /** `share`: a parent stays as it is read. `change`: this node is updated. `end`: it is archived. */
@@ -164,6 +179,7 @@ function command<I extends z.ZodType>(
   id: string,
   input: I,
   apply: (tx: TenantTx, data: z.output<I>, ctx: TenantContext) => Promise<Change>,
+  onArchived: OnArchived = PLACING,
 ): Operation<I, typeof NodeView> {
   const version = 1;
   return Object.freeze({
@@ -187,14 +203,17 @@ function command<I extends z.ZodType>(
         });
         return view(after);
       } catch (error) {
-        throw asTreeError(error);
+        throw asTreeError(error, onArchived);
       }
     },
   });
 }
 
-/** A name as it arrives; the rule itself is `normalizedName`. */
-const name = z.string().max(1_000);
+/**
+ * A name as it arrives. No length here: a long one is refused by `normalizedName`, with the same
+ * reason as any other bad name; the request body limit bounds it over HTTP.
+ */
+const name = z.string();
 const expectedVersion = z.int().positive().max(2_147_483_647);
 const MAX_TAX_NUMBER_CHARS = 50;
 
@@ -205,8 +224,8 @@ export const createNode = command(
     /** `null` for a legal entity only. */
     parentId: z.uuid().nullable(),
     name,
-    taxNumber: z.string().max(1_000).optional(),
-    country: z.string().max(1_000).optional(),
+    taxNumber: z.string().optional(),
+    country: z.string().optional(),
   }),
   async (tx, data, ctx) => {
     const { type, parentId } = data;
@@ -313,4 +332,5 @@ export const archiveNode = command(
     if (member) throw refused('org.has_active_members');
     return { before, after: await updated(tx, before, { status: 'archived' }) };
   },
+  ARCHIVING,
 );

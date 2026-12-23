@@ -22,7 +22,7 @@ import {
   type OrgNodeType,
 } from '../src/index.ts';
 
-async function openWorld() {
+async function openWorld(poolSize = 4) {
   const template = process.env['AIBOS_SEEDED_TEMPLATE'];
   if (template === undefined) throw new Error('No seeded template: run with the global setup');
   const scratch = await createScratchDatabase({ template: { name: template } });
@@ -30,7 +30,7 @@ async function openWorld() {
   const { host = '', port = 0, user = '', password } = localConnection(target);
   const secret = new Secret(password as string);
   const db: Db = await createDb({
-    ...{ host, port, user, database: scratch.name, password: secret, poolSize: 4 },
+    ...{ host, port, user, database: scratch.name, password: secret, poolSize },
   });
   const superuser = await scratch.connect('superuser');
   const fixture = buildTwoTenantFixture();
@@ -95,12 +95,16 @@ async function openWorld() {
       )
     ).rows;
 
-  /** Until this many statements of this database wait for a lock. */
+  /**
+   * Until this many transactions of this database wait for a lock: in the database for a row, or
+   * between two tries for the tree lock, which is never queued for.
+   */
   const waiting = async (count = 1): Promise<void> => {
     for (let attempt = 0; attempt < 500; attempt += 1) {
       const { rows } = await superuser.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
-         WHERE datname = $1 AND wait_event_type = 'Lock'`,
+         WHERE datname = $1 AND (wait_event_type = 'Lock' OR
+           (state = 'idle in transaction' AND query LIKE '%pg_try_advisory_xact_lock%'))`,
         [scratch.name],
       );
       if ((rows[0]?.n ?? 0) >= count) return;
@@ -269,6 +273,8 @@ describe('organization.node.create', () => {
       [{ taxNumber: 'x'.repeat(51) }, 'org.tax_number'],
       [{ country: 'tr' }, 'org.country'],
       [{ country: 'Turkey' }, 'org.country'],
+      [{ taxNumber: 'x'.repeat(100_000) }, 'org.tax_number'],
+      [{ country: 'x'.repeat(100_000) }, 'org.country'],
     ] as const) {
       await refusedUnchanged(() => create(extra, type), 'VALIDATION_FAILED', reason);
     }
@@ -304,7 +310,7 @@ describe('names', () => {
     expect((await storedNode(team.id))?.name).toBe('Bakim ş');
   });
 
-  it.each(['', '   ', 'a\nb', 'a\u200Bb', 'a\u202Eb', 'x'.repeat(201)])(
+  it.each(['', '   ', 'a\nb', 'a\u200Bb', 'a\u202Eb', 'x'.repeat(201), 'x'.repeat(100_000)])(
     'refuses %j at creation and at renaming',
     async (name) => {
       const delta = acme.node('Delta Ekibi');
@@ -671,6 +677,19 @@ describe('getSubtreeIds', () => {
     }
   });
 
+  it('refuses text that is no id before it asks the database', async () => {
+    await acme.inTx(async (tx) => {
+      for (const id of ['', 'x', `${acme.node('Saha')}0`, "' OR true --"]) {
+        await expect(getSubtreeIds(tx, id)).rejects.toMatchObject({
+          code: 'VALIDATION_FAILED',
+          params: { fields: 'nodeId' },
+        });
+      }
+      // No statement failed: the transaction goes on.
+      expect(await getSubtreeIds(tx, acme.node('Delta Ekibi'))).toHaveLength(1);
+    });
+  });
+
   it('keeps archived nodes', async () => {
     const department = await acme.create('department', acme.node('Güney Şube'));
     await acme.archive(department.id, 1);
@@ -859,23 +878,27 @@ describe('two moves', () => {
     expect([parents.get(x), parents.get(y)]).toEqual([b, a]);
   });
 
-  it.each([true, false])(
-    'under a node that is being moved below the mover: refused (lower first: %s)',
-    async (lowerFirst) => {
+  // By rank one of the two can never happen: the team goes below the department, and the
+  // department asks to go below the team.
+  it.each(['first', 'second'])(
+    'under a node that is being moved below the mover: refused (the refused one %s)',
+    async (order) => {
       const [mover, target] = [await department(), await team(south())];
-      // The team goes below the department while the department asks to go below the team.
       const down = moveTo(target, mover);
-      if (lowerFirst) {
+      if (order === 'second') {
         await rejectsWith(
           overlapped(down, () => acme.move(mover, 1, target)),
           'VALIDATION_FAILED',
           'org.parent_rank',
         );
       } else {
-        const up = () => acme.move(mover, 1, target);
-        await rejectsWith(up(), 'VALIDATION_FAILED', 'org.parent_rank');
-        await expect(acme.inTx(down)).resolves.toBeDefined();
+        // The refused transaction stays open, with the tree lock, while the other one arrives.
+        const refused: Work = (tx, ctx) =>
+          rejectsWith(moveTo(mover, target)(tx, ctx), 'VALIDATION_FAILED', 'org.parent_rank');
+        await expect(overlapped(refused, () => acme.inTx(down))).resolves.toBeDefined();
       }
+      const parents = new Map((await world.stored()).map((n) => [n.id, n.parent_id]));
+      expect([parents.get(target), parents.get(mover)]).toEqual([mover, north()]);
     },
   );
 });
@@ -897,25 +920,88 @@ describe('two names that differ in case only, at once', () => {
   });
 });
 
-/** What the tree lock does not reach: writers that are not commands of this package. */
-describe('a writer beside the service', () => {
-  /** A superuser transaction that has done `statement` and not committed yet. */
-  async function uncommitted<T>(statement: string, values: unknown[], call: () => Promise<T>) {
-    await world.superuser.query('BEGIN');
-    let later: Promise<T>;
-    let outcome: Promise<unknown>;
-    try {
-      await world.superuser.query(statement, values);
-      later = call();
-      outcome = Promise.allSettled([later]);
-      await world.waiting();
-    } finally {
-      await world.superuser.query('COMMIT');
-    }
-    await outcome;
-    return later;
+/** A superuser transaction that has done `statement` and not committed yet. */
+async function uncommitted<T>(statement: string, values: unknown[], call: () => Promise<T>) {
+  await world.superuser.query('BEGIN');
+  let later: Promise<T>;
+  let outcome: Promise<unknown>;
+  try {
+    await world.superuser.query(statement, values);
+    later = call();
+    outcome = Promise.allSettled([later]);
+    await world.waiting();
+  } finally {
+    await world.superuser.query('COMMIT');
   }
+  await outcome;
+  return later;
+}
 
+/** What the tree lock does not reach: writers that are not commands of this package. */
+describe('the order of the row locks', () => {
+  // The tree lock keeps commands apart; against any other writer the lowest id is locked first.
+  it('locks the lower id first, whichever of the node and the new parent it is', async () => {
+    // Ids ascend with time: the node is the lower one, and the command names the parent first.
+    const node = await team();
+    const parent = await department();
+    expect(node < parent).toBe(true);
+    const lock = 'SELECT 1 FROM app.org_node WHERE id = $1 FOR UPDATE';
+    await world.superuser.query('BEGIN');
+    let outcome: Promise<PromiseSettledResult<unknown>[]>;
+    try {
+      await world.superuser.query(lock, [node]);
+      outcome = Promise.allSettled([acme.move(node, 1, parent)]);
+      await world.waiting();
+      // The command waits for the lower row and so holds nothing of the higher one.
+      await world.superuser.query(`${lock} NOWAIT`, [parent]);
+    } finally {
+      await world.superuser.query('ROLLBACK');
+    }
+    expect(await outcome).toMatchObject([{ status: 'fulfilled' }]);
+  });
+});
+
+describe('a tree change that waits for another of its tenant', () => {
+  it('gives up after a second, and leaves the pool to the other tenants', async () => {
+    const small = await openWorld(2);
+    try {
+      const [busy, other] = [small.tenant('acme_demo'), small.tenant('borea_demo')];
+      const before = await small.stored();
+      await small.superuser.query('BEGIN');
+      try {
+        await small.superuser.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+          `organization.tree:${busy.id}`,
+        ]);
+        const started = performance.now();
+        const waiting = Array.from({ length: 6 }, () => busy.create('team', busy.node('Saha'))).map(
+          (call) => rejectsWith(call, 'VERSION_CONFLICT'),
+        );
+        // Behind all six in the pool's queue, and served while the lock is still held.
+        const read = await other.inTx((tx, ctx) => readTree.execute(tx, ctx, {}));
+        expect(read.nodes).toHaveLength(10);
+        await Promise.all(waiting);
+        const waited = performance.now() - started;
+        // Three turns of one second on two connections.
+        expect(waited).toBeGreaterThan(2_900);
+        expect(waited).toBeLessThan(15_000);
+      } finally {
+        await small.superuser.query('ROLLBACK');
+      }
+      expect(await small.stored()).toEqual(before);
+    } finally {
+      await small.close();
+    }
+  });
+
+  it('goes on once the other has committed within that second', async () => {
+    const parent = await department();
+    await expect(
+      overlapped(createUnder(parent), () => acme.create('team', parent)),
+    ).resolves.toMatchObject({ parentId: parent });
+  });
+});
+
+describe('a writer beside the service', () => {
   it('that adds a member to a node: the archiving waits and is refused', async () => {
     const node = await team();
     const userId = newId();
@@ -985,5 +1071,120 @@ describe('a writer beside the service', () => {
       { status: 'rejected', reason: { code: 'VERSION_CONFLICT' } },
     ]);
     expect((await world.stored()).find(({ id }) => id === child)).toMatchObject({ version: 1 });
+  });
+});
+
+/**
+ * What authorization relies on holds for any statement of the application, without the service:
+ * no active node below an archived one, and no active member at home on one.
+ */
+describe('the database, without the service', () => {
+  const PARENT_KEY = 'org_node_parent_active_fkey';
+  const HOME_KEY = 'membership_home_node_active_fkey';
+
+  const raw = (statement: (tx: TenantTx) => Promise<unknown>) => acme.inTx(statement);
+  const setStatus = (id: string, status: string) =>
+    raw((tx) => sql`UPDATE app.org_node SET status = ${status} WHERE id = ${id}`.execute(tx));
+  const insertTeam = (parentId: string) =>
+    raw((tx) =>
+      sql`INSERT INTO app.org_node (tenant_id, id, type, name, parent_id, parent_type)
+          VALUES (${acme.id}, ${newId()}, 'team', ${newId()}, ${parentId}, 'department')`.execute(
+        tx,
+      ),
+    );
+  const archived = async () => {
+    const id = await department();
+    await acme.archive(id, 1);
+    return id;
+  };
+  async function newUser(): Promise<string> {
+    const userId = newId();
+    await world.superuser.query(
+      `INSERT INTO app.app_user (id, email, display_name, status)
+       VALUES ($1, $2, 'Synthetic Person', 'active')`,
+      [userId, `${userId}@example.test`],
+    );
+    return userId;
+  }
+  const addMember = async (homeNodeId: string | null, status = 'active', person?: string) => {
+    const [id, userId] = [newId(), person ?? (await newUser())];
+    await raw((tx) =>
+      sql`INSERT INTO app.membership (tenant_id, id, user_id, type, status, home_node_id)
+          VALUES (${acme.id}, ${id}, ${userId}, 'internal', ${status}, ${homeNodeId})`.execute(tx),
+    );
+    return id;
+  };
+  const refusedBy = (call: Promise<unknown>, constraint: string) =>
+    expect(call).rejects.toMatchObject({ code: '23503', constraint });
+
+  it('refuses an active node moved or added under an archived parent', async () => {
+    const [parent, child] = [await archived(), await team()];
+    await refusedBy(
+      raw((tx) =>
+        sql`UPDATE app.org_node SET parent_id = ${parent}, parent_type = 'department'
+            WHERE id = ${child}`.execute(tx),
+      ),
+      PARENT_KEY,
+    );
+    await refusedBy(insertTeam(parent), PARENT_KEY);
+    expect(await world.orphans()).toEqual([]);
+  });
+
+  it('refuses to archive a node with active children', async () => {
+    const parent = await department();
+    await insertTeam(parent);
+    await refusedBy(setStatus(parent, 'archived'), PARENT_KEY);
+    expect(await world.orphans()).toEqual([]);
+  });
+
+  it('refuses to make a node active again below an archived parent', async () => {
+    const parent = await department();
+    const child = await team(parent);
+    await acme.archive(child, 1);
+    // An archived child is no obstacle, and stays where it is.
+    await acme.archive(parent, 1);
+    await refusedBy(setStatus(child, 'active'), PARENT_KEY);
+    expect(await world.orphans()).toEqual([]);
+  });
+
+  it('refuses a child that was added while its parent was being archived', async () => {
+    const parent = await department();
+    await refusedBy(
+      uncommitted(`UPDATE app.org_node SET status = 'archived' WHERE id = $1`, [parent], () =>
+        insertTeam(parent),
+      ),
+      PARENT_KEY,
+    );
+    expect(await world.orphans()).toEqual([]);
+  });
+
+  it('refuses an active member at home on an archived node, however it comes about', async () => {
+    const node = await archived();
+    await refusedBy(addMember(node), HOME_KEY);
+    const sleeping = await addMember(node, 'inactive');
+    await refusedBy(
+      raw((tx) =>
+        sql`UPDATE app.membership SET status = 'active' WHERE id = ${sleeping}`.execute(tx),
+      ),
+      HOME_KEY,
+    );
+    const busy = await team();
+    await addMember(busy);
+    await refusedBy(setStatus(busy, 'archived'), HOME_KEY);
+  });
+
+  it('refuses a member who was added while the home node was being archived', async () => {
+    // The person first: the superuser's transaction below would hide one that it made itself.
+    const [node, person] = [await team(), await newUser()];
+    await refusedBy(
+      uncommitted(`UPDATE app.org_node SET status = 'archived' WHERE id = $1`, [node], () =>
+        addMember(node, 'active', person),
+      ),
+      HOME_KEY,
+    );
+  });
+
+  it('takes a member without a home node', async () => {
+    await expect(addMember(null)).resolves.toBeDefined();
   });
 });

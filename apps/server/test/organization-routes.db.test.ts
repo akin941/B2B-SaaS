@@ -240,6 +240,14 @@ describe('with a policy that allows everything', () => {
     const cases = [
       ['POST', '/nodes', { type: 'branch', parentId: saha, name: 'x' }, 400, 'org.parent_rank'],
       ['POST', '/nodes', { type: 'team', parentId: saha, name: ' ' }, 400, 'org.name'],
+      // Over the length of a name, under the limit of a body: the same reason as any bad name.
+      [
+        'POST',
+        '/nodes',
+        { type: 'team', parentId: saha, name: 'x'.repeat(2_000) },
+        400,
+        'org.name',
+      ],
       ['PATCH', `/nodes/${delivery}`, { expectedVersion: 9, name: 'x' }, 409, undefined],
       [
         'POST',

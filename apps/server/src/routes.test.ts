@@ -1,4 +1,5 @@
 import { createInterimPolicy } from '@aibos/authz';
+import { archiveNode, createNode, moveNode, readTree, renameNode } from '@aibos/organization';
 import { describe, expect, it } from 'vitest';
 import { collectRoutes, INTERIM_MEMBER_PERMISSIONS, routePackages } from './routes.ts';
 
@@ -21,6 +22,18 @@ describe('the routes of the server', () => {
       ['organization.node.move', 'POST', 'organization.node.manage'],
       ['organization.node.archive', 'POST', 'organization.node.manage'],
     ]);
+  });
+
+  it('ask for the permission of the command or query that each runs', () => {
+    const operations = [readTree, createNode, renameNode, moveNode, archiveNode];
+    for (const { id, permission } of operations) {
+      expect(routes.find((route) => route.id === id)?.access).toEqual({
+        kind: 'tenant',
+        permission,
+      });
+    }
+    expect(INTERIM_MEMBER_PERMISSIONS).toContain(readTree.permission);
+    expect(INTERIM_MEMBER_PERMISSIONS).not.toContain(createNode.permission);
   });
 
   it('list every record id of their inputs', () => {

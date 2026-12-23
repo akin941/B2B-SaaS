@@ -50,7 +50,9 @@ describe('isSameName', () => {
     ['isi', 'ISI'],
     ['İş', 'iş'],
     ['İŞ', 'is\u0327'],
-    ['Istanbul İş', 'istanbul iş'],
+    ['ışık', 'IŞIK'],
+    ['istanbul', 'İSTANBUL'],
+    ['Info', 'INFO'],
     ['Destek', 'DESTEK'],
     ['Destek', 'destek'],
   ])('takes %s and %s for one name', (a, b) => {
@@ -61,6 +63,9 @@ describe('isSameName', () => {
     ['ısı', 'isi'],
     ['kış', 'kiş'],
     ['İz', 'ız'],
+    ['KİR', 'KIR'],
+    ['İl', 'Il'],
+    ['İZ', 'IZ'],
     ['Satış', 'Satis'],
     ['Saha', 'Saha 2'],
   ])('keeps %s and %s apart', (a, b) => {

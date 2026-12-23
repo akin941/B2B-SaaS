@@ -25,8 +25,7 @@ export function normalizedName(raw: string): string | null {
 function comparisonKeys(name: string): readonly [turkish: string, common: string] {
   const composed = name.normalize('NFC');
   const turkish = composed.replaceAll('İ', 'i').replaceAll('I', 'ı').toLowerCase();
-  // The default rule makes İ an i with a combining dot above: the dot says nothing on an i.
-  const common = composed.toLowerCase().replaceAll('i\u0307', 'i');
+  const common = composed.toLowerCase();
   return [turkish, common];
 }
 

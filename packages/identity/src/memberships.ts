@@ -1,5 +1,5 @@
 /** Which person belongs to which tenant: `app.membership`. */
-import { AppError, MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
+import { AppError, MembershipId, newId, TenantId, UserId, type OrgReason } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import type { AuthDb } from '@aibos/db/bootstrap';
 import { sql } from 'kysely';
@@ -139,7 +139,13 @@ export async function setMembershipStatus(
     .where('id', '=', id)
     .where('version', '=', expectedVersion)
     .returning(COLUMNS)
-    .executeTakeFirst();
+    .executeTakeFirst()
+    .catch((error: unknown) => {
+      // The database alone holds it: an active member is at home on an active node, or on none.
+      if (brokenReference(error) !== 'membership_home_node_active_fkey') throw error;
+      const reason: OrgReason = 'org.home_node_archived';
+      throw new AppError('VALIDATION_FAILED', { reason });
+    });
   if (row) return toMembership(row);
   const found = await memberships
     .selectFrom('app.membership')

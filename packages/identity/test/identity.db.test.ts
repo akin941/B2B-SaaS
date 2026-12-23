@@ -238,6 +238,27 @@ describe('a membership', () => {
     });
   });
 
+  it('is not made active again on an archived home node, and says why', async () => {
+    const tenant = await newTenant();
+    const [nodeId, member] = [newId(), await join(tenant, user)];
+    await inTenant(tenant.id, (tx) => setMembershipStatus(tx, member.id, 1, 'inactive'));
+    await superuser.query(
+      `INSERT INTO app.org_node (tenant_id, id, type, name, status)
+       VALUES ($1, $2, 'legal_entity', 'Closed', 'archived')`,
+      [tenant.id, nodeId],
+    );
+    await superuser.query('UPDATE app.membership SET home_node_id = $1 WHERE id = $2', [
+      nodeId,
+      member.id,
+    ]);
+    const again = inTenant(tenant.id, (tx) => setMembershipStatus(tx, member.id, 2, 'active'));
+    await expect(again).rejects.toMatchObject({
+      name: 'AppError',
+      code: 'VALIDATION_FAILED',
+      params: { reason: 'org.home_node_archived' },
+    });
+  });
+
   it.each<[string, (made: Membership) => Promise<unknown>, (made: Membership) => Promise<unknown>]>(
     [
       [

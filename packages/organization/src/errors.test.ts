@@ -1,6 +1,6 @@
-import { AppError } from '@aibos/contracts';
+import { AppError, ORG_REASONS } from '@aibos/contracts';
 import { describe, expect, it } from 'vitest';
-import { asTreeError, ORG_REASONS } from './errors.ts';
+import { ARCHIVING, asTreeError } from './errors.ts';
 
 const fromDatabase = (code: string, constraint?: string) =>
   Object.assign(new Error('driver text'), { code, ...(constraint && { constraint }) });
@@ -27,6 +27,15 @@ describe('asTreeError', () => {
       params: { reason },
     });
     expect(ORG_REASONS).toContain(reason);
+  });
+
+  it.each([
+    ['org_node_parent_active_fkey', 'org.parent_archived', 'org.has_active_children'],
+    ['membership_home_node_active_fkey', 'org.home_node_archived', 'org.has_active_members'],
+  ])('says of %s what the command was doing', (constraint, placing, archiving) => {
+    const error = fromDatabase('23503', constraint);
+    expect(asTreeError(error)).toMatchObject({ params: { reason: placing } });
+    expect(asTreeError(error, ARCHIVING)).toMatchObject({ params: { reason: archiving } });
   });
 
   it.each([

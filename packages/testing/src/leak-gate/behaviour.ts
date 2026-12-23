@@ -271,6 +271,9 @@ CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(source, targ
 JOIN pg_catalog.pg_attribute s ON s.attrelid = k.conrelid AND s.attnum = u.source
 JOIN pg_catalog.pg_attribute t ON t.attrelid = k.confrelid AND t.attnum = u.target
 WHERE k.contype = 'f' AND k.conrelid = $1::regclass AND s.attname <> 'tenant_id'
+  -- A generated boolean on both sides is a state that the row must be in: it names no row, and
+  -- no statement can give it a value. Every other column of the key is probed.
+  AND NOT (s.attgenerated <> '' AND t.attgenerated <> '' AND s.atttypid = 'boolean'::regtype)
 GROUP BY k.oid, n.nspname, c.relname ORDER BY 1`;
 
 /**

@@ -103,7 +103,10 @@ export interface PreLoginFactory {
  * inserts the row itself.
  */
 export interface AppendOnlyFactory {
-  /** Every column a row needs, with a new key on each call. */
+  /**
+   * Every column `app_auth` may write, with a new key on each call; the first is the key. A change of
+   * each of them is tried.
+   */
   values(): Readonly<Record<string, unknown>>;
 }
 

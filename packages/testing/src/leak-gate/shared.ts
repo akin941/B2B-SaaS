@@ -318,15 +318,17 @@ async function tryAppendOnly(
   }
   const { key } = insert();
   const read = subject.sql(`SELECT ${key} FROM $table`);
-  for (const text of [
-    read,
-    `${read} FOR UPDATE`,
-    subject.sql(`UPDATE $table SET ${key} = ${key}`),
-    subject.sql('DELETE FROM $table'),
-  ]) {
-    await tried('app_runtime', asTenant, text, 'denied');
-    await tried('app_auth', nobody, text, 'denied');
-    await tried('app_auth', aPerson, text, 'denied');
+  const refused = async (text: string, values: unknown[] = []) => {
+    await tried('app_runtime', asTenant, text, 'denied', values);
+    await tried('app_auth', nobody, text, 'denied', values);
+    await tried('app_auth', aPerson, text, 'denied', values);
+  };
+  for (const text of [read, `${read} FOR UPDATE`, subject.sql('DELETE FROM $table')]) {
+    await refused(text);
+  }
+  // Column by column, because each can be granted on its own; a value that is given needs no SELECT.
+  for (const [column, value] of Object.entries(factory.values())) {
+    await refused(subject.sql(`UPDATE $table SET ${quote(column)} = $1`), [value]);
   }
   const truncate = subject.sql('TRUNCATE $table');
   await tried('app_runtime', (work) => runtime.runWith(reader, work), truncate, 'denied');

@@ -593,9 +593,11 @@ function expectedOf(mutation: Mutation, subject: Subject): Expected {
   if (appendOnly && isAppendOnly(subject)) return appendOnly;
   if (only !== undefined && subject.denied.includes(only)) return {};
   const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
-  // Of a break of the privilege itself nothing is left out.
+  // Of a break of the privilege itself nothing is left out. `needs: 'UPDATE'` only picks tables.
   const own =
-    all.runtime && needs === undefined ? { ...all, runtime: visible(all.runtime, subject) } : all;
+    all.runtime && (needs === undefined || needs === 'UPDATE')
+      ? { ...all, runtime: visible(all.runtime, subject) }
+      : all;
   if (!subject.readable || !opensAuth) return own;
   return { ...own, auth: ['auth-access'], preLogin: ['auth-access'] };
 }
@@ -1073,8 +1075,9 @@ it.each(mine.takesCoverage ? ['every check'] : [])(
   '%s about the database was turned red by some break',
   () => {
     console.log(['break | table | detector | reported as', ...summary.sort()].join('\n'));
-    // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts.
-    const input: Check[] = ['nothing-checked', 'stale-factory', 'invalid-factory'];
+    // Mistakes in the suite's own input, tested in behaviour-suite.db.test.ts. `invalid-factory` is
+    // not among them: a break of an append-only table makes its row impossible to insert.
+    const input: Check[] = ['nothing-checked', 'stale-factory'];
     expect(CHECKS.filter((check) => !seen.has(check))).toEqual(input);
   },
 );

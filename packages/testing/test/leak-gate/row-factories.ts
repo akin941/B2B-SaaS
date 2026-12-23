@@ -147,6 +147,7 @@ registerAppendOnlyFactory('app.platform_audit_event', {
   values: () => ({
     id: randomUUID(),
     ...{ event_key: 'auth.sign_in', outcome: 'failed', request_id: randomUUID() },
+    ...{ user_id: randomUUID(), reason_code: 'error', client_ip_prefix: '203.0.113.0/24' },
   }),
 });
 

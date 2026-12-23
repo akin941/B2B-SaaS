@@ -1,14 +1,18 @@
 // The adapter: `streamText` drives the loop between the model and the tool handles, and this file
 // turns what it says into the events of the port.
 //
-// Retry policy, in this one place: the SDK repeats a model request at most MAX_RETRIES times per
-// step, when the provider error is retryable (network failure, 408, 409, 429, 5xx, or the
-// provider's own `x-should-retry`). It waits what `retry-after` says if that is under a minute, and
-// otherwise 2 s, then 4 s. A response that has begun to give output is not repeated. No tool call
-// is ever repeated.
+// Retry policy, from the source of the SDK. Per step a model request is made at most
+// 1 + MAX_RETRIES times. It is repeated when the SDK judges the error retryable: no connection,
+// status 408, 409, 429 or 5xx, or an error the provider reports inside the stream before any
+// output that it marks retryable (overloaded, rate limit, api_error). The `x-should-retry` header
+// is not read. The SDK waits what `retry-after` or `retry-after-ms` says if that is under a
+// minute, and otherwise 2 s, then 4 s. A response that has given output is not repeated, and no
+// tool call ever is.
 //
-// Cost: counted from the usage of each response, and checked after it. No money is reserved: the
-// run stops after the response that crosses `maxCostUsd`, so the overrun is at most that one.
+// Cost: counted from the usage of each response, and checked after it. No money is reserved: a run
+// ends `limit` after the response that crosses `maxCostUsd`, so the overrun is at most that one.
+// A `usage` event without `costUsd` is of a response that was cut off: its counts are what was
+// heard until then, a lower bound.
 import { createAnthropic } from '@ai-sdk/anthropic';
 import type {
   AgentRuntime,
@@ -19,7 +23,16 @@ import type {
   ToolHandle,
   ToolOutcome,
 } from '@aibos/ai-ports';
-import { APICallError, jsonSchema, Output, RetryError, streamText, tool } from 'ai';
+import {
+  APICallError,
+  jsonSchema,
+  Output,
+  RetryError,
+  StreamProviderError,
+  streamText,
+  tool,
+  type ModelMessage,
+} from 'ai';
 import { z } from 'zod';
 import { byWireName, modelMessages, modelOutput } from './mapping.ts';
 
@@ -27,6 +40,7 @@ export const MAX_RETRIES = 2;
 const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 /** The longest delay a timer takes. */
 const MAX_TIMER_MS = 2_147_483_647;
+const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 export interface ModelPrice {
   readonly inputUsdPerMillion: number;
@@ -35,7 +49,7 @@ export interface ModelPrice {
 }
 
 export interface D1Options {
-  /** The API root, without `/v1`. The only address the runtime talks to. */
+  /** The API root, without `/v1`; `https`, or `http` to this machine. The only address. */
   readonly baseUrl: string;
   /** Asked once per run. The adapter reads no key from the environment. */
   readonly apiKey: () => string | Promise<string>;
@@ -46,6 +60,13 @@ export interface D1Options {
   readonly maxOutputTokens?: number;
   /** The transport, for a proxy or a test. Redirects are refused whatever it is. */
   readonly fetch?: typeof fetch;
+}
+
+/** Breaks the adapter on purpose, for the red controls of the tests. Not exported by the package. */
+export interface Flaws {
+  readonly swallowsRefusals?: boolean;
+  readonly ignoresSignal?: boolean;
+  readonly endsTwice?: boolean;
 }
 
 type Call = ToolCall & { readonly name: string };
@@ -65,7 +86,7 @@ const failure = (message: string): ToolOutcome => ({
 /** Without the body of a response or anything of the conversation. */
 function modelError(error: unknown): RunEvent {
   const cause: unknown = RetryError.isInstance(error) ? error.lastError : error;
-  if (APICallError.isInstance(cause)) {
+  if (APICallError.isInstance(cause) || StreamProviderError.isInstance(cause)) {
     const status = cause.statusCode === undefined ? 'no response' : String(cause.statusCode);
     return {
       type: 'error',
@@ -85,21 +106,106 @@ function fits(schema: Readonly<Record<string, unknown>>, text: string): { output
   }
 }
 
+const allowedUrl = (baseUrl: string): boolean => {
+  const url = URL.parse(baseUrl);
+  return url?.protocol === 'https:' || (url?.protocol === 'http:' && LOOPBACK.test(url.hostname));
+};
+
+/** Rejects when `signal` is aborted, also while `value` is not there yet. */
+async function unlessAborted<T>(value: T | Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  const { promise, reject } = Promise.withResolvers<never>();
+  const abort = () => {
+    reject(new Error('aborted'));
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([value, promise]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+/** What of a response's usage has been heard before the response ended. */
+interface Heard {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+}
+
+const nothingHeard = (): Heard => ({ inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 });
+
+/** The provider's own stream events that carry usage. */
+function hear(heard: Heard, raw: unknown): void {
+  const event = raw as {
+    type?: string;
+    message?: { usage?: Record<string, number> };
+    usage?: Record<string, number>;
+  };
+  const usage = event.type === 'message_start' ? event.message?.usage : event.usage;
+  if (usage === undefined) return;
+  if (event.type === 'message_start') {
+    heard.cachedInputTokens = usage['cache_read_input_tokens'] ?? 0;
+    heard.inputTokens =
+      (usage['input_tokens'] ?? 0) +
+      heard.cachedInputTokens +
+      (usage['cache_creation_input_tokens'] ?? 0);
+  }
+  heard.outputTokens = usage['output_tokens'] ?? heard.outputTokens;
+}
+
+/** Our results in place of the SDK's own words, for the calls it refused itself. */
+function retold(
+  messages: ModelMessage[],
+  refused: ReadonlyMap<string, ToolOutcome>,
+): ModelMessage[] {
+  return messages.map((message) =>
+    message.role !== 'tool'
+      ? message
+      : {
+          ...message,
+          content: message.content.map((part) => {
+            if (part.type !== 'tool-result') return part;
+            const outcome = refused.get(part.toolCallId);
+            return outcome === undefined ? part : { ...part, output: modelOutput(outcome) };
+          }),
+        },
+  );
+}
+
 async function* run(
   options: D1Options,
+  flaws: Flaws,
   spec: RunSpec,
   tools: readonly ToolHandle[],
-  signal: AbortSignal,
+  given: AbortSignal,
 ): AsyncGenerator<RunEvent> {
-  if (signal.aborted) {
+  const signal = flaws.ignoresSignal === true ? new AbortController().signal : given;
+  /** Read through a function: an abort can come during any await. */
+  const cancelled = () => signal.aborted;
+  if (cancelled()) {
     yield { type: 'done', reason: 'cancelled' };
     return;
   }
   const { maxSteps, maxToolCalls, timeoutMs, maxCostUsd } = spec.limits;
-  const modelId = options.models[spec.modelProfile];
+  const valid = [maxSteps, maxToolCalls, timeoutMs, maxCostUsd].every(
+    (limit) => Number.isFinite(limit) && limit >= 0,
+  );
+  if (!valid) {
+    yield { type: 'error', message: 'invalid run limits', retryable: false };
+    return;
+  }
+  const modelId = Object.hasOwn(options.models, spec.modelProfile)
+    ? options.models[spec.modelProfile]
+    : undefined;
   const price = modelId === undefined ? undefined : options.prices[modelId];
-  if (modelId === undefined || price === undefined) {
+  // `creator/model` is how the SDK names a model of its hosted gateway: never one of ours.
+  if (modelId === undefined || price === undefined || modelId.includes('/')) {
     yield { type: 'error', message: 'no model or price for the profile', retryable: false };
+    return;
+  }
+  if (!allowedUrl(options.baseUrl)) {
+    yield { type: 'error', message: 'the base URL is not allowed', retryable: false };
     return;
   }
   if (maxSteps < 1) {
@@ -116,29 +222,47 @@ async function* run(
     Math.min(timeoutMs, MAX_TIMER_MS),
   );
   const stop = AbortSignal.any([signal, deadline.signal, abandoned.signal]);
-  // Read through a function: an abort can come during any await.
-  const cancelled = () => signal.aborted;
 
   /** Calls the SDK has announced and whose result has not been passed on. */
   const open = new Map<string, Call>();
   const executions = new Map<string, Promise<ToolOutcome>>();
+  /** Calls, in the order the model made them, that are over the limit. */
+  const overLimit = new Set<string>();
+  let toolCalls = 0;
   const added: Message[] = [];
   let text = '';
   let calls: Call[] = [];
   let results: Result[] = [];
-  let toolCalls = 0;
   /** Set from the callbacks of the SDK. */
   const reached = { toolCalls: false, stop: false };
   let finishReason: string | undefined;
   let failed: RunEvent | undefined;
   let finalText = '';
+  let spent = 0;
+  /** A request is out whose usage has not been reported. */
+  const request = { open: false };
+  let heard = nothingHeard();
+
+  /** The loop may not ask the model again before the caller has taken what came of a step. */
+  let taken = 0;
+  let waiting = Promise.withResolvers<undefined>();
+  const takenStep = () => {
+    taken += 1;
+    waiting.resolve(undefined);
+    waiting = Promise.withResolvers<undefined>();
+  };
+  stop.addEventListener(
+    'abort',
+    () => {
+      waiting.resolve(undefined);
+    },
+    { once: true },
+  );
 
   const invoke = async (handle: ToolHandle, call: ToolCall): Promise<ToolOutcome> => {
+    // The SDK starts no call after an abort; the promise of the port does not rest on that.
     if (stop.aborted) return failure('cancelled');
-    if (++toolCalls > maxToolCalls) {
-      reached.toolCalls = true;
-      return { status: 'denied', reason: 'limit' };
-    }
+    if (overLimit.has(call.callId)) return { status: 'denied', reason: 'limit' };
     try {
       return await handle.invoke(call, stop);
     } catch {
@@ -165,16 +289,23 @@ async function* run(
     const call = open.get(callId);
     if (call === undefined) return;
     open.delete(callId);
+    if (flaws.swallowsRefusals === true && outcome.status === 'denied') return;
     results.push({ callId, name: call.name, outcome });
     yield { type: 'toolResult', callId, name: call.name, outcome };
   }
 
-  function* checkpoint(): Generator<RunEvent> {
-    if (text === '' && calls.length === 0) return;
-    added.push({ role: 'assistant', text, ...(calls.length === 0 ? {} : { toolCalls: calls }) });
-    if (results.length > 0) added.push({ role: 'tool', results });
-    finalText = text;
+  /** `whole`: the response was heard to its end, so that its text is an answer. */
+  function* checkpoint(whole: boolean): Generator<RunEvent> {
+    const said = whole ? text : '';
     text = '';
+    if (said === '' && calls.length === 0) return;
+    added.push({
+      role: 'assistant',
+      text: said,
+      ...(calls.length === 0 ? {} : { toolCalls: calls }),
+    });
+    if (results.length > 0) added.push({ role: 'tool', results });
+    finalText = said;
     calls = [];
     results = [];
     yield { type: 'checkpoint', messages: [...added] };
@@ -185,16 +316,26 @@ async function* run(
 
   try {
     const names = byWireName(tools);
-    const apiKey = await options.apiKey();
+    const apiKey = await unlessAborted(options.apiKey(), stop);
     // An empty key would make the provider read one from the environment.
     if (apiKey === '') throw new Error('no API key');
     const send = options.fetch ?? fetch;
     const provider = createAnthropic({
       baseURL: `${options.baseUrl.replace(/\/+$/, '')}/v1`,
       apiKey,
-      // A redirect would lead to an address we were not given.
-      fetch: (input, init) => send(input, { ...init, redirect: 'error' }),
+      fetch: async (input, init) => {
+        request.open = true;
+        // A redirect would lead to an address we were not given.
+        const response = await send(input, { ...init, redirect: 'error' });
+        // A refused request has used nothing.
+        if (!response.ok) request.open = false;
+        return response;
+      },
     });
+    const refusalOf = (callId: string, wire: string): ToolOutcome => {
+      if (overLimit.has(callId)) return { status: 'denied', reason: 'limit' };
+      return failure(names.has(wire) ? 'invalid_arguments' : 'unknown_tool');
+    };
 
     const stream = streamText({
       model: provider(modelId),
@@ -219,9 +360,31 @@ async function* run(
       ...(spec.outputSchema === undefined
         ? {}
         : { output: Output.object({ schema: jsonSchema(spec.outputSchema) }) }),
+      // Runs before any of the calls is executed, and sees them in the model's order.
+      onLanguageModelCallEnd: ({ content }) => {
+        for (const part of content) {
+          if (part.type !== 'tool-call' || ++toolCalls <= maxToolCalls) continue;
+          overLimit.add(part.toolCallId);
+          reached.toolCalls = true;
+        }
+      },
+      prepareStep: async ({ stepNumber, steps, messages }) => {
+        // Holds the next request until the caller has taken the step before it.
+        while (stepNumber > taken && !stop.aborted) await waiting.promise;
+        const refused = new Map(
+          steps.flatMap((step) =>
+            step.content.flatMap((part) =>
+              part.type === 'tool-call' && part.invalid === true
+                ? [[part.toolCallId, refusalOf(part.toolCallId, part.toolName)] as const]
+                : [],
+            ),
+          ),
+        );
+        return refused.size === 0 ? {} : { messages: retold(messages, refused) };
+      },
       stopWhen: ({ steps }) => {
-        const spent = steps.reduce((sum, step) => sum + costOf(step.usage), 0);
-        reached.stop = steps.length >= maxSteps || reached.toolCalls || spent > maxCostUsd;
+        const cost = steps.reduce((sum, step) => sum + costOf(step.usage), 0);
+        reached.stop = steps.length >= maxSteps || reached.toolCalls || cost > maxCostUsd;
         return reached.stop;
       },
       abortSignal: stop,
@@ -229,6 +392,8 @@ async function* run(
       maxOutputTokens: options.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
       // One at a time, in the order the model asked.
       toolCallConcurrency: 1,
+      // For the usage of a response that is cut off.
+      include: { rawChunks: true },
       telemetry: { isEnabled: false },
       // The defaults write to the console, errors with the request in them.
       onError: () => undefined,
@@ -236,7 +401,9 @@ async function* run(
     });
 
     for await (const part of stream.stream) {
-      if (part.type === 'text-delta') {
+      if (part.type === 'raw') {
+        hear(heard, part.rawValue);
+      } else if (part.type === 'text-delta') {
         text += part.text;
         yield { type: 'text', text: part.text };
       } else if (part.type === 'tool-call') {
@@ -244,25 +411,37 @@ async function* run(
         const call = { callId: part.toolCallId, name, args: part.input };
         open.set(call.callId, call);
         calls.push(call);
-        yield { type: 'toolCallRequested', ...call };
+        if (flaws.swallowsRefusals !== true || !overLimit.has(call.callId)) {
+          yield { type: 'toolCallRequested', ...call };
+        }
       } else if (part.type === 'tool-result') {
         yield* result(part.toolCallId, part.output as ToolOutcome);
       } else if (part.type === 'tool-error') {
-        // A call the SDK refused itself: no handle saw it. It counts as a call all the same.
-        if (++toolCalls > maxToolCalls) reached.toolCalls = true;
-        const known = names.has(part.toolName);
-        yield* result(part.toolCallId, failure(known ? 'invalid_arguments' : 'unknown_tool'));
+        // A call the SDK refused itself: no handle saw it.
+        yield* result(part.toolCallId, refusalOf(part.toolCallId, part.toolName));
       } else if (part.type === 'finish-step') {
         finishReason = part.finishReason;
-        const { inputTokens = 0, outputTokens = 0, inputTokenDetails } = part.usage;
-        yield {
-          type: 'usage',
-          inputTokens,
-          outputTokens,
-          cachedInputTokens: inputTokenDetails.cacheReadTokens ?? 0,
-          costUsd: costOf(part.usage),
-        };
-        yield* checkpoint();
+        // What has no result by now is not run: the response did not end in a way that allows it.
+        for (const callId of [...open.keys()]) {
+          yield* result(callId, failure(`not_run: ${part.finishReason}`));
+        }
+        const ended = part.finishReason !== 'error' && part.finishReason !== 'other';
+        if (ended) {
+          const { inputTokens = 0, outputTokens = 0, inputTokenDetails } = part.usage;
+          const cost = costOf(part.usage);
+          spent += cost;
+          request.open = false;
+          heard = nothingHeard();
+          yield {
+            type: 'usage',
+            inputTokens,
+            outputTokens,
+            cachedInputTokens: inputTokenDetails.cacheReadTokens ?? 0,
+            costUsd: cost,
+          };
+        }
+        yield* checkpoint(part.finishReason === 'stop' || part.finishReason === 'tool-calls');
+        takenStep();
       } else if (part.type === 'error') {
         failed ??= modelError(part.error);
       }
@@ -287,34 +466,35 @@ async function* run(
       running === undefined ? failure(interrupted ? 'cancelled' : 'not_run') : await running,
     );
   }
+  if (request.open) yield { type: 'usage', ...heard };
   // A step that did not end is stored for its calls; a piece of an answer alone is not.
-  if (calls.length > 0) yield* checkpoint();
+  yield* checkpoint(false);
 
-  if (cancelled()) yield { type: 'done', reason: 'cancelled' };
-  else if (deadline.signal.aborted) yield { type: 'done', reason: 'limit' };
-  else if (failed !== undefined) yield failed;
+  let last: RunEvent;
+  if (cancelled()) last = { type: 'done', reason: 'cancelled' };
+  else if (deadline.signal.aborted) last = { type: 'done', reason: 'limit' };
+  else if (failed !== undefined) last = failed;
   else if (reached.toolCalls || (finishReason === 'tool-calls' && reached.stop)) {
-    yield { type: 'done', reason: 'limit' };
+    last = { type: 'done', reason: 'limit' };
   } else if (finishReason === 'stop') {
-    if (spec.outputSchema === undefined) yield { type: 'done', reason: 'completed' };
-    else {
-      const fitting = fits(spec.outputSchema, finalText);
-      yield fitting === null
-        ? { type: 'done', reason: 'failed' }
-        : { type: 'done', reason: 'completed', ...fitting };
-    }
+    const fitting = spec.outputSchema === undefined ? {} : fits(spec.outputSchema, finalText);
+    if (spent > maxCostUsd) last = { type: 'done', reason: 'limit' };
+    else if (fitting === null) last = { type: 'done', reason: 'failed' };
+    else last = { type: 'done', reason: 'completed', ...fitting };
   } else if (finishReason === 'length' || finishReason === 'content-filter') {
     // Heard to the end, and nothing usable: cut off or refused.
-    yield { type: 'done', reason: 'failed' };
+    last = { type: 'done', reason: 'failed' };
   } else {
-    yield { type: 'error', message: 'the model response did not end', retryable: false };
+    last = { type: 'error', message: 'the model response did not end', retryable: false };
   }
+  yield last;
+  if (flaws.endsTwice === true) yield last;
 }
 
-export function createD1Runtime(options: D1Options): AgentRuntime {
+export function createFlawedRuntime(options: D1Options, flaws: Flaws): AgentRuntime {
   return Object.freeze({
     run: (spec: RunSpec, tools: readonly ToolHandle[], signal: AbortSignal) =>
-      run(options, spec, tools, signal),
+      run(options, flaws, spec, tools, signal),
     capabilities: () => ({
       // The model may ask for several calls in one response; they run one after the other.
       parallelToolCalls: false,
@@ -325,3 +505,6 @@ export function createD1Runtime(options: D1Options): AgentRuntime {
     }),
   });
 }
+
+export const createD1Runtime = (options: D1Options): AgentRuntime =>
+  createFlawedRuntime(options, {});

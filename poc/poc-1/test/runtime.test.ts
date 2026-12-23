@@ -385,19 +385,26 @@ describe('how a run ends', () => {
     expect(made()).toEqual(atTheBreak);
   });
 
-  it('runs ahead of a slow caller: a checkpoint does not hold the next step back', async () => {
-    model.load('run', [calls('a'), calls('b'), says('Done.')]);
-    let madeByThen = 0;
-    const events = createD1Runtime(options()).run(spec(), [handle()], new AbortController().signal);
-    for await (const event of events) {
-      if (event.type === 'checkpoint' && madeByThen === 0) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        madeByThen = model.callCount('run');
+  it.each(['toolCallRequested', 'toolResult', 'usage', 'checkpoint'])(
+    'asks nothing further while the caller has not taken the step: at %s',
+    async (at) => {
+      model.load('run', [calls('a'), calls('b'), says('Done.')]);
+      let madeByThen = 0;
+      const events = createD1Runtime(options()).run(
+        spec(),
+        [handle()],
+        new AbortController().signal,
+      );
+      for await (const event of events) {
+        if (event.type === at && madeByThen === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          madeByThen = model.callCount('run');
+        }
       }
-    }
-    // A finding about the SDK, kept as a test: the loop is ahead of the record, not held by it.
-    expect(madeByThen).toBeGreaterThan(1);
-  });
+      expect(madeByThen).toBe(1);
+      expect(model.callCount('run')).toBe(3);
+    },
+  );
 
   it('cancelled while it waits to repeat a request', async () => {
     model.load('run', [{ reply: { type: 'rate_limit', retryAfterSeconds: 30 } }, says('Never.')]);
@@ -616,5 +623,242 @@ describe('what leaves the process', () => {
     expect(seen).toEqual([]);
     for (const spy of written) expect(spy).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+});
+
+/** A stream of the provider's events, as text. */
+const sse = (...events: ({ type: string } & Record<string, unknown>)[]): typeof fetch => {
+  const body = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+  return () =>
+    Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+};
+const started = {
+  type: 'message_start',
+  message: {
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    model: 'claude-haiku-5-5',
+    content: [],
+    stop_reason: null,
+    usage: { input_tokens: 40, output_tokens: 1 },
+  },
+};
+const saidPart = [
+  started,
+  { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+  { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Half' } },
+];
+const askedFor = [
+  started,
+  {
+    type: 'content_block_start',
+    index: 0,
+    content_block: { type: 'tool_use', id: 'toolu_1', name: 'thing__read', input: {} },
+  },
+  {
+    type: 'content_block_delta',
+    index: 0,
+    delta: { type: 'input_json_delta', partial_json: '{"id":"a"}' },
+  },
+  { type: 'content_block_stop', index: 0 },
+];
+const ending = (reason: string) => [
+  { type: 'message_delta', delta: { stop_reason: reason }, usage: { output_tokens: 7 } },
+  { type: 'message_stop' },
+];
+
+/** The record after the run, sent through JSON, and the run that continues it. */
+async function continued(events: readonly RunEvent[]) {
+  const stored = JSON.parse(
+    JSON.stringify(ofType(events, 'checkpoint').at(-1)?.messages ?? []),
+  ) as Message[];
+  model.load('next', [says('Continued.')]);
+  const given = spec({ messages: [...spec().messages, ...stored] });
+  const after = await run(
+    createD1Runtime(options({ baseUrl: model.baseUrlFor('next') })),
+    [],
+    given,
+  );
+  const blocks = (model.requests('next')[0]?.messages ?? []).flatMap((m) =>
+    Array.isArray(m.content) ? (m.content as Record<string, unknown>[]) : [],
+  );
+  return {
+    done: after.at(-1),
+    asked: blocks.filter((b) => b['type'] === 'tool_use').map((b) => b['id']),
+    answered: blocks.filter((b) => b['type'] === 'tool_result').map((b) => b['tool_use_id']),
+  };
+}
+
+describe('a response that ends badly', () => {
+  it.each(['max_tokens', 'refusal'])(
+    'by %s with a call: the call has a result, and the record can be continued',
+    async (reason) => {
+      const tool = handle();
+      const events = await run(
+        createD1Runtime(options({ fetch: sse(...askedFor, ...ending(reason)) })),
+        [tool],
+      );
+      expect(tool.invoke).not.toHaveBeenCalled();
+      expect(events.at(-1)).toEqual({ type: 'done', reason: 'failed' });
+      expect(ofType(events, 'toolResult').map((e) => e.outcome)).toEqual([
+        {
+          status: 'error',
+          message: `not_run: ${reason === 'refusal' ? 'content-filter' : 'length'}`,
+          retryable: false,
+        },
+      ]);
+      expect(await continued(events)).toEqual({
+        done: { type: 'done', reason: 'completed' },
+        asked: ['toolu_1'],
+        answered: ['toolu_1'],
+      });
+    },
+  );
+
+  it('by an error inside the stream: half an answer is not stored', async () => {
+    const overloaded = {
+      type: 'error',
+      error: { type: 'overloaded_error', message: 'synthetic overload' },
+    };
+    const events = await run(createD1Runtime(options({ fetch: sse(...saidPart, overloaded) })));
+    expect(ofType(events, 'checkpoint')).toEqual([]);
+    expect(events.at(-1)).toEqual({
+      type: 'error',
+      message: 'model request failed (529)',
+      retryable: true,
+    });
+    // What was heard of its usage, and no cost: the response did not end.
+    expect(ofType(events, 'usage')).toEqual([
+      { type: 'usage', inputTokens: 40, outputTokens: 1, cachedInputTokens: 0 },
+    ]);
+  });
+
+  it('by a cancel: the usage heard so far is reported, without a cost', async () => {
+    model.load('run', [{ reply: { type: 'no_end' } }]);
+    const cancel = new AbortController();
+    const events = await run(createD1Runtime(options()), [], spec(), cancel.signal, (event) => {
+      if (event.type === 'text') cancel.abort();
+    });
+    const [usage, ...more] = ofType(events, 'usage');
+    expect(more).toEqual([]);
+    expect(usage?.inputTokens).toBeGreaterThan(0);
+    expect(usage).not.toHaveProperty('costUsd');
+  });
+
+  it('with an answer that crosses the cost limit: limit', async () => {
+    model.load('run', [
+      { ...says('Done.'), usage: { inputTokens: 200_000, outputTokens: 0, cachedInputTokens: 0 } },
+    ]);
+    const events = await run(createD1Runtime(options()), [], spec({}, { maxCostUsd: 0.1 }));
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'limit' });
+  });
+
+  it('with an unknown call over the limit: denied', async () => {
+    model.load('run', [
+      { reply: { type: 'unknown_tool', name: 'Read', input: {} } },
+      says('Never.'),
+    ]);
+    const events = await run(createD1Runtime(options()), [], spec({}, { maxToolCalls: 0 }));
+    expect(ofType(events, 'toolResult').map((e) => e.outcome)).toEqual([
+      { status: 'denied', reason: 'limit' },
+    ]);
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'limit' });
+  });
+
+  it('tells the model our outcome for a call the SDK refused', async () => {
+    model.load('run', [
+      { reply: { type: 'unknown_tool', name: 'Read', input: {} } },
+      says('Done.'),
+    ]);
+    await run(createD1Runtime(options()), [handle()]);
+    expect(lastContent(1)).toMatchObject([
+      {
+        type: 'tool_result',
+        is_error: true,
+        content: JSON.stringify({ status: 'error', message: 'unknown_tool', retryable: false }),
+      },
+    ]);
+  });
+});
+
+describe('what does not start', () => {
+  it.each([
+    ['maxSteps', Infinity],
+    ['maxSteps', -1],
+    ['maxToolCalls', Number.NaN],
+    ['timeoutMs', Infinity],
+    ['maxCostUsd', -0.1],
+    ['maxCostUsd', Number.NaN],
+  ])('a run with %s %d', async (name, value) => {
+    model.load('run', [says('Never.')]);
+    const events = await run(createD1Runtime(options()), [], spec({}, { [name]: value }));
+    expect(events).toEqual([{ type: 'error', message: 'invalid run limits', retryable: false }]);
+    expect(model.callCount('run')).toBe(0);
+  });
+
+  it.each(['http://example.invalid', 'http://10.0.0.1', 'ftp://127.0.0.1', 'no address'])(
+    'a run to %s',
+    async (baseUrl) => {
+      const send = vi.fn<typeof fetch>();
+      const events = await run(createD1Runtime(options({ baseUrl, fetch: send })));
+      expect(events.map((e) => e.type)).toEqual(['error']);
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a run over https is sent', async () => {
+    const send = vi.fn<typeof fetch>(endsWith('end_turn'));
+    await run(createD1Runtime(options({ baseUrl: 'https://model.invalid', fetch: send })));
+    expect(send).toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<D1Options>, string]>([
+    ['a model given as a profile', {}, 'anthropic/claude-haiku-5-5'],
+    [
+      'a profile that maps to a gateway name',
+      {
+        models: { 'assistant-default': 'anthropic/claude-haiku-5-5' },
+        prices: { 'anthropic/claude-haiku-5-5': PRICE },
+      },
+      'assistant-default',
+    ],
+    ['a profile of the prototype', {}, 'constructor'],
+  ])('%s: the gateway of the SDK stays unreached', async (_name, more, modelProfile) => {
+    const gateway = vi.fn();
+    Reflect.set(globalThis, 'AI_SDK_DEFAULT_PROVIDER', { languageModel: gateway });
+    const send = vi.fn<typeof fetch>();
+    try {
+      const events = await run(
+        createD1Runtime(options({ ...more, fetch: send })),
+        [],
+        spec({ modelProfile }),
+      );
+      expect(events.map((e) => e.type)).toEqual(['error']);
+    } finally {
+      Reflect.set(globalThis, 'AI_SDK_DEFAULT_PROVIDER', undefined);
+    }
+    expect(gateway).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['cancelled', { timeoutMs: 20_000 }, true],
+    ['limit', { timeoutMs: 100 }, false],
+  ])('a key that never comes ends %s', async (reason, limits, cancel) => {
+    const stop = new AbortController();
+    if (cancel) {
+      setTimeout(() => {
+        stop.abort();
+      }, 100);
+    }
+    const apiKey = () => new Promise<string>(() => undefined);
+    const events = await run(
+      createD1Runtime(options({ apiKey })),
+      [],
+      spec({}, limits),
+      stop.signal,
+    );
+    expect(events).toEqual([{ type: 'done', reason }]);
   });
 });

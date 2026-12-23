@@ -42,6 +42,9 @@ const selftestJob = (shards: readonly string[]): string[] => [
   '      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"',
 ];
 
+const EDIT =
+  'If .github/workflows/ci.yml is meant to change, change selftestJob in scripts/ci/gate-contract.ts too';
+
 /**
  * What is wrong with the `ci-selftest` job of this ci.yml: its matrix must be exactly `shards`, and
  * nothing in it may differ, so that no shard is left out, skipped or hollow. Compared as text,
@@ -52,7 +55,7 @@ export function selftestJobProblems(workflow: string, shards: readonly string[])
   const starts = lines.flatMap((line, i) => (line === '  ci-selftest:' ? [i] : []));
   const [start] = starts;
   if (start === undefined || starts.length > 1) {
-    return [`ci.yml has ${String(starts.length)} ci-selftest jobs, not one`];
+    return [`ci.yml has ${String(starts.length)} ci-selftest jobs, not one. ${EDIT}`];
   }
   // The job ends at the next line indented no deeper than its name.
   const end = lines.findIndex((line, i) => i > start && /^ {0,2}[^ #]/.test(line));
@@ -66,7 +69,7 @@ export function selftestJobProblems(workflow: string, shards: readonly string[])
     if (found[i] !== expected[i]) {
       return [
         `ci.yml: the ci-selftest job differs: expected ${JSON.stringify(expected[i] ?? 'its end')}, ` +
-          `found ${JSON.stringify(found[i] ?? 'its end')}`,
+          `found ${JSON.stringify(found[i] ?? 'its end')}. ${EDIT}`,
       ];
     }
   }

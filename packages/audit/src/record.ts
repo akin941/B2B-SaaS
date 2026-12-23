@@ -3,7 +3,13 @@
  * tenant context alone: an entry has no such field. `actor_id` is not even passed: the database
  * writes what the transaction was opened with.
  */
-import { MAX_PERMISSION_CHARS, newId, type Actor, type TenantContext } from '@aibos/contracts';
+import {
+  MAX_ACTION_KEY_CHARS,
+  MAX_PERMISSION_CHARS,
+  newId,
+  type Actor,
+  type TenantContext,
+} from '@aibos/contracts';
 import { isOpenedWith, type Db, type TenantTx } from '@aibos/db';
 import { z } from 'zod';
 import { AuditEntryError, MAX_FIELD_CHANGES, MAX_VALUE_CHARS, type FieldChange } from './diff.ts';
@@ -30,7 +36,10 @@ export interface AuditEntry {
 }
 
 /** A name or code of ours: no space, so no sentence. */
-const code = z.string().regex(/^[A-Za-z][A-Za-z0-9_.:/-]{0,199}$/);
+const code = z
+  .string()
+  .max(MAX_ACTION_KEY_CHARS)
+  .regex(/^[A-Za-z][A-Za-z0-9_.:/-]*$/);
 
 const scalar = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 /** What `diffFields` makes of a value: never an object that could carry anything under its keys. */

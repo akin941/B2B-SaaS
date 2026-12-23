@@ -5,3 +5,6 @@
  * the reason of a denial.
  */
 export const MAX_PERMISSION_CHARS = 100;
+
+/** The longest id of a route or of a command: the audit records it as the action of an event. */
+export const MAX_ACTION_KEY_CHARS = 200;

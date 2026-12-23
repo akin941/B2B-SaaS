@@ -3,7 +3,7 @@
  * the server accepts nothing that was not made by `defineRoute` (README.md).
  */
 import { isPermissionKey, type PermissionKey } from '@aibos/authz';
-import type { RequestId, TenantContext } from '@aibos/contracts';
+import { MAX_ACTION_KEY_CHARS, type RequestId, type TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
 import type { ResolvedSession } from '@aibos/identity';
 import type { z } from 'zod';
@@ -162,6 +162,8 @@ export function defineRoute<
   const unknown = Object.keys(given).filter((key) => !KEYS.has(key));
   if (unknown.length > 0) fail(`unknown properties: ${unknown.join(', ')}`);
   if (typeof id !== 'string' || !ID.test(id)) fail('the id is a dotted lower-case name');
+  // The audit records it as the action of a denial.
+  if ((id as string).length > MAX_ACTION_KEY_CHARS) fail('the id is too long to audit');
   if (typeof method !== 'string' || !METHODS.includes(method)) fail('unknown method');
   if (typeof path !== 'string' || !PATH.test(path)) {
     fail('the path starts with /api/v1/ and has literal or :named segments only');

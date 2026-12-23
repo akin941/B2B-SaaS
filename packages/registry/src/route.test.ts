@@ -97,6 +97,7 @@ describe('defineRoute refuses', () => {
     ['a response that is no schema', { response: {} }, 'response schema is missing'],
     ['no handler', { handler: undefined }, 'handler'],
     ['a short id', { id: 'read' }, 'id'],
+    ['an id too long to audit', { id: `a.${'b'.repeat(199)}` }, 'too long to audit'],
     ['HEAD', { method: 'HEAD' }, 'method'],
     ['a path outside /api/v1', { path: '/things' }, 'path'],
     ['a wildcard path', { path: '/api/v1/*' }, 'path'],

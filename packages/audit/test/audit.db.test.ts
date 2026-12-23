@@ -1,6 +1,11 @@
 /** The audit tables and the functions that write them, against the real database. */
 import { Secret } from '@aibos/config';
-import { MAX_PERMISSION_CHARS, newId, type TenantContext } from '@aibos/contracts';
+import {
+  MAX_ACTION_KEY_CHARS,
+  MAX_PERMISSION_CHARS,
+  newId,
+  type TenantContext,
+} from '@aibos/contracts';
 import { NestedTenantTxError, TenantTxAbortedError, type Db, type TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import {
@@ -564,6 +569,19 @@ describe('recordAudit', () => {
       recordAudit(tx, tenant.ctx, entry({ reason: `${reason}c` })),
     );
     await expect(longer).rejects.toMatchObject({ name: 'AuditEntryError' });
+  });
+
+  it('writes an action as long as the longest route id, and no longer', async () => {
+    const tenant = await newTenant();
+    const write = (length: number) =>
+      db.withTenantTx(tenant.ctx, (tx) =>
+        recordAudit(tx, tenant.ctx, entry({ actionKey: `a.${'b'.repeat(length - 2)}` })),
+      );
+    await write(MAX_ACTION_KEY_CHARS);
+    await expect(write(MAX_ACTION_KEY_CHARS + 1)).rejects.toMatchObject({
+      name: 'AuditEntryError',
+    });
+    expect(await events(tenant.id)).toHaveLength(1);
   });
 
   it('refuses a transaction before a tenant is chosen, with no context at all', async () => {

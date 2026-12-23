@@ -38,6 +38,18 @@ const REQUIRED: Json = {
  */
 const FILE_ONLY: Json = { verifyDepsBeforeRun: 'error' };
 
+/**
+ * The only edges an override may remove (`parent>child: '-'`), each with its reason. pnpm links an
+ * optional peer that a package names as soon as the workspace has it somewhere, and what is linked
+ * counts as shipped. Nothing but an optional peer may be here: the registry is asked.
+ */
+const REMOVED_PEERS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'better-auth': {
+    vitest: 'Only its test utilities import it, which auth-library-entries forbids',
+    pg: 'It gets its database from our adapter and must not be able to load a driver',
+  },
+};
+
 const problems: string[] = [];
 const fail = (section: string, text: string): void => {
   problems.push(`${section}: ${text}`);
@@ -148,11 +160,7 @@ function checkSettings(): void {
     if (!inside) fail('settings', `patchedDependencies ${key} must name a file under patches/`);
   }
 
-  for (const [name, specifier] of Object.entries((settings['overrides'] ?? {}) as Json)) {
-    if (typeof specifier !== 'string' || !EXACT.test(specifier)) {
-      fail('specifiers', `overrides ${name}: the specifier is not an exact version`);
-    }
-  }
+  checkOverrides((settings['overrides'] ?? {}) as Json);
   for (const file of files()) {
     const name = file.split('/').pop() ?? '';
     if (name.startsWith('.pnpmfile.')) fail('settings', `${file} can rewrite any dependency`);
@@ -167,6 +175,71 @@ function checkSettings(): void {
         const key = variable.slice('npm_config_'.length);
         if (key === 'save-exact') continue;
         fail('settings', `${file}: ${key} belongs in ${WORKSPACE}`);
+      }
+    }
+  }
+}
+
+/** The names in `a@1>b`, the pattern of an override. */
+const packagesIn = (pattern: string): string[] =>
+  pattern.split('>').map((part) => part.replace(/(?!^)@.*$/, ''));
+
+/** An exact version, or one of the removals above; and every removal above is there. */
+function checkOverrides(overrides: Json): void {
+  const removals = Object.entries(REMOVED_PEERS).flatMap(([parent, children]) =>
+    Object.keys(children).map((child) => `${parent}>${child}`),
+  );
+  for (const [name, specifier] of Object.entries(overrides)) {
+    if (specifier === '-') {
+      if (!removals.includes(name)) fail('specifiers', `overrides ${name}: may not be removed`);
+    } else if (typeof specifier !== 'string' || !EXACT.test(specifier)) {
+      fail('specifiers', `overrides ${name}: the specifier is not an exact version`);
+    } else if (packagesIn(name).some((each) => Object.hasOwn(REMOVED_PEERS, each))) {
+      // It would change what the removals beside it were reviewed for.
+      fail('specifiers', `overrides ${name}: only the listed removals may name this package`);
+    }
+  }
+  for (const name of removals.filter((name) => overrides[name] !== '-')) {
+    fail('specifiers', `stale removal: ${name} is listed in the gate and not in ${WORKSPACE}`);
+  }
+}
+
+/**
+ * Whether every removed edge is an optional peer of the locked version, by the registry: pnpm
+ * leaves a removed peer out of the lockfile too. Runs with the audit, so whenever the workspace
+ * file or the lockfile changed.
+ */
+function checkRemovedPeers(resolved: Set<string>): void {
+  for (const [parent, children] of Object.entries(REMOVED_PEERS)) {
+    const locked = [...resolved].filter((key) => key.slice(0, key.lastIndexOf('@')) === parent);
+    if (locked.length === 0) fail('specifiers', `stale removal: ${parent} is not in the lockfile`);
+    for (const key of locked) {
+      const fields = ['dependencies', 'optionalDependencies', 'peerDependencies'];
+      const args = ['view', key, 'name', ...fields, 'peerDependenciesMeta', '--json'];
+      const { status, stdout } = pnpm(args);
+      let answer: unknown;
+      try {
+        answer = JSON.parse(stdout);
+      } catch {
+        answer = undefined;
+      }
+      if (status !== 0 || !isObject(answer) || answer['name'] !== parent) {
+        fail('specifiers', `${key}: the registry does not say what it depends on`);
+        continue;
+      }
+      const field = (name: string): Json => {
+        const value = answer[name];
+        return isObject(value) ? value : {};
+      };
+      for (const child of Object.keys(children)) {
+        const meta = field('peerDependenciesMeta')[child];
+        const optional =
+          child in field('peerDependencies') &&
+          isObject(meta) &&
+          meta['optional'] === true &&
+          !(child in field('dependencies')) &&
+          !(child in field('optionalDependencies'));
+        if (!optional) fail('specifiers', `${child} is not an optional peer of ${key}`);
       }
     }
   }
@@ -523,7 +596,8 @@ function main(): void {
   }
   checkSettings();
   const manifests = checkSpecifiers();
-  const verifyElsewhere = checkLicenses(manifests, checkLockfile(manifests));
+  const resolved = checkLockfile(manifests);
+  const verifyElsewhere = checkLicenses(manifests, resolved);
   const reason = auditReason(range, values.audit === true);
   if (reason === undefined) {
     say(
@@ -532,6 +606,7 @@ function main(): void {
   } else {
     say(`dependency-policy: audit runs (${reason})`);
     verifyElsewhere();
+    checkRemovedPeers(resolved);
     audit();
   }
   reportDependencyCommits(range);

@@ -167,19 +167,19 @@ Denetim **hiçbir uygulama tablosunun kilidini beklemez**: policy ifadelerini ta
 
 ### Tablo sapması
 
-Rol denetimi, rolün **herhangi bir** yetkisi olan `app` tablolarında şunları reddeder:
+Rol denetimi, rolün **herhangi bir** yetkisi olan `app` ve `pgboss` tablolarında şunları reddeder:
 
 | Özellik | Anlamı |
 |---|---|
 | `rls-disabled` | row-level security kapalı |
 | `rls-not-forced` | açık ama `FORCE` yok |
-| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (`PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
+| `open-policy` | role (doğrudan veya `PUBLIC` üzerinden) uygulanan permissive policy'nin `USING` veya `WITH CHECK` ifadesi yalnızca `true` ve kısa listede değil (iş kuyruğununkiler aynı dosyada, `reachOf`; `PRE_LOGIN_OPEN_POLICIES`, `src/role-assert.ts`; yalnız `app_auth` için `look_up` ve `sign_up`) |
 
 **`database.sql` bunları onarmaz;** ileti de bunu söyler: eksik migration'ları uygulayın veya tablo ve policy'leri migration'ların yazdığı duruma getirin. Bu en küçük denetimdir: `true` dışında bir ifadeyle gevşetilmiş policy, fazladan tablo yetkisi ve view burada görülmez. Role açık bir policy veren görev bu listeyi ve sızıntı kapısının izin listesini birlikte değiştirir. Migration, tabloyu ve RLS'ini aynı transaction'da kurar; aksi hâlde çalışan süreçler sonraki denetimde durur.
 
 **Şema `auth`** (parola özetleri ve oturumlar): tenant havuzunun rolü bu şemada veya içindeki tablo, view ya da sequence'larda herhangi bir yetki taşıyorsa (`PUBLIC` üzerinden de) açılış `auth-schema-privilege` ile reddedilir. Şemanın hiç olmaması sorun değildir. `app_auth`'un oradaki yetkileri ve tabloların RLS'i açılışta denetlenmez; bunlar sızıntı kapısınındır.
 
-**Şema `pgboss`** (bütün tenant'ların işleri, [packages/events](../events/README.md)): üç rolün her biri için tablo başına izin verilen yetkiler `src/role-assert.ts` içinde yazılıdır; fazlası (`PUBLIC` üzerinden de) açılışı `queue-privilege` ile durdurur. `app_runtime` yalnız iş ekler ve abonelikleri okur, `app_auth` şemaya giremez (`pgboss-schema-privilege`). Sütunları sızıntı kapısı sabitler.
+**Şema `pgboss`** (bütün tenant'ların işleri, [packages/events](../events/README.md)): üç rolün her biri için tablo başına izin verilen yetkiler `src/role-assert.ts` içinde yazılıdır; sütun sütun; fazlası (`PUBLIC` üzerinden de) açılışı `queue-privilege` ile durdurur. RLS denetimi (`rls-disabled`, `rls-not-forced`, `open-policy`) bu tabloları da kapsar; işi tenant'ına ve kuyruğuna bağlayan iki policy yoksa veya yalnızca `true` ise açılış `missing-policy` ile reddedilir. `app_runtime` yalnız iş ekler ve abonelikleri okur, `app_auth` şemaya giremez (`pgboss-schema-privilege`). Policy'lerin tam metnini sızıntı kapısı sabitler.
 
 **`createQueueDatabase`:** iş kütüphanesinin `app_queue` ile açılan kendi havuzu (varsayılan 4 bağlantı, doğrudan PostgreSQL). Aynı rol denetiminden geçer: her yeni bağlantıda ve dakikada bir. Rol `app` ve `auth` şemalarında hiçbir yetki taşıyamaz (`app-schema-privilege`, `auth-schema-privilege`) ve yalnız `pgboss.job_now()` çalıştırabilir. Kütüphanenin SQL metnini olduğu gibi çalıştırır; tenant kapısındaki "yalnız Kysely" kuralı **değişmez** ve handler'lar bu havuzu almaz.
 

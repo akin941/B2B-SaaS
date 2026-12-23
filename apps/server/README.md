@@ -31,7 +31,7 @@
 | `DB_TRANSACTION_TIMEOUT_MS` | `api` ile aynı; işin kira süresine sığmayan değerle, tüketicisi olan worker başlamaz |
 | `DB_QUEUE_USER` (varsayılan `app_queue`), `DB_QUEUE_PASSWORD_FILE` | iş kütüphanesinin rolü |
 
-İki rolden biri denetimden geçmezse, sır eksikse veya kuyruk tabloları yoksa süreç 1 ile çıkar. `SIGTERM` veya `SIGINT`: yeni iş alınmaz, süren handler'lar biter, sonra iki havuz kapanır. Sınır varsayılanlarla **115 sn**'dir (bir denemenin en uzun süresi + 10 sn); aşılırsa süreç 1 ile çıkar ve yarım kalan iş kira bitince yeniden teslim edilir. Container'ın durdurma süresi bunun üzerinde olmalıdır.
+İki rolden biri denetimden geçmezse, sır eksikse veya kuyruk tabloları yoksa süreç 1 ile çıkar. `SIGTERM` veya `SIGINT`: yeni iş alınmaz, süren handler'lar biter, sonra iki havuz kapanır. Süren handler en çok bir denemenin en uzun süresi kadar (varsayılanlarla 110 sn) beklenir. O sürede bitmeyen işi kütüphane başarısız sayar: bir deneme harcanır, iş yeniden denenir (yaptığı iş commit edilmişse `processed_event` ikincisini önler) ve süreç yine 0 ile çıkar. Kapanışın tamamı 10 sn daha uzun sürerse (**120 sn**) süreç 1 ile çıkar. Container'ın durdurma süresi bunun üzerinde olmalıdır.
 
 ## Kapanış
 

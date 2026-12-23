@@ -24,9 +24,9 @@ await db.withTenantTx(ctx, async (tx) => {
 
 - İş ve olay birlikte commit edilir veya hiçbiri edilmez. `TenantTx` olmadan yayınlamanın yolu yoktur; ayrı outbox tablosu yoktur (D-011).
 - **Payload yalnız kimlik, sabit liste, sayı ve tarih taşır.** Ad, serbest metin, dosya içeriği ve sır taşımaz; `defineEvent` serbest metne yer bırakan şemayı reddeder. Tüketici kaydı kendisi okur.
-- Tenant, aktör ve istek kimliği `ctx`'ten gelir; çağıran veremez. Veritabanı da yalnız transaction'ın açıldığı tenant ve aktör adına iş kabul eder (`publish_own` policy'si): modül kodu tabloya elle yazsa bile başka tenant adına iş koyamaz.
+- Tenant, aktör ve istek kimliği `ctx`'ten gelir; çağıran veremez. Veritabanı da yalnız transaction'ın açıldığı tenant ve aktör adına iş kabul eder (`publish_own` policy'si): modül kodu tabloya elle yazsa bile başka tenant adına iş koyamaz. İkinci policy (`publish_as_queue`) işi yalnız o olaya abone bir kuyruğa ve **tam o kuyruğun ayarlarıyla** kabul eder: başka ayarlı tek bir iş (sonsuz deneme, tek aktif iş, taşan tarih) kuyruğu herkes için durdurabilirdi.
 - Ajan aktörü (A2-06'ya kadar) ve listede olmayan sistem adı (`src/actors.ts`) yayınlarken reddedilir: worker da reddederdi ve olay kaybolurdu.
-- Abonesi olmayan olay hiçbir şey yazmaz.
+- Abonesi olmayan olay hiçbir şey yazmaz. Abone kuyruğu olup da tüketicisi çalışmayan olay kuyrukta bekler ve **bir yıl sonra silinir**; worker açılışta böyle her kuyruk için bir satır yazar (`queue-without-consumer`).
 
 ## Tüketmek
 
@@ -51,6 +51,16 @@ Her iş için sırayla: zarf katı biçimde ayrıştırılır; işin **iddia ett
 - **Dış etki** (e-posta, dış servis) `handle` içinde yapılmaz: transaction geri alınınca o geri alınamaz. Yalnız doğrulanmış commit'ten sonra yapılabilir ve kendi görevini bekler.
 - Aktörün işi yapmaya **yetkisi olup olmadığı burada denetlenmez**; politika motoruyla (A2) gelir.
 
+### Olayın yeni sürümü
+
+Payload'ın alanları veya anlamı değişince `version` artar. Tanımadığı sürümü alan tüketici işi denemeden `dead_letter`'a atar; bu yüzden sıra şudur:
+
+1. Bütün tüketiciler iki sürümü de kabul eder ve yayına çıkar: `event: [TaskClosedV1, TaskClosedV2]`. `handle` iki payload'ın birleşimini alır; her iş kendi sürümünün şemasıyla ayrıştırılır.
+2. Sonra yayıncı yeni sürüme geçer.
+3. Kuyrukta (ve `dead_letter`'da) eski sürümlü iş kalmayınca tüketiciler eskisini bırakır.
+
+Olayın **anlamı** değişiyorsa yeni sürüm değil, yeni bir olay adı ve yeni bir tüketici kullanılır.
+
 ## Ne olunca ne olur
 
 | Durum | İş | Günlük |
@@ -60,13 +70,20 @@ Her iş için sırayla: zarf katı biçimde ayrıştırılır; işin **iddia ett
 | `handle` veya bir deyim hata verdi | geri alınır; artan ve rastgele aralıkla 8 kez daha denenir, sonra `dead_letter` | `job-failed`, son denemede `job-dead-lettered` |
 | `COMMIT`'in cevabı gelmedi (`outcome-unknown`) | yeniden teslim edilir; **yapılmış olabilir**, `processed_event` karar verir | aynı |
 | veritabanına bağlanılamadı (`database-unavailable`) | hiçbir şey çalışmadı; aynı aralıklarla yeniden denenir | aynı |
+| rol denetimi veya transaction'ın açılması başarısız (`database-check-failed`) | hiçbir şey çalışmadı; aynı aralıklarla yeniden denenir. Neden giderilmeden düzelmez: `api` de aynı denetimde durur | aynı |
 | worker öldü | kira (120 sn) bitince yeniden teslim edilir | — |
 
 `outcome-unknown` ile yeniden teslim edilen işin satır eklemesi, sunucuda hâlâ açık olan önceki transaction'ı **bekler**; bu yüzden "baktım, yoktu" durumu oluşmaz. Son denemede de sonuç bilinmiyorsa iş `dead_letter`'a düşer ve gerekçesi bunu söyler; yeniden kuyruğa koymak güvenlidir.
 
 Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır; payload ve hata iletisi yazılmaz.
 
-**Kira süresi** (`expire_seconds`, 120 sn) bir denemenin en uzun süresinden büyüktür: bağlantı bekleme 10 + rol denetimi 20 + `BEGIN` ve açıcı 10 + transaction sınırı 60 + `COMMIT` cevabı 5 = 105 sn (`attemptLimitMs`). `DB_TRANSACTION_TIMEOUT_MS` 75 sn veya üstüyse tüketicisi olan worker başlamaz; önce bir migration kirayı uzatmalıdır.
+**Kira süresi** (`expire_seconds`, 120 sn) bir denemenin en uzun süresinden büyüktür: bağlantı bekleme 10 + rol denetimi 20 + `BEGIN` ve açıcı 10 + transaction sınırı 60 + son iki cevap (`COMMIT` veya son deyim, `ROLLBACK`) 10 = 110 sn (`longestAttemptMs`, `@aibos/db/bootstrap`; sayılar kapının kendi sabitleridir). `DB_TRANSACTION_TIMEOUT_MS` 70 sn veya üstüyse tüketicisi olan worker başlamaz; önce bir migration kirayı uzatmalıdır.
+
+## Bugünkü sınırlar
+
+- **Tüketici başına aynı anda tek iş, bütün tenant'lar için.** İşler geliş sırasıyla alınır: çok olay yayınlayan bir tenant ötekileri bekletir. Bir iş kuyruğu durduramaz, ama **bir tenant çok sayıda gerçek olay yayınlayabilir**; tenant'lar arası adalet ve sınır ayrı bir görevdir. Yeniden bakılacağı an: ilk gerçek tüketicinin ortalama işi 1 saniyeyi aşınca, `queue_backlog` uyarısı birkaç dakika sürünce ya da ikinci gerçek tenant toplu iş çalıştırmaya başlayınca. O zamana kadar ikinci bir worker süreci güvenle eklenebilir.
+- **Süreç başına 10 veritabanı bağlantısı.** Çalışan her tüketici birini tutar. Bir süreçte 8'den çok tüketici olmadan önce havuz büyütülmeli veya tüketiciler süreçlere bölünmelidir; yoksa işler bağlantı bekler ve `database-unavailable` ile denemelerini tüketir.
+- **Yığılma uyarısı 100 işte** (`warningQueueSize`, `src/worker/library.ts`): bir kuyrukta 100'den çok iş beklerse dakikada bir `queue-warning` (`queue_backlog`, kuyruk adı, sayı) yazılır; `dead_letter` da sayılır. Tek tek çalışan bir tüketici saniyede onlarca iş bitirir: 100 iş birkaç saniyelik gecikmedir ve tüketicinin yetişemediğini ya da hiç olmadığını gösterir. Kütüphanenin varsayılanı olan 10.000, az olaylı bir kuyrukta günler sonra uyarırdı.
 
 ## Dead letter kuyruğunu elle boşaltmak
 
@@ -98,6 +115,8 @@ Bütün tenant'ların işleri buradadır. Tabloları migration kurar; kütüphan
 | `app_auth` | hiçbir şey |
 | `app_owner` | yalnız migration |
 
+**`app_queue` sırrını ele geçiren** her işteki kimlikleri okuyabilir, bir işte kimliği geçen herhangi bir tenant'ta herhangi bir tüketiciyi çalıştırabilir ve bütün işleri silebilir. Worker'ın doğrulaması yalnız **doğru olmayan** iddiaları durdurur: gerçek bir tenant ve gerçek bir üyelikle yazılmış iş geçer. Bu sır `app_runtime`'ınki gibi korunur: yalnız worker sürecine verilir, `api`'ye verilmez.
+
 Yetkilerin her birinin gerekli olduğunu `test/schema.db.test.ts` ve `test/publish-pin.db.test.ts` tek tek geri alarak gösterir.
 
 ### Kapalı özellikler (`src/worker/library.ts`)
@@ -106,7 +125,7 @@ Yetkilerin her birinin gerekli olduğunu `test/schema.db.test.ts` ve `test/publi
 |---|---|
 | `reindex` | şişen iş index'leri kendiliğinden yenilenmez. `boss.getReindexCommands()` gereken komutları yazar; `app_owner` elle çalıştırır |
 | `persistQueueStats` | kuyruk geçmişi tutulmaz, günlük partition oluşturulmaz. Kütüphanenin kurulum planındaki iki tarihli partition da migration'a alınmadı: `queue_stats`'a hiç satır yazılmadığı için tükenecek bir şey yoktur |
-| `monitorVacuum`, `persistWarnings` | vacuum gecikmesi ve uyarılar veritabanına yazılmaz; kuyruk yığılması uyarısı günlüğe (`queue-warning`) düşer |
+| `monitorVacuum`, `persistWarnings` | vacuum gecikmesi ve uyarılar veritabanına yazılmaz; kuyruk yığılması günlüğe düşer (`queue-warning`) |
 | `registerInstance` | çalışan worker'ların listesi tutulmaz |
 | `schedule`, akışlar (`flow`) | zamanlanmış ve birbirini bekleyen iş yoktur |
 | LISTEN/NOTIFY | iş en geç 2 saniyelik yoklamayla alınır |
@@ -116,3 +135,7 @@ Açık kalan bakım (dakikada bir): kirası biten işi yeniden teslim, eski işi
 ### Kütüphaneyi yükseltmek
 
 `test/schema.db.test.ts` ve `test/publish-pin.db.test.ts` başka sürümde kırmızıdır. Sırayla: `getMigrationPlans` çıktısı yeni bir migration olur; yeni tablo, sütun ve deyimlerin yetkileri aynı testlerle bulunur; `src/publish.ts` kütüphanenin yeni ekleme deyimiyle karşılaştırılır; sabitlenen sürüm değiştirilir.
+
+### Geri dönüş
+
+Eski uygulama kodu yeni şemayla çalışır: migration'lar yalnız ekler, `api` kuyruk olmadan da açılır. Kuyruğu **kaldırmak** geri alma değil, planlanmış ileri bir migration'dır: önce yayıncılar durur, kuyruklar boşalır, sonra şema düşer; düşen şemayla bekleyen işler de gider. Kütüphanenin eski sürümüne dönüş desteklenmez: yeni sürümün şemasıyla eski kütüphane sınanmamıştır.

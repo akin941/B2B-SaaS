@@ -20,6 +20,19 @@
 
 `api`, `AUTH_SECRET_FILE` ve `AUTH_ORIGIN` olmadan veya geçersiz bir değerle başlamaz (değişkenler: [`packages/identity`](../../packages/identity/README.md)). Onları kullanan port A1-04b ile açılır.
 
+## Worker
+
+`worker`, olay tüketicilerini çalıştırır ([packages/events](../../packages/events/README.md)); tüketici listesi `src/worker.ts` içindedir ve şimdilik boştur. HTTP dinlemez, `AUTH_*` değişkenlerini okumaz. PostgreSQL'e **doğrudan** bağlanır, pooler'a değil.
+
+| Değişken | Anlamı |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | `api` ile aynı |
+| `DB_USER`, `DB_PASSWORD_FILE` | handler'ların rolü (`app_runtime`) |
+| `DB_TRANSACTION_TIMEOUT_MS` | `api` ile aynı; işin kira süresine sığmayan değerle, tüketicisi olan worker başlamaz |
+| `DB_QUEUE_USER` (varsayılan `app_queue`), `DB_QUEUE_PASSWORD_FILE` | iş kütüphanesinin rolü |
+
+İki rolden biri denetimden geçmezse, sır eksikse veya kuyruk tabloları yoksa süreç 1 ile çıkar. `SIGTERM` veya `SIGINT`: yeni iş alınmaz, süren handler'lar biter, sonra iki havuz kapanır. Sınır varsayılanlarla **115 sn**'dir (bir denemenin en uzun süresi + 10 sn); aşılırsa süreç 1 ile çıkar ve yarım kalan iş kira bitince yeniden teslim edilir. Container'ın durdurma süresi bunun üzerinde olmalıdır.
+
 ## Kapanış
 
 `SIGTERM` veya `SIGINT`: yeni istek alınmaz; boşta olan veya hâlâ istek gönderen bağlantılar `HTTP_REQUEST_TIMEOUT_MS` sonunda kapatılır; alınmış istekler handler süresi içinde biter; sonra havuz kapanır. İkinci sinyal (hangisi olursa olsun) süreci hemen sonlandırır.

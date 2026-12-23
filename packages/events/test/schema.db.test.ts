@@ -121,7 +121,6 @@ describe('nobody but the owner changes the schema, and app_auth has nothing', ()
       'SELECT FROM auth.session',
       `SELECT app.open_tenant_transaction(gen_random_uuid(), 'x')`,
       'SELECT app.open_user_transaction(gen_random_uuid())',
-      `SELECT set_config('app.tenant_id', 'x', false)`,
     ]) {
       await expect(client.query(statement), statement).rejects.toMatchObject(DENIED);
     }

@@ -4,6 +4,8 @@ import type { Db, TenantTx } from '@aibos/db';
 import { createDb } from '@aibos/db/bootstrap';
 import { buildTwoTenantFixture } from '@aibos/testing';
 import { sql } from 'kysely';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { defineConsumer, publishEvent, type Consumer } from '../src/index.ts';
 import { attemptLimitMs, startWorker } from '../src/worker/index.ts';
@@ -242,6 +244,35 @@ describe('a job that fails', () => {
       `SELECT to_jsonb(j)::text AS job FROM pgboss.job j`,
     );
     expect(JSON.stringify([worker.entries, rows])).not.toContain('private');
+  });
+
+  it('can be put back by hand as README.md says, and has its effect once', async () => {
+    const readme = readFileSync(resolve(import.meta.dirname, '../README.md'), 'utf8');
+    const statement = /```sql\n(WITH taken[\s\S]*?)```/.exec(readme)?.[1] ?? '';
+    await database.admin.query(`UPDATE pgboss.queue SET retry_limit = 0 WHERE name = '${NAME}'`);
+    let broken = true;
+    await run(async (...args) => {
+      if (broken) throw new Error('no');
+      await effectOnce(...args);
+    });
+    const { eventId, nodeId } = await publish(acme);
+    const dead = async () => (await jobs(eventId)).find(({ name }) => name === 'dead_letter');
+    await until('it is given up', async () => (await dead()) !== undefined);
+    broken = false;
+    const putBack = async () =>
+      database.owner.query(statement.replace(":'id'", `'${(await dead())?.id ?? ''}'`));
+    // Without its queue it stays where it is.
+    await database.admin.query(
+      `UPDATE pgboss.job SET source_name = 'gone' WHERE name = 'dead_letter'`,
+    );
+    await expect(putBack()).rejects.toMatchObject({ code: '23502' });
+    await database.admin.query(
+      `UPDATE pgboss.job SET source_name = '${NAME}' WHERE name = 'dead_letter'`,
+    );
+    expect((await putBack()).rowCount).toBe(1);
+    await until('it is done', inState(eventId, 'completed'));
+    expect(await dead()).toBeUndefined();
+    expect([await effects(nodeId), await markers(eventId)]).toEqual([1, 1]);
   });
 
   it('waits longer each time, and not a fixed time', async () => {

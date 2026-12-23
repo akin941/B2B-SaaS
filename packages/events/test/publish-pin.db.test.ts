@@ -143,9 +143,9 @@ describe('what app_runtime holds in the queue', () => {
     await expect(publish()).resolves.toBeUndefined();
     for (const { table, privilege, column } of held) {
       const what = `${privilege} (${column}) ON pgboss.${table}`;
-      await database.admin.query(`REVOKE ${what} FROM app_runtime`);
+      await database.owner.query(`REVOKE ${what} FROM app_runtime`);
       await expect(publish(), what).rejects.toMatchObject({ code: '42501' });
-      await database.admin.query(`SET ROLE app_owner; GRANT ${what} TO app_runtime; RESET ROLE`);
+      await database.owner.query(`GRANT ${what} TO app_runtime`);
     }
     await expect(publish()).resolves.toBeUndefined();
     expect(await grants()).toEqual(held);

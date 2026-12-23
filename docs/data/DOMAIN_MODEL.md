@@ -97,7 +97,7 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | external_access | Dış kullanıcının firma bağı (C4) | membership_id, account_id, expires_at | Yalnız o firmanın belge talepleri; süreli ve geri alınabilir |
 | operating_mode | Güvenli kip (D-109, C6) | mode (normal, safe), reason, triggered_by, changed_at | Güvenli kipte ajanlar durur, yazma kapanır, okuma sürer; çıkış yalnız owner işlemidir |
 | usage_record | Kullanım defteri (sahibi Model Gateway) | tenant_id, actor, agent, model, tokens, cost, occurred_at | Yalnız eklemeli |
-| processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id | (consumer, event_id) tekil |
+| processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id, processed_at | (tenant_id, consumer, event_id) birincil anahtar; yalnız eklenir |
 | app_user | Global kimlik | id, email, display_name, status, auth_issuer + auth_subject (`auth_ref`, ADR-0014) | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
 | membership | Kullanıcının tenant'taki varlığı | tenant_id, user_id, type, home_node_id, status | (tenant, user) tekil; pasifse tüm erişim kapanır |
 | role_assignment | Rolün üyeye atanması | membership_id, role_id, org_node_id (ops.) | Düğüm verilirse rol yalnız o alt ağaçta geçerli |

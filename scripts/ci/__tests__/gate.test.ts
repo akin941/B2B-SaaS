@@ -19,7 +19,13 @@ for (const file of ['gate.sh', 'pnpm-env.ts']) {
   cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
 }
 writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }');
-// The shard runner is not under test here: only that gate.sh hands it the shard.
+// The shard runners are not under test here: only that gate.sh hands them the shard.
+writeFileSync(
+  join(scratch, 'scripts/ci/suite-shards.ts'),
+  "import { appendFileSync } from 'node:fs';\n" +
+    "appendFileSync('calls', `suite-shards ${process.argv[2]} ${process.argv[3]}\\n`);\n" +
+    "process.exitCode = process.env['FAIL'] === 'shard' ? 3 : 0;\n",
+);
 writeFileSync(
   join(scratch, 'scripts/ci/leak-shards.ts'),
   "import { appendFileSync } from 'node:fs';\n" +
@@ -248,6 +254,22 @@ describe('gate.sh', () => {
     expect(green.status).toBe(0);
     expect(green.calls).toEqual(['run db:up force=true', 'leak-shards mutation']);
     expect(gate('shard', ['db-leak'], '', { DB_SHARD: 'mutation' }).status).toBe(1);
+  });
+
+  it('runs one shard of the database tests when DB_SHARD names it, red when it fails', () => {
+    const green = gate('', ['db-tests'], '', { DB_SHARD: 'db-package' });
+    expect(green.status).toBe(0);
+    expect(green.calls).toEqual(['run db:up force=true', 'suite-shards db-tests db-package']);
+    expect(gate('shard', ['db-tests'], '', { DB_SHARD: 'db-package' }).status).toBe(1);
+  });
+
+  it('runs the package tests alone as test-packages, red when they fail', () => {
+    const green = gate('', ['test-packages']);
+    expect(green.status).toBe(0);
+    expect(green.calls).toEqual(['run test:packages --continue=always --summarize force=true']);
+    const red = gate('test:packages', ['test-packages']);
+    expect(red.status).toBe(1);
+    expect(red.stdout).toContain('gate: test-packages FAIL (exit 3)');
   });
 
   it('never narrows the whole database step to a shard', () => {

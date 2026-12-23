@@ -82,7 +82,7 @@ export function sharded(units: readonly Unit[], shard = readShard()) {
       return part === shard.index;
     },
     takesCoverage: shard === undefined || shard.index === 1,
-    /** Counts the test over all checks as a case. partial-reporter.ts reads this line. */
+    /** Counts the test over all checks as a case. leak-gate/partial-reporter.ts reads this line. */
     summary: () => {
       const listed = shard ? units.filter(({ key }) => parts?.get(key) === shard.index) : units;
       const taken = listed.length + (!shard || shard.index === 1 ? 1 : 0);

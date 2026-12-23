@@ -849,6 +849,42 @@ describe('the audit of signing in and out', () => {
     expect(await sessionRows(email)).toHaveLength(10);
   });
 
+  it('says that a session was ended only of one that was alive', async () => {
+    const { email } = await newcomer('acme_demo');
+    const refs: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      await new Browser().signIn(email);
+      const known = (await sessionRows(email)).map(({ id }) => id);
+      refs.push(known.find((id) => !refs.includes(id)) ?? '');
+    }
+    const [idle, expired] = refs;
+    await superuser.query(
+      `UPDATE auth."session" SET "updatedAt" = now() - interval '13 hours' WHERE id = $1`,
+      [idle],
+    );
+    await superuser.query(
+      `UPDATE auth."session" SET "expiresAt" = now() - interval '1 second' WHERE id = $1`,
+      [expired],
+    );
+    const keys = (events: EventRow[]) => events.map(({ event_key }) => event_key);
+    const next = async () => keys(await eventsOf(() => new Browser().signIn(email)));
+    // The two that were over go, with their tenants, and nobody was signed out by it.
+    expect(await next()).toEqual(['auth.sign_in']);
+    const kept = async () => [
+      (await sessionRows(email)).map(({ id }) => id).sort(),
+      (await activeRows(email)).map(({ session_ref }) => session_ref).sort(),
+    ];
+    const [sessions = [], tenants] = await kept();
+    expect(sessions).toHaveLength(9);
+    expect(tenants).toEqual(sessions);
+    expect(sessions).not.toContain(idle);
+    expect(sessions).not.toContain(expired);
+    expect(await next()).toEqual(['auth.sign_in']);
+    // Now ten are alive, and the oldest of them has to go.
+    expect(await next()).toEqual(['auth.session_revoked', 'auth.sign_in']);
+    expect((await kept())[0]).not.toContain(refs[2]);
+  });
+
   /** Everything works but writing a platform event. */
   const withoutAudit = async <T>(work: () => Promise<T>): Promise<T> => {
     const columns = 'id, event_key, user_id, outcome, reason_code, request_id, client_ip_prefix';

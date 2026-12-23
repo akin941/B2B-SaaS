@@ -108,13 +108,14 @@ export function createSessions({
           if (!session) return null;
           const { userId } = session;
           return authDb.withUserTx(userId, async (tx) => {
-            await forgetTenants(tx, userId, result.endedSessions);
+            await forgetTenants(tx, userId, [...result.endedSessions, ...result.overSessions]);
             const found = await viewOf(tx, session);
             if (!found) return null;
             const [only, ...more] = found.memberships;
             const chosen = more.length === 0 ? only : undefined;
             if (chosen) await chooseTenant(tx, session, chosen);
             const event = { ...caller, userId, outcome: 'succeeded' } as const;
+            // Of living ones alone: this event is the trace of somebody else who has the password.
             if (result.endedSessions.length > 0) {
               const why = {
                 eventKey: 'auth.session_revoked',

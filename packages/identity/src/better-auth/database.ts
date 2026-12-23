@@ -233,14 +233,15 @@ export function gateOperations(db: AuthDb) {
 /**
  * Keeps `keep` living sessions of a person, `current` among them, and ends the rest, the oldest
  * first; whatever is over goes as well. Our own statement, not the library's: it must be one, so
- * that two sign-ins at once cannot leave more. Returns the ids of the rows that are gone.
+ * that two sign-ins at once cannot leave more. Returns the ids of the rows that are gone: `ended`
+ * lived until now, `over` were expired or unused for too long.
  */
 export async function endOldestSessions(
   db: AuthDb,
   current: { readonly id: string; readonly userId: string },
   keep: number,
   livingSince: { readonly now: Date; readonly lastUsed: Date },
-): Promise<string[]> {
+): Promise<{ readonly ended: string[]; readonly over: string[] }> {
   const rows = await db.withAuthTx((tx) => {
     const others = () =>
       tables(tx)
@@ -259,10 +260,14 @@ export async function endOldestSessions(
       .where('userId', '=', current.userId)
       .where('id', '<>', current.id)
       .where('id', 'not in', others())
-      .returning('id')
+      .returning(['id', 'expiresAt', 'updatedAt'])
       .execute();
   });
-  return rows.map(({ id }) => String(id));
+  // As the statement has judged them, by the same two times.
+  const lived = ({ expiresAt, updatedAt }: Row) =>
+    (expiresAt as Date) > livingSince.now && (updatedAt as Date) > livingSince.lastUsed;
+  const ids = (some: Row[]) => some.map(({ id }) => String(id));
+  return { ended: ids(rows.filter(lived)), over: ids(rows.filter((row) => !lived(row))) };
 }
 
 export const gateAdapter = (db: AuthDb) =>

@@ -697,7 +697,10 @@ describe('Better Auth behind the port', () => {
         [unused.session.sessionRef],
       );
       const next = await attempt(email, password, '10.8.0.1');
-      expect(next.ok && next.endedSessions).toEqual([unused.session.sessionRef]);
+      expect(next.ok && [next.endedSessions, next.overSessions]).toEqual([
+        [],
+        [unused.session.sessionRef],
+      ]);
       expect(await rowsOf('session', 'id', kept.session.sessionRef)).toHaveLength(1);
     });
   });

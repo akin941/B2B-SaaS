@@ -195,7 +195,7 @@ export async function createBetterAuthPort(
       const session = setCookies && (await verifySession(asCookieHeader(setCookies)));
       if (session) {
         const now = Date.now();
-        const endedSessions = await endOldestSessions(
+        const { ended: endedSessions, over: overSessions } = await endOldestSessions(
           db,
           { id: session.sessionRef, userId: session.subject },
           successLimits.sessionsPerPerson,
@@ -206,7 +206,7 @@ export async function createBetterAuthPort(
           mark.uncount?.();
           await discard(mark.token);
         };
-        return { ok: true, setCookies, session, endedSessions, takeBack };
+        return { ok: true, setCookies, session, endedSessions, overSessions, takeBack };
       }
       // A right password, and no session or one that was signed out everywhere in the meantime.
       mark.uncount?.();

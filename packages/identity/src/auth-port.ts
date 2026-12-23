@@ -28,8 +28,10 @@ export type SignInResult =
       readonly ok: true;
       readonly setCookies: readonly string[];
       readonly session: VerifiedSession;
-      /** The sessions of the same person that ended to make room for it, by `sessionRef`. */
+      /** The living sessions of the same person that ended to make room for it, by `sessionRef`. */
       readonly endedSessions: readonly string[];
+      /** Those that had expired or been left unused, and were removed on the way. */
+      readonly overSessions: readonly string[];
       /**
        * For a caller that cannot finish and sends no cookie: the session ends, and the success is
        * not counted against anybody. What it could not end, nobody has the cookie of.

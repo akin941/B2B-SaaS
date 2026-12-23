@@ -32,6 +32,7 @@ const ERRORS = [
   'TenantContextError',
   'TenantTxAbortedError',
   'TenantTxClosedError',
+  'TenantTxOutcomeUnknownError',
   'TenantTxRefusedError',
 ];
 

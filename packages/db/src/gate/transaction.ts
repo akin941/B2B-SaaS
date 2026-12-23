@@ -21,6 +21,7 @@ import {
   type RootOperationNode,
 } from 'kysely';
 import type pg from 'pg';
+import { answerWithin, Unanswered } from './answer.ts';
 import { TenantTxAbortedError, TenantTxClosedError, TenantTxRefusedError } from './errors.ts';
 import { observed } from './unawaited.ts';
 
@@ -33,14 +34,19 @@ export type TenantTx = Transaction<object> & { readonly [KIND]?: 'tenant' };
 export type AuthTx = Transaction<object> & { readonly [KIND]?: 'pre-login' };
 
 /** One statement, whatever its text: the extended protocol refuses a second one. */
-export function send(client: pg.ClientBase, text: string, values: readonly unknown[] = []) {
+export function send(
+  limitMs: number,
+  client: pg.ClientBase,
+  text: string,
+  values: readonly unknown[] = [],
+) {
   // Not in @types/pg.
   const query: pg.QueryConfig & { queryMode: 'extended' } = {
     text,
     values: [...values],
     queryMode: 'extended',
   };
-  return client.query<Record<string, unknown>>(query);
+  return answerWithin(limitMs, client, client.query<Record<string, unknown>>(query));
 }
 
 /**
@@ -215,10 +221,11 @@ const SESSION_ENDED: Readonly<Record<string, string>> = {
 /** The driver's own errors, without a code, once the connection is gone. */
 const CONNECTION_GONE = /^(Connection terminated|Client has encountered a connection error)/;
 
-/** What ended the connection, as far as the server said; no cause is guessed. */
+/** What ended the connection, as far as is known; no cause is guessed. */
 export function connectionClosed(cause: unknown): TenantTxAbortedError {
   const code = (cause as { code?: unknown } | null | undefined)?.code;
-  const why = typeof code === 'string' ? SESSION_ENDED[code] : undefined;
+  let why = typeof code === 'string' ? SESSION_ENDED[code] : undefined;
+  if (cause instanceof Unanswered) why = 'the server did not answer in time';
   return new TenantTxAbortedError(
     `The connection of the transaction was closed${why === undefined ? '' : `: ${why}`}`,
     { cause },
@@ -237,8 +244,18 @@ export function described(error: unknown, cause: unknown = error): unknown {
     return new TenantTxAbortedError(`A statement was cancelled${why}`, { cause: error });
   }
   if (typeof code === 'string' && code in SESSION_ENDED) return connectionClosed(error);
-  if (CONNECTION_GONE.test(text)) return connectionClosed(cause);
+  if (error instanceof Unanswered || CONNECTION_GONE.test(text)) return connectionClosed(cause);
   return error;
+}
+
+/**
+ * Whether the server refused a COMMIT: only an ERROR says that nothing was committed. A FATAL ends
+ * the session and can come after the commit, a pooler reports a server it lost with class 08, and
+ * the driver's own errors know nothing.
+ */
+export function commitRefused(error: unknown): boolean {
+  const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };
+  return severity === 'ERROR' && typeof code === 'string' && !code.startsWith('08');
 }
 
 const COUNTED = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
@@ -246,6 +263,7 @@ const COUNTED = new Set(['INSERT', 'UPDATE', 'DELETE', 'MERGE']);
 /** One open transaction on one connection, from after its context is set until it settles. */
 export class Session {
   readonly #client: pg.ClientBase;
+  readonly #limitMs: () => number;
   readonly tx: Transaction<object>;
   #open = true;
   /** Settles, and never rejects, when the last query in line is done. */
@@ -257,8 +275,10 @@ export class Session {
   #running = 0;
   #idleSince = performance.now();
 
-  constructor(client: pg.ClientBase) {
+  /** `limitMs`: how long to wait for the answer to a statement that is sent now. */
+  constructor(client: pg.ClientBase, limitMs: () => number) {
     this.#client = client;
+    this.#limitMs = limitMs;
     this.tx = new Transaction<object>({
       config: { dialect },
       dialect,
@@ -329,10 +349,18 @@ export class Session {
   async #send(query: CompiledQuery): Promise<QueryResult<unknown>> {
     this.#running++;
     try {
-      const { command, rowCount, rows } = await send(this.#client, query.sql, query.parameters);
+      // The driver would only queue it, behind the statement that was never answered.
+      if (this.#lost) throw connectionClosed(this.#lost.cause);
+      const { command, rowCount, rows } = await send(
+        this.#limitMs(),
+        this.#client,
+        query.sql,
+        query.parameters,
+      );
       return COUNTED.has(command) ? { rows, numAffectedRows: BigInt(rowCount ?? 0) } : { rows };
     } catch (error) {
       this.#failure ??= { error };
+      if (error instanceof Unanswered) this.connectionLost(error);
       throw observed(described(error, this.#lost?.cause));
     } finally {
       this.#running--;

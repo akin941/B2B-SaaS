@@ -14,17 +14,18 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 | gecelik | `nightly.yml` | `static`, `db-tests` (2), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
 
 - **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
-- **Görev dalında yalnız sır taraması:** depo herkese açıktır; sızan değer PR açılınca değil **push anında** yayımlanmıştır. Tarama aralığı eskisiyle aynıdır (`next` ile ortak atadan itibaren; force-push'un değiştirdiği commit'ler `github.event.before` ile). İş adı bilerek farklıdır ve hiçbir koşu `gate` adını taşımaz; kendi eşzamanlılık grubu vardır, PR koşumunu iptal edemez ve yerine geçemez.
-- **PR'ı olmayan dal ne almaz:** tip, lint, format, sınır, testler, veritabanı işleri, `test-tamper`, bağımlılık politikası ve SBOM koşmaz. Geri bildirim için (taslak da olsa) PR açılır ya da yerelde `pnpm gate` koşulur. `next` dışında bir dala açılan PR da `ci.yml`'yi başlatmaz.
+- **Görev dalında yalnız sır taraması:** depo herkese açıktır; sızan değer PR açılınca değil **push anında** yayımlanmıştır. Tarama aralığı eskisiyle aynıdır (`next` ile ortak atadan itibaren; force-push'un değiştirdiği commit'ler `github.event.before` klonda varsa onunla). İş adı bilerek farklıdır ve hiçbir koşu `gate` adını taşımaz; kendi eşzamanlılık grubu vardır, PR koşumunu iptal edemez ve yerine geçemez.
+- **PR'ı olmayan dal ne almaz:** tip, lint, format, sınır, testler, veritabanı işleri, `test-tamper`, bağımlılık politikası ve SBOM koşmaz. Geri bildirim için (taslak da olsa) PR açılır ya da yerelde `pnpm gate` koşulur. `next` ve `main` dışında bir dala açılan PR da `ci.yml`'yi başlatmaz.
 - **Merge sonrası:** eskiden `next`/`main` push'unda yalnız `ci.yml`'nin yaptığı üç denetim (bütün geçmişin sır taraması, push aralığının `test-tamper`'ı, bağımlılık politikası ve SBOM) `post-merge.yml`'dedir; geri kalanı orada zaten koşuyordu. `ci.yml`'nin `push` koşumundaki `select-targets` ve `selection-record` kayıtları (PR olmadığı için bir şey seçmiyorlardı) artık üretilmez. Yapı testi, `gate.needs` içindeki her denetimin (gölge `select-targets` dışında) `post-merge.yml`'de de koştuğunu zorlar.
 
-**Ölçülen süreler (H-16, PR koşumu ve merge sonrası).** _Koordinatör dolduracak._
+**Ölçülen süreler (H-16, PR #23'ün ilk koşumu, 2026-12-23; tek koşum):**
 
 | Koşum | Süre | En uzun kuyruk beklemesi |
 |---|---|---|
-| PR koşumu (`ci.yml`) | | |
-| dal push'u (`branch-push.yml`) | | |
-| merge sonrası (`post-merge.yml`) | | |
+| PR koşumu (`ci.yml`, 21 iş) | 7 dk 57 s (en uzun iş 328 s) | yaklaşık 3 dk |
+| dal push'u (`branch-push.yml`) | 38 s | yok |
+
+Bu koşum hızlanmayı henüz göstermez: aynı anda `next`'e yapılan bir birleşme, eski düzenle iki tam koşum daha başlatmıştı ve işler yine onlarla yarıştı. Kazanç koşu sayısındadır: bir PR gönderimi ve bir birleşme artık ikişer değil birer tam koşum başlatır.
 
 ## Branch protection'ın isteyeceği durum kontrolleri
 

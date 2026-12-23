@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -31,7 +32,8 @@ const FUTURE_PACKAGES = ['packages/runtime-fixture', 'packages/unlisted-fixture'
 
 function nameOf(dir: string): string {
   const [top, name] = dir.split('/') as [string, string];
-  return top === 'modules' ? `@aibos/module-${name}` : `@aibos/${name}`;
+  if (top === 'modules') return `@aibos/module-${name}`;
+  return top === 'poc' ? `@aibos/poc-${name}` : `@aibos/${name}`;
 }
 
 function write(file: string, content: string): void {
@@ -383,6 +385,74 @@ const violations: Violation[] = [
     },
     links: [['modules/crm', 'packages/testing']],
   },
+  ...[
+    'packages/identity',
+    'packages/organization',
+    'packages/authz',
+    'packages/ai-core',
+    'packages/model-gateway',
+    'packages/registry',
+    'modules/crm',
+    'apps/server',
+  ].flatMap((to) => direction(`poc -> ${to}`, 'poc-allowed-deps', 'poc/common', to)),
+  {
+    title: 'package -> poc by package name',
+    rule: 'no-poc-imports',
+    files: { 'packages/testing/src/violation.ts': imports('@aibos/poc-common') },
+    links: [['packages/testing', 'poc/common']],
+  },
+  {
+    title: 'poc -> @aibos/db/migrate',
+    rule: 'db-migrate-restricted',
+    files: { 'poc/common/src/violation.ts': imports('@aibos/db/migrate') },
+  },
+  {
+    title: 'poc -> a file inside the database gate',
+    rule: 'no-deep-import',
+    files: {
+      'poc/common/src/violation.ts': imports('../../../packages/db/src/gate/db.ts'),
+    },
+  },
+  {
+    title: "poc -> another package's public entry by relative path",
+    rule: 'no-relative-cross-package',
+    files: {
+      'poc/common/src/violation.ts': imports('../../../packages/contracts/src/index.ts'),
+    },
+  },
+  {
+    title: 'poc -> scripts/',
+    rule: 'poc-no-code-outside-workspace',
+    files: {
+      'scripts/helper.ts': 'export {};\n',
+      'poc/common/src/violation.ts': imports('../../../scripts/helper.ts'),
+    },
+  },
+  ...['src/violation.ts', 'test/violation.db.test.ts'].map((file): Violation => ({
+    title: `poc/common/${file} -> the catalog audit`,
+    rule: 'leak-gate-restricted',
+    files: {
+      [`poc/common/${file}`]: imports('../../../packages/testing/src/leak-gate/catalog.ts'),
+    },
+  })),
+  ...[
+    'src/leak-gate/behaviour.ts',
+    'src/leak-gate/rows.ts',
+    'test/leak-gate/behaviour-database.ts',
+  ].map((file): Violation => ({
+    title: `the catalog audit test of the PoC -> ${file}`,
+    rule: 'poc-catalog-audit-only',
+    files: {
+      'poc/common/test/catalog-audit.db.test.ts': imports(`../../../packages/testing/${file}`),
+    },
+  })),
+  {
+    title: 'the catalog audit test of the PoC -> a file inside the database gate',
+    rule: 'poc-catalog-audit-only',
+    files: {
+      'poc/common/test/catalog-audit.db.test.ts': imports('../../../packages/db/src/gate/db.ts'),
+    },
+  },
   {
     title: 'production file -> a helper in the test directory',
     rule: 'no-test-from-production',
@@ -412,6 +482,12 @@ const SUBPATH_IMPORTS: [file: string, specifier: string, from?: string][] = [
   ['packages/testing/src/scratch-db.ts', '@aibos/db/test-support', 'packages/testing'],
   ['modules/crm/src/scratch.test.ts', '@aibos/db/test-support', 'modules/crm'],
   ['scripts/ci/check-migrations/extra.ts', '../../../packages/db/src/test-support/index.ts'],
+  ['poc/common/src/open.ts', '@aibos/db/bootstrap'],
+  ['poc/common/src/scratch.ts', '@aibos/db/test-support'],
+  // Production code of poc/ may use packages/testing: nothing here ships.
+  ['poc/common/src/fixture.ts', '@aibos/testing'],
+  ['poc/common/src/config.ts', '@aibos/config'],
+  ['poc/common/src/contracts.ts', '@aibos/contracts'],
 ];
 
 /** Allowed directions: the rules must not reject these. */
@@ -497,7 +573,10 @@ describe('boundary check', () => {
       packages: string[];
     };
     const entries = packages.flatMap((glob) => {
-      const found = globSync(glob, { cwd: root });
+      // Directories: poc/ also holds its README.
+      const found = globSync(glob, { cwd: root }).filter((path) =>
+        statSync(join(root, path)).isDirectory(),
+      );
       expect(found, glob).not.toEqual([]);
       return found.map((dir) => `${dir}/src/index.ts`);
     });
@@ -523,6 +602,19 @@ describe('boundary check', () => {
       if (from !== undefined) declareDependency(from, 'packages/db');
       write(file, imports(specifier));
     }
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('allows the catalog audit test of the PoC the audit and its allow-list', () => {
+    reset();
+    write(
+      'poc/common/test/catalog-audit.db.test.ts',
+      ['catalog', 'allowlist']
+        .map((name) => `import '../../../packages/testing/src/leak-gate/${name}.ts';\n`)
+        .join('') + 'export {};\n',
+    );
     const { status, output } = boundaries();
     expect(output).toContain('no dependency violations found');
     expect(status).toBe(0);

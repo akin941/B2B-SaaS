@@ -36,6 +36,10 @@ const SUBPATH_ENTRIES = ['^packages/db/src/(bootstrap|migrate|test-support)/inde
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
 const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
+// The one file of poc/ that runs the catalog audit, and what of the gate it may import for that.
+// The audit only reads; the parts that set a tenant context stay out of its reach.
+const POC_AUDIT = '^poc/common/test/catalog-audit\\.db\\.test\\.ts$';
+const CATALOG_AUDIT = '^packages/testing/src/leak-gate/(catalog|allowlist)\\.ts$';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -54,6 +58,36 @@ module.exports = {
     onlyMayUse('web-allowed-deps', 'apps/web may use contracts only.', '^(apps/web)/', [
       ...packages('contracts'),
     ]),
+    onlyMayUse(
+      'poc-allowed-deps',
+      // config: createDb takes its password as a Secret.
+      'poc/ may use testing, contracts, ai-ports, db, config and its own packages.',
+      '^(poc/[^/]+)/',
+      [...packages('contracts', 'ai-ports', 'db', 'config'), '^poc/', '^@aibos/poc-'],
+    ),
+    rule(
+      'poc-no-code-outside-workspace',
+      'poc/ imports no local code from elsewhere: it would bypass the rules.',
+      { path: '^poc/' },
+      {
+        pathNot: ['^(apps|packages|modules|poc)/', '(^|/)node_modules/', '^@aibos/'],
+        dependencyTypesNot: ['core'],
+        couldNotResolve: false,
+      },
+    ),
+    rule(
+      'poc-catalog-audit-only',
+      'The catalog audit test of the PoC reaches the audit and its allow-list, nothing else inside a package.',
+      { path: POC_AUDIT },
+      {
+        path: ['^(apps|packages|modules)/[^/]+/', '^@aibos/[^/]+/'],
+        pathNot: [
+          CATALOG_AUDIT,
+          '^(apps|packages|modules)/[^/]+/src/index\\.ts$',
+          ...SUBPATH_ENTRIES,
+        ],
+      },
+    ),
     rule(
       'server-not-to-web',
       'The server never imports the web app.',
@@ -164,7 +198,7 @@ module.exports = {
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
-      { pathNot: [TEST_FILE, '^packages/testing/'] },
+      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/'] },
       { path: TESTING },
     ),
     rule(
@@ -174,6 +208,7 @@ module.exports = {
         pathNot: [
           TEST_FILE,
           '^apps/server/',
+          '^poc/',
           '^packages/(identity|platform|events|testing)/',
           // Its own files; never the root entry, which every package may import.
           '^packages/db/(src/bootstrap|test)/',
@@ -184,7 +219,8 @@ module.exports = {
     rule(
       'leak-gate-restricted',
       'The leak gate sets any tenant context it likes: nothing else may use it, tests included.',
-      { pathNot: LEAK_GATE },
+      // What POC_AUDIT may reach is said by `poc-catalog-audit-only`.
+      { pathNot: [LEAK_GATE, POC_AUDIT] },
       { path: [LEAK_GATE, '^@aibos/testing/.*leak-gate'] },
     ),
     rule(
@@ -208,6 +244,7 @@ module.exports = {
         pathNot: [
           TEST_FILE,
           '^packages/testing/',
+          '^poc/',
           MIGRATION_CHECK,
           '^packages/db/(src/test-support|test)/',
         ],
@@ -223,7 +260,7 @@ module.exports = {
     rule(
       'no-deep-import',
       "Only another package's public entry (src/index.ts) or a declared subpath may be imported.",
-      { path: '^((apps|packages|modules)/[^/]+)/' },
+      { path: '^((apps|packages|modules|poc)/[^/]+)/', pathNot: POC_AUDIT },
       {
         path: ['^(apps|packages|modules)/[^/]+/', '^@aibos/[^/]+/'],
         pathNot: ['^$1/', '^(apps|packages|modules)/[^/]+/src/index\\.ts$', ...SUBPATH_ENTRIES],
@@ -232,7 +269,7 @@ module.exports = {
     rule(
       'no-relative-cross-package',
       'Import other packages by name, never by relative path.',
-      { path: '^((apps|packages|modules)/[^/]+)/' },
+      { path: '^((apps|packages|modules|poc)/[^/]+)/', pathNot: POC_AUDIT },
       { path: '^(apps|packages|modules)/', pathNot: '^$1/', dependencyTypes: ['local'] },
     ),
     rule('no-circular', 'Circular dependencies are not allowed.', {}, { circular: true }),
@@ -253,7 +290,7 @@ module.exports = {
       path: [
         '^\\.superpowers($|/)',
         '^(\\.turbo|coverage)/',
-        '^(apps|packages|modules)/[^/]+/(\\.turbo|coverage)/',
+        '^(apps|packages|modules|poc)/[^/]+/(\\.turbo|coverage)/',
       ],
     },
     enhancedResolveOptions: {

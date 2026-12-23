@@ -35,7 +35,8 @@ const SCRIPTS = {
 
 function problems(dir: string, manifest: Manifest, hasTsconfig: boolean): string[] {
   const [top, short] = dir.split('/') as [string, string];
-  const name = top === 'modules' ? `@aibos/module-${short}` : `@aibos/${short}`;
+  const prefix = { modules: 'module-', poc: 'poc-' }[top] ?? '';
+  const name = `@aibos/${prefix}${short}`;
   const found: string[] = [];
   if (manifest.name !== name) found.push('name');
   if (manifest.private !== true) found.push('private');
@@ -49,8 +50,11 @@ function problems(dir: string, manifest: Manifest, hasTsconfig: boolean): string
   return found;
 }
 
-const directories = ['apps', 'packages', 'modules'].flatMap((top) =>
-  readdirSync(join(root, top)).map((name) => `${top}/${name}`),
+// Directories only: poc/ also holds its README.
+const directories = ['apps', 'packages', 'modules', 'poc'].flatMap((top) =>
+  readdirSync(join(root, top), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `${top}/${entry.name}`),
 );
 
 /**

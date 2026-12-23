@@ -44,7 +44,7 @@ interface Package {
 type Workspace = Map<string, Package>;
 
 const FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
-const MANIFEST = /^(apps|packages|modules)\/[^/]+\/package\.json$/;
+const MANIFEST = /^(apps|packages|modules|poc)\/[^/]+\/package\.json$/;
 
 const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

@@ -41,6 +41,9 @@ describe('classify-critical', () => {
     ['packages/config/src/index.ts', 'packages/config/**'],
     ['packages/audit/src/index.ts', 'packages/audit/**'],
     ['packages/events/src/index.ts', 'packages/events/**'],
+    ['packages/events/src/worker/verify.ts', 'packages/events/**'],
+    ['packages/events/test/support/world.ts', 'packages/events/**'],
+    ['packages/contracts/src/event.ts', 'packages/contracts/src/event.*'],
     ['packages/organization/src/index.ts', 'packages/organization/**'],
     // The only proof that the database holds the shape of the tree: the leak gate does not.
     ['packages/organization/test/org-node.db.test.ts', 'packages/organization/**'],

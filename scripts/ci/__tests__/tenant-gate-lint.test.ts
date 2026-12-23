@@ -141,6 +141,10 @@ const PASSED_ON: [title: string, code: string][] = [
     'the pre-login database exported',
     "import { createAuthDb } from '@aibos/db/bootstrap';\nexport { createAuthDb };\n",
   ],
+  [
+    'the database of the job queue exported',
+    "import { createQueueDatabase } from '@aibos/db/bootstrap';\nexport { createQueueDatabase };\n",
+  ],
   ['the namespace', "import * as b from '@aibos/db/bootstrap';\nexport const x = b;\n"],
   ['import()', "export const load = () => import('@aibos/db/bootstrap');\n"],
 ];
@@ -273,6 +277,35 @@ preLogin.push({
   allowed: true,
   file: add('packages/platform/src/open.db.test.ts', PRE_LOGIN[0]?.[1] ?? ''),
 });
+/** The pool of the job library: the server opens it, and tests do. */
+const OPENS_QUEUE = `import { createQueueDatabase, type QueueDatabaseConfig } from '@aibos/db/bootstrap';
+export const f = async (config: QueueDatabaseConfig) => (await createQueueDatabase(config)).close();\n`;
+const TAKES_QUEUE = `import type { QueueDatabase } from '@aibos/db/bootstrap';
+export type T = QueueDatabase[];\n`;
+const queue = [
+  ...(
+    [
+      ['packages/events/src', false],
+      ['packages/identity/src', false],
+      ['packages/platform/src', false],
+      ['modules/crm/src', false],
+      ['apps/server/src', true],
+      ['packages/events/test/support', true],
+    ] as const
+  ).map(([place, allowed]) => ({ place, allowed, file: add(`${place}/queue.ts`, OPENS_QUEUE) })),
+  {
+    place: 'packages/events/src, its type alone',
+    allowed: true,
+    file: add('packages/events/src/queue-type.ts', TAKES_QUEUE),
+  },
+  {
+    place: 'a test file',
+    allowed: true,
+    file: add('packages/events/src/queue.db.test.ts', OPENS_QUEUE),
+  },
+];
+// Its helpers may open the queue, and nothing else that the others may not.
+const preLoginInEvents = add('packages/events/test/support/pre.ts', PRE_LOGIN[0]?.[1] ?? '');
 const CASE = "export const f = (s: string) => s.toLocaleLowerCase('en');\n";
 const localeCase = [
   add('packages/identity/src/case.ts', CASE),
@@ -325,6 +358,17 @@ describe('the tenant gate', () => {
       expect(found?.includes(SYNTAX)).toBe(!allowed);
     },
   );
+
+  it.each(queue)('keeps the job queue to who composes it: $place, allowed: $allowed', (item) => {
+    const found = messages.get(item.file);
+    expect(found).toBeDefined();
+    expect(found).not.toContain('fatal');
+    expect(found?.includes(SYNTAX)).toBe(!item.allowed);
+  });
+
+  it('keeps the pre-login role from the test helpers of the queue', () => {
+    expect(messages.get(preLoginInEvents)).toContain(SYNTAX);
+  });
 
   // On a Turkish system it would make another address of the same letters.
   it.each(localeCase)('rejects a change of case that follows the locale: %s', (file) => {

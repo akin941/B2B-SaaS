@@ -10,3 +10,12 @@ export {
   UserId,
 } from './context.ts';
 export { AppError, ErrorBody, ErrorCode, type ErrorParams } from './errors.ts';
+export {
+  defineEvent,
+  EventDefinitionError,
+  EventEnvelope,
+  EventId,
+  isDefinedEvent,
+  type EventDefinition,
+  type PayloadOf,
+} from './event.ts';

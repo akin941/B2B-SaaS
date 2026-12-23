@@ -16,6 +16,7 @@ services:
       - app_owner_password
       - app_runtime_password
       - app_auth_password
+      - app_queue_password
     ports:
       - '127.0.0.1:${AIBOS_DB_PORT:-55432}:5432'
     volumes:
@@ -41,7 +42,7 @@ services:
       context: ./pgbouncer
       secrets:
         - build_extra_ca
-    # Only the roles the application uses: migrations and administration connect directly.
+    # Only the roles that go through it: migrations, administration and the job queue connect directly.
     secrets:
       - app_runtime_password
       - app_auth_password
@@ -67,6 +68,8 @@ secrets:
     file: ./.secrets/app_runtime_password
   app_auth_password:
     file: ./.secrets/app_auth_password
+  app_queue_password:
+    file: ./.secrets/app_queue_password
   # For building behind a TLS-inspecting proxy. It REPLACES the default CA bundle, so it must be a
   # complete bundle (public CAs and the proxy's), not the proxy certificate alone. The default is an
   # empty file of the repository: a build that reads outside it needs an entitlement that

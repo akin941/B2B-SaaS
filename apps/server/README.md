@@ -20,6 +20,19 @@
 
 `api`, `AUTH_SECRET_FILE` ve `AUTH_ORIGIN` olmadan veya geçersiz bir değerle başlamaz (değişkenler: [`packages/identity`](../../packages/identity/README.md)). Onları kullanan port A1-04b ile açılır.
 
+## Worker
+
+`worker`, olay tüketicilerini çalıştırır ([packages/events](../../packages/events/README.md)); tüketici listesi `src/worker.ts` içindedir ve şimdilik boştur. HTTP dinlemez, `AUTH_*` değişkenlerini okumaz. PostgreSQL'e **doğrudan** bağlanır, pooler'a değil.
+
+| Değişken | Anlamı |
+|---|---|
+| `DB_HOST`, `DB_PORT`, `DB_NAME` | `api` ile aynı |
+| `DB_USER`, `DB_PASSWORD_FILE` | handler'ların rolü (`app_runtime`) |
+| `DB_TRANSACTION_TIMEOUT_MS` | `api` ile aynı; işin kira süresine sığmayan değerle, tüketicisi olan worker başlamaz |
+| `DB_QUEUE_USER` (varsayılan `app_queue`), `DB_QUEUE_PASSWORD_FILE` | iş kütüphanesinin rolü |
+
+İki rolden biri denetimden geçmezse, sır eksikse veya kuyruk tabloları yoksa süreç 1 ile çıkar. `SIGTERM` veya `SIGINT`: yeni iş alınmaz, süren handler'lar biter, sonra iki havuz kapanır. Süren handler en çok bir denemenin en uzun süresi kadar (varsayılanlarla 110 sn) beklenir. O sürede bitmeyen işi kütüphane başarısız sayar: bir deneme harcanır, iş yeniden denenir (yaptığı iş commit edilmişse `processed_event` ikincisini önler) ve süreç yine 0 ile çıkar. Kapanışın tamamı 10 sn daha uzun sürerse (**120 sn**) süreç 1 ile çıkar. Container'ın durdurma süresi bunun üzerinde olmalıdır.
+
 ## Kapanış
 
 `SIGTERM` veya `SIGINT`: yeni istek alınmaz; boşta olan veya hâlâ istek gönderen bağlantılar `HTTP_REQUEST_TIMEOUT_MS` sonunda kapatılır; alınmış istekler handler süresi içinde biter; sonra havuz kapanır. İkinci sinyal (hangisi olursa olsun) süreci hemen sonlandırır.
@@ -34,7 +47,7 @@
 
 Her satır `src/logging.ts` içindeki **tek fonksiyondan** geçer; standard error'a bir JSON satırı yazılır. Pino ve Fastify logger'ı yoktur; `console.*` lint hatasıdır (komut satırı girişleri adlarıyla muaftır).
 
-- **Kapalı alan kümesi:** `time`, `level`, `event`, `requestId`, `route`, `method`, `status`, `durationMs`, `tenantId`, `actorType`, `actorId`, `code`, `sqlstate`, `jobId`, `eventId`, `error` (ad), `at` (yalnız dosya ve satır), `port`, `check`, `fields` (şema yolları), `count`; fonksiyonun kendisi `dropped` ve `truncated` ekler. Bilinmeyen alan ve biçimine uymayan değer düşürülür ve `dropped` ile sayılır.
+- **Kapalı alan kümesi:** `time`, `level`, `event`, `requestId`, `route`, `method`, `status`, `durationMs`, `tenantId`, `actorType`, `actorId`, `code`, `sqlstate`, `jobId`, `queue` (kuyruğun, yani tüketicinin adı), `reason` (işin yapılmama gerekçesi, kod), `eventId`, `error` (ad), `at` (yalnız dosya ve satır), `port`, `check`, `fields` (şema yolları), `count`; fonksiyonun kendisi `dropped` ve `truncated` ekler. Bilinmeyen alan ve biçimine uymayan değer düşürülür ve `dropped` ile sayılır.
 - Gizli biçimli değer (`scripts/ci/secret-rules.toml`'un biçimden tanınan kuralları; test ikisini eşit tutar) ve her `Secret` `[redacted]` olur.
 - Hata iletisi, PostgreSQL `detail`, `where`, `hint`, parametreler, gövde, başlık, cookie, sorgu dizesi ve ham URL hiçbir zaman yazılmaz; `route` route kimliğidir.
 - Satır en çok **4096 bayttır**; aşan kayıt `time`, `level`, `event`, `requestId`, `route`, `tenantId`, `code` (sığanlar) ve `truncated: true` olarak yazılır.

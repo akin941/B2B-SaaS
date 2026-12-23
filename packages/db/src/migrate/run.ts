@@ -95,7 +95,7 @@ SELECT pg_catalog.concat_ws(E'\\n',
 /** Application roles that hold any privilege on the journal. */
 const JOURNAL_GRANTEES = `
 SELECT r.rolname FROM pg_catalog.pg_roles r
-WHERE r.rolname IN ('app_runtime', 'app_auth') AND (
+WHERE r.rolname IN ('app_runtime', 'app_auth', 'app_queue') AND (
   pg_catalog.has_schema_privilege(r.oid, 'migrations', 'USAGE, CREATE')
   OR EXISTS (
     SELECT FROM pg_catalog.pg_class c

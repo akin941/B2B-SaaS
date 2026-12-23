@@ -78,6 +78,18 @@ export const ApiEnv = z.object({
   HTTP_TRUSTED_PROXIES: networks,
 });
 
+/** Its own schema: the worker serves nobody, so it knows no address, origin or signing secret. */
+export const WorkerEnv = z.object({
+  /** Straight to PostgreSQL, not to a pooler. */
+  ...database,
+  DB_USER: z.string().min(1),
+  DB_PASSWORD: secret(),
+  DB_TRANSACTION_TIMEOUT_MS: integer(1_000, 600_000).default(60_000),
+  /** The job library has a role of its own, which reaches the queue and nothing else. */
+  DB_QUEUE_USER: z.string().min(1).default('app_queue'),
+  DB_QUEUE_PASSWORD: secret(),
+});
+
 export const MigrateEnv = z.object({
   ...database,
   DB_OWNER_USER: z.string().min(1).default('app_owner'),

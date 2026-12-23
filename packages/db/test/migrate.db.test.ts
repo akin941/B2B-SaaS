@@ -185,6 +185,7 @@ describe('migrateToLatest', () => {
   it.each<[string, LocalRole, string?]>([
     ['app_runtime', 'app_runtime'],
     ['app_auth', 'app_auth'],
+    ['app_queue', 'app_queue'],
     ['the superuser', 'superuser'],
     ['a superuser that only took the app_owner role', 'superuser', '-c role=app_owner'],
   ])('refuses to run as %s and creates nothing', async (_name, role, options) => {
@@ -205,21 +206,24 @@ describe('migrateToLatest', () => {
     expect(await recorded()).toEqual([FIRST, SECOND]);
   });
 
-  it.each<LocalRole>(['app_runtime', 'app_auth'])('keeps the journal from %s', async (role) => {
-    write(FIRST, table('one'));
-    await migrate();
-    const client = await connect(role);
-    for (const relation of ['kysely_migration', 'kysely_migration_lock', 'file_hash']) {
-      for (const statement of [
-        `SELECT * FROM migrations.${relation}`,
-        `DELETE FROM migrations.${relation}`,
-        `INSERT INTO migrations.${relation} DEFAULT VALUES`,
-        `TRUNCATE migrations.${relation}`,
-      ]) {
-        await expect(client.query(statement), statement).rejects.toMatchObject({ code: '42501' });
+  it.each<LocalRole>(['app_runtime', 'app_auth', 'app_queue'])(
+    'keeps the journal from %s',
+    async (role) => {
+      write(FIRST, table('one'));
+      await migrate();
+      const client = await connect(role);
+      for (const relation of ['kysely_migration', 'kysely_migration_lock', 'file_hash']) {
+        for (const statement of [
+          `SELECT * FROM migrations.${relation}`,
+          `DELETE FROM migrations.${relation}`,
+          `INSERT INTO migrations.${relation} DEFAULT VALUES`,
+          `TRUNCATE migrations.${relation}`,
+        ]) {
+          await expect(client.query(statement), statement).rejects.toMatchObject({ code: '42501' });
+        }
       }
-    }
-  });
+    },
+  );
 
   it('keeps values out of the error unless asked to be verbose', async () => {
     write(FIRST, `${table('one')}\nSELECT 'secret-row-value'::int;`);
@@ -442,6 +446,7 @@ describe('migrateToLatest', () => {
     'GRANT USAGE ON SCHEMA migrations TO app_runtime;',
     'GRANT SELECT ON migrations.file_hash TO PUBLIC;',
     'GRANT UPDATE (sha256) ON migrations.file_hash TO app_auth;',
+    'GRANT USAGE ON SCHEMA migrations TO app_queue;',
   ])('refuses a migration that runs "%s"', async (grant) => {
     write(FIRST, grant);
     await expect(migrate()).rejects.toThrow(/no privilege on the migration journal/);

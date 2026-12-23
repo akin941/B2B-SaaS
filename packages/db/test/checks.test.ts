@@ -1,6 +1,7 @@
 /** Database-free: the checks against servers and poolers that the Compose project does not have. */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CHECK_MESSAGES,
   checkConnection,
   connectionFailure,
   DbCheckError,
@@ -9,7 +10,12 @@ import {
 } from '../src/gate/checks.ts';
 import { Secret } from '@aibos/config';
 import { commitRefused } from '../src/gate/transaction.ts';
-import { createDb, DbConfigError, type DbConfig } from '../src/bootstrap/index.ts';
+import {
+  createDb,
+  DbConfigError,
+  longestAttemptMs,
+  type DbConfig,
+} from '../src/bootstrap/index.ts';
 
 async function failure(work: Promise<unknown>): Promise<string> {
   const error: unknown = await work.then(
@@ -53,6 +59,21 @@ describe('a connection', () => {
     ['a user', { ...good, person: 'x' }, 'tenant-setting'],
   ])('with %s', async (_, state, expected) => {
     expect(await check(state)).toBe(expected);
+  });
+
+  // `longestAttemptMs` waits for each of them, and a lease is longer than that.
+  it('is checked with as many messages as are counted', async () => {
+    const query = vi.fn((text: string) =>
+      Promise.resolve({
+        rows: [
+          text.includes('server_version_num')
+            ? good
+            : { current_role: 'r', property: null, role: null, detail: null },
+        ],
+      }),
+    );
+    await checkConnection({ query }, [], [], []);
+    expect(query).toHaveBeenCalledTimes(CHECK_MESSAGES);
   });
 
   it('that fails is reported by its code alone', () => {
@@ -212,4 +233,9 @@ describe('the config', () => {
       }
     },
   );
+});
+
+it('one attempt takes at most the limits of the gate added up', () => {
+  // A connection 10, its check 20, BEGIN and the opener 10, the transaction 60, two answers 10.
+  expect(longestAttemptMs({ transactionTimeoutMs: 60_000, answerTimeoutMs: 5_000 })).toBe(110_000);
 });

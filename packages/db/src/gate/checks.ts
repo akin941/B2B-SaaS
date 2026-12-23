@@ -118,6 +118,9 @@ const BEGIN = `BEGIN;
   SET LOCAL statement_timeout = 4000;
   SET LOCAL idle_in_transaction_session_timeout = 5000`;
 
+/** How many messages `checkConnection` sends: BEGIN, the state, the role, ROLLBACK. */
+export const CHECK_MESSAGES = 4;
+
 /**
  * In a short transaction of its own, on a connection that is about to be used. A check that cannot
  * be finished, whatever the reason, is a failed one, also where the connection passed it before.

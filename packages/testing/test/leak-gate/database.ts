@@ -30,6 +30,7 @@ export async function migratedDatabase(roots: string[]) {
     const roleClients = {
       app_runtime: await connect('app_runtime'),
       app_auth: await connect('app_auth'),
+      app_queue: await connect('app_queue'),
     };
     const audit = (allowlist: readonly AllowlistItem[] = ALLOWLIST, minTenantTables = 0) =>
       auditCatalog(owner, allowlist, { roleClients, minTenantTables });

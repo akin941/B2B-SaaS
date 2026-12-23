@@ -162,6 +162,13 @@ Denetim **hiçbir uygulama tablosunun kilidini beklemez**: policy ifadelerini ta
 
 **Migration yazarı için:** kilit artık başka işleri durdurmaz, ama **kilitli tabloyu kullanan** her transaction bekler ve `statementTimeoutMs`'de (30 sn) `TenantTxAbortedError` ile düşer; beklerken havuzdan bir bağlantı tutar. Yeterince istek o tabloyu beklerse havuz dolar ve ilgisiz istekler de bağlantı bulamaz. Kilit kısa tutulur: tablo başına ayrı migration, uzun veri doldurma ayrı adımda. Mevcut bir tabloyu kilitleyen her migration önce `SET LOCAL lock_timeout` kurar: kilidi beklerken de arkasındaki bütün sorguları bekletir.
 
+**Migration satır görmez.** `app_owner` olarak ve `FORCE` row-level security altında koşar; hiçbir policy ona uygulanmadığı için dolu bir tabloda 0 satır okur, hata da vermez. İki yerde sessizce yanlış sonuç verir:
+
+- **Dolu tabloya eklenen foreign key** hiçbir satırı denetlemeden geçerli işaretlenir.
+- **Veri dolduran `UPDATE`, `DELETE` ve `INSERT … SELECT`** hiçbir satıra dokunmaz.
+
+Biçim: aynı dosyada, ifadenin **okuduğu veya yazdığı her tabloda** (foreign key'de hem referans veren hem referans verilen) önce `ALTER TABLE … NO FORCE ROW LEVEL SECURITY`, hemen sonra `ALTER TABLE … FORCE ROW LEVEL SECURITY`. Migration'lar tek transaction'da koşar: hata olursa hiçbiri uygulanmaz, `FORCE`'suz hal başka bir bağlantıya görünmez. Örnek ve test: `packages/organization/migrations/`, `packages/testing/test/database/active-keys-migration.db.test.ts`. `CHECK`, unique index ve `NOT NULL` bütün satırları zaten görür.
+
 **PostgreSQL'in ana sürümü yükseltilirken** policy okuma testleri yeniden koşulur (`test/limits.db.test.ts`, "the policies the role check reads"; `test/drift.db.test.ts`): denetim, ifadelerin katalogda nasıl saklandığına dayanır.
 
 ### Tablo sapması

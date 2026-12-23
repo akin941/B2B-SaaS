@@ -9,9 +9,12 @@ ALTER TABLE app.org_node
   ADD COLUMN parent_must_be_active boolean
     GENERATED ALWAYS AS (CASE WHEN status = 'active' THEN true END) STORED;
 ALTER TABLE app.org_node ADD CONSTRAINT org_node_active_key UNIQUE (tenant_id, id, is_active);
+-- The owner checks the stored rows under FORCE row-level security and would see none: lifted here.
+ALTER TABLE app.org_node NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE app.org_node ADD CONSTRAINT org_node_parent_active_fkey
   FOREIGN KEY (tenant_id, parent_id, parent_must_be_active)
   REFERENCES app.org_node (tenant_id, id, is_active);
+ALTER TABLE app.org_node FORCE ROW LEVEL SECURITY;
 -- The tree service moves a node: its parent, and the parent's type that the foreign key and the rank
 -- check read with it. Never tenant_id, id or type, and no DELETE.
 GRANT UPDATE (parent_id, parent_type) ON app.org_node TO app_runtime;

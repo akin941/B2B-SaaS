@@ -29,6 +29,14 @@ const WRITES: Readonly<Record<string, string>> = {
   'update as text': 'sql`update\n  app.org_node SET name = 1`',
   'delete as text': 'sql`DELETE FROM ONLY "app"."org_node"`',
   'text in a string': "'TRUNCATE TABLE app.org_node'",
+  'a list': "db.deleteFrom?.(['app.org_node'])",
+  'as const': "db.updateTable?.('app.org_node' as const)",
+  satisfies: "db.insertInto?.('app.org_node' satisfies string)",
+  'a list as const': "db.updateTable?.(['app.org_node as node'] as const)",
+  'a computed member': "db['updateTable']?.('app.org_node')",
+  'a block comment': 'sql`UPDATE /* all of them */ app.org_node SET name = 1`',
+  'a line comment': 'sql`DELETE FROM -- every row\n app.org_node`',
+  'comments between the words': 'sql`INSERT/**/INTO/* t */app.org_node (id) VALUES (1)`',
 };
 const READS: Readonly<Record<string, string>> = {
   select: "db.selectFrom?.('app.org_node')",
@@ -36,6 +44,8 @@ const READS: Readonly<Record<string, string>> = {
   'a locking read': 'sql`SELECT id FROM app.org_node FOR UPDATE`',
   'another table': "db.updateTable?.('app.org_node_note')",
   'another table as text': 'sql`UPDATE app.membership SET home_node_id = 1`',
+  'a commented read': 'sql`SELECT 1 /* before an UPDATE */ FROM app.org_node`',
+  'a computed read': "db['selectFrom']?.(['app.org_node'] as const)",
 };
 
 const REFUSING = [

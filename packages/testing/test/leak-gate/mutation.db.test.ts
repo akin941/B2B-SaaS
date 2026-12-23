@@ -39,6 +39,8 @@ const NO_CONTEXT: readonly Check[] = [
 const EVERYTHING = [...FOREIGN, ...NO_CONTEXT];
 /** MERGE meets the rows it can see, and is stopped at them. */
 const READS: readonly Check[] = ['foreign-select', 'foreign-update', 'foreign-delete'];
+/** `SELECT … FOR UPDATE` asks for an UPDATE of any column: where there was none, one is enough. */
+const LOCKS = ['foreign-select', 'no-context-select', 'bad-context'] as const;
 const ALL_READS = [...READS, 'no-context-select', 'bad-context'] as const;
 
 interface Subject {
@@ -75,6 +77,8 @@ interface Mutation {
   behaviour: Expected;
   /** The same for the tenant root, where it is another; or why the break has no meaning for it. */
   root?: Expected | string;
+  /** The same for a table where app_runtime may not UPDATE at all, where it is another. */
+  appendOnly?: Expected;
   /** The break shows only through this privilege: where it is denied, the catalog alone sees it. */
   only?: WritePrivilege;
   /** Only for tables where app_runtime has the privilege, or where it has not. */
@@ -261,6 +265,7 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'second policy for UPDATE',
     ...extra('FOR UPDATE TO app_runtime USING (true) WITH CHECK (true)'),
     behaviour: { runtime: ['foreign-update', 'tenant-move', 'no-context-update', 'bad-context'] },
+    only: 'UPDATE',
   },
   {
     // Hidden as well from an UPDATE with a condition: the new row must then be visible too.
@@ -392,7 +397,7 @@ const MUTATIONS: readonly Mutation[] = [
             ? ['side-effect']
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
-      ...(command === 'DELETE' && { only: 'DELETE' as const }),
+      ...(command !== 'INSERT' && { only: command }),
       // Its one row is changed again and again, and shows the trigger's fixed value only once.
       ...(command === 'UPDATE' && { root: { runtime: ['side-effect'] as const } }),
     };
@@ -477,6 +482,21 @@ const MUTATIONS: readonly Mutation[] = [
     catalog: null,
     // Nor can a row be moved then, which nobody said either.
     behaviour: { runtime: ['own-row', 'tenant-move'] },
+    needs: 'UPDATE',
+  },
+  {
+    // An append-only table that is not one any more. MOVE is a denial of its own.
+    name: 'UPDATE given where the row factory denies it',
+    mutate: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
+    revert: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,
+    catalog: 'exact-privileges',
+    behaviour: {
+      runtime: [
+        ...(['own-row', 'foreign-update', 'tenant-move', 'no-context-update'] as const),
+        ...LOCKS,
+      ],
+    },
+    needs: 'no UPDATE',
   },
   {
     name: 'DELETE taken away without a word in the row factory',
@@ -504,6 +524,7 @@ const MUTATIONS: readonly Mutation[] = [
     catalog: 'exact-privileges',
     // The policy still refuses, but not the privilege that was said to.
     behaviour: { runtime: ['tenant-move'] },
+    appendOnly: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
     needs: 'no MOVE',
   },
 ];
@@ -544,17 +565,21 @@ const visible = (checks: readonly Check[], { denied }: Subject) =>
   checks.filter(
     (check) =>
       !(denied.includes('DELETE') && check.endsWith('-delete')) &&
+      !(denied.includes('UPDATE') && check.endsWith('-update')) &&
       !(denied.includes('MOVE') && check === 'tenant-move'),
   );
 
 /** What each part reports of this break on this table. */
 function expectedOf(mutation: Mutation, subject: Subject): Expected {
-  const { behaviour, root, opensAuth, only, needs } = mutation;
+  const { behaviour, root, appendOnly, opensAuth, only, needs } = mutation;
   if (only !== undefined && subject.denied.includes(only)) return {};
-  const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
-  // Of a break of the privilege itself nothing is left out.
+  const ordinary = (subject.denied.includes('UPDATE') && appendOnly) || behaviour;
+  const all = isRoot(subject) && typeof root === 'object' ? root : ordinary;
+  // Where the break gives the very privilege that is denied, nothing is left out.
   const own =
-    all.runtime && needs === undefined ? { ...all, runtime: visible(all.runtime, subject) } : all;
+    all.runtime && !needs?.startsWith('no ')
+      ? { ...all, runtime: visible(all.runtime, subject) }
+      : all;
   if (!subject.readable || !opensAuth) return own;
   return { ...own, auth: ['auth-access'], preLogin: ['auth-access'] };
 }
@@ -687,6 +712,8 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
     STATEMENTS.filter(
       (sql) =>
         (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
+        // Also a lock (FOR UPDATE) and the second half of an upsert or a MERGE.
+        (subject.denied.includes('UPDATE') && sql.includes('UPDATE')) ||
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),
     );
 

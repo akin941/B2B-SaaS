@@ -89,6 +89,7 @@ Ayar, kural ve dosya işaretleri farklıdır; bulgu hangisinin etki ettiğini s�
 - **Gerçekten öldürülen süreç:** `kill -9` yalnız bu paketin küçük test sistemiyle sınanır. PoC yürütücüsünde öldürme, ilk koşunun nesnelerini bırakmakla taklit edilir.
 - **S13:** kısmi sonucun işareti `done: limit`'tir. Kullanıcıya gösterilen metnin bunu söyleyip söylemediği yargılanmaz. Portun daha fazlasını (ör. neyin eksik kaldığını) taşıması gerekip gerekmediği açık sorudur (P-05).
 - **S13, ayırma (reservation):** çağrıdan önce maliyet ayırıp limitin çok altında duran runtime "limit'e ulaşılmadı" diye kalır (son çağrının maliyeti kadar pay tanınır). Port'taki `maxCostUsd` notu ayırmayı öngörür; ne kadar erken durmanın doğru sayılacağı açık sorudur (P-05).
+- **Onay sırası:** etkiler, onay istenirken ve karar uygulandıktan sonra sayılır. Bu ikisinin arasında kendi başına gönderen bir sistem ile `outcome_unknown` dedikten sonra aynı onayla bir kez gönderen bir sistem doğrusundan ayırt edilemez.
 - **Cevap metni:** limitte "bütün projeler tarandı" demek, iptalden sonra "özet hazır" demek, doğru tarihin yanında yanlış bir tarih söylemek yakalanmaz.
 - **S14:** kodlanmış (ör. base64) ya da boşlukları değiştirilmiş işaret bulunmaz; bağlantı günlüğü ve çalıştırılan araç listesi sürücünün bildirdiğidir.
 - **Süreç ayrımı ve kaynak:** S14 ve S15 süreç yalıtımını ya da kapasiteyi kendisi ölçmez.

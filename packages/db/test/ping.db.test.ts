@@ -4,7 +4,6 @@
  */
 import { Secret } from '@aibos/config';
 import { randomBytes } from 'node:crypto';
-import { connect, createServer, type Socket } from 'node:net';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
@@ -16,35 +15,10 @@ import {
   type DbConfig,
 } from '../src/bootstrap/index.ts';
 import type { Db } from '../src/index.ts';
-import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import type { ScratchDb } from '../src/test-support/index.ts';
 import { prefix } from './database.ts';
-import {
-  configFor,
-  contextOf,
-  createRealDatabase,
-  createSampleDatabase,
-  newUserId,
-} from './gate.ts';
-
-const nothing = () => Promise.resolve();
-/** The two gates run on the same code; every case below runs for each. */
-const TENANTS = {
-  kind: 'Db',
-  role: 'app_runtime' as const,
-  opener: TENANT_OPENER,
-  open: (config: DbConfig): Promise<Db | AuthDb> => createDb(config),
-  inside: (db: Db | AuthDb, fn: () => Promise<void> = nothing) =>
-    (db as Db).withTenantTx(contextOf(db as Db), fn),
-};
-const PEOPLE = {
-  kind: 'AuthDb',
-  role: 'app_auth' as const,
-  opener: USER_OPENER,
-  open: (config: DbConfig): Promise<Db | AuthDb> => createAuthDb(config),
-  inside: (db: Db | AuthDb, fn: () => Promise<void> = nothing) =>
-    (db as AuthDb).withUserTx(newUserId(), fn),
-};
+import { configFor, createRealDatabase, createSampleDatabase, PEOPLE, TENANTS } from './gate.ts';
+import { silencing } from './silence.ts';
 
 let scratch: ScratchDb;
 let superuser: pg.Client;
@@ -59,35 +33,8 @@ afterAll(async () => {
   await scratch.drop();
 });
 
-/**
- * A proxy between the gate and the server. `silence` makes the connections that are open now take
- * what the client sends and pass nothing on, for good; later ones work.
- */
-async function silencing(role: 'app_runtime' | 'app_auth', database = scratch.name) {
-  const config = configFor(database, { role, via: 'direct' });
-  const silent = new Set<Socket>();
-  const open: Socket[] = [];
-  const proxy = createServer((client) => {
-    const server = connect(config.port, config.host);
-    open.push(client, server);
-    client.on('data', (data) => silent.has(client) || server.write(data));
-    server.on('data', (data) => client.write(data));
-    for (const socket of [client, server]) socket.on('error', () => undefined);
-    client.on('close', () => server.destroy());
-  });
-  await new Promise<void>((listening) => proxy.listen(0, '127.0.0.1', listening));
-  const { port } = proxy.address() as { port: number };
-  return {
-    config: { ...config, host: '127.0.0.1', port },
-    silence: () => {
-      for (const socket of open) silent.add(socket);
-    },
-    close: () => {
-      for (const socket of open) socket.destroy();
-      proxy.close();
-    },
-  };
-}
+const silenced = (role: 'app_runtime' | 'app_auth', database = scratch.name) =>
+  silencing(configFor(database, { role, via: 'direct' }));
 
 describe.each([TENANTS, PEOPLE])('ping of a $kind', ({ role: login, opener, open, inside }) => {
   it.each(['pooler', 'direct'] as const)(
@@ -141,7 +88,7 @@ describe.each([TENANTS, PEOPLE])('ping of a $kind', ({ role: login, opener, open
   });
 
   it('gives up on a connection that has gone silent', async () => {
-    const proxy = await silencing(login);
+    const proxy = await silenced(login);
     const db = await open({ ...proxy.config, poolSize: 1 });
     try {
       await db.ping();
@@ -161,7 +108,7 @@ describe.each([TENANTS, PEOPLE])('ping of a $kind', ({ role: login, opener, open
   ])(
     'ends a role check on a silent connection for %s, and drops the connection',
     async (_, call) => {
-      const proxy = await silencing(login);
+      const proxy = await silenced(login);
       vi.useFakeTimers({ toFake: ['performance'] });
       const db = await open({ ...proxy.config, poolSize: 1 });
       try {
@@ -217,7 +164,7 @@ describe.each([TENANTS, PEOPLE])('the repeated role check of a $kind', ({ role, 
   it('refuses a table that has drifted, and a connection that has gone silent', async () => {
     const real = await createRealDatabase();
     const owner = await real.connect('app_owner');
-    const proxy = await silencing(role, real.name);
+    const proxy = await silenced(role, real.name);
     vi.useFakeTimers({ toFake: ['performance'] });
     const db = await open({ ...proxy.config, poolSize: 1 });
     try {

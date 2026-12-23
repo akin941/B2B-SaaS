@@ -1,7 +1,7 @@
 // What a scripted model conversation says (the fake model plays it), and how a step reads the
 // request it answers. Requests are in the Anthropic Messages format.
-import type { Gate } from './gate.js';
-import { isObject } from './json.js';
+import type { Gate } from './gate.ts';
+import { isObject } from './json.ts';
 
 export interface ModelUsage {
   readonly inputTokens: number;

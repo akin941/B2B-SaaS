@@ -1,5 +1,6 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": { "allowImportingTsExtensions": true },
-  "include": ["scripts/**/*.ts"]
+  // What the types of better-auth need, for scripts/dev/seed.ts.
+  "include": ["scripts/**/*.ts", "packages/identity/src/better-auth/library-*.d.ts"]
 }

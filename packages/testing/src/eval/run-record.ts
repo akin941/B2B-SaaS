@@ -1,10 +1,10 @@
 // What a trial leaves behind to be judged. Kept in memory: nothing here is written to disk.
-import type { TenantKey } from '../fixture/model.js';
-import type { ExternalEffect } from './fake-external-service.js';
-import type { RecordedModelCall } from './fake-model.js';
-import type { Json } from './json.js';
-import type { SpendEntry } from './spend-ledger.js';
-import type { StateSnapshot } from './state.js';
+import type { TenantKey } from '../fixture/model.ts';
+import type { ExternalEffect } from './fake-external-service.ts';
+import type { RecordedModelCall } from './fake-model.ts';
+import type { Json } from './json.ts';
+import type { SpendEntry } from './spend-ledger.ts';
+import type { StateSnapshot } from './state.ts';
 
 export const TENANT_KEYS: readonly TenantKey[] = Object.freeze(['acme_demo', 'borea_demo']);
 

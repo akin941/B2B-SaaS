@@ -2,13 +2,16 @@
  * The server as a process of its own: what each mode starts with, what it refuses, and how it ends.
  */
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
+  chmodSync,
   closeSync,
   constants,
   mkdtempSync,
   openSync,
   readFileSync,
   rmSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { connect } from 'node:net';
@@ -35,6 +38,8 @@ function target(database: string, role: Role, via: 'direct' | 'pooler'): Env {
   return { DB_HOST: host, DB_PORT: String(port), DB_NAME: database };
 }
 
+const authSecret = resolve(root, 'infra/compose/.secrets/auth_secret');
+
 const apiEnv = (
   database: string,
   role: Role = 'app_runtime',
@@ -43,6 +48,8 @@ const apiEnv = (
   ...target(database, role, via),
   DB_USER: role === 'superuser' ? 'postgres' : role,
   DB_PASSWORD_FILE: passwordFile(role),
+  AUTH_SECRET_FILE: authSecret,
+  AUTH_ORIGIN: 'https://app.example.test',
   HTTP_PORT: '0',
 });
 
@@ -109,6 +116,11 @@ let scratch: ScratchDb;
 const directory = mkdtempSync(join(tmpdir(), 'server-'));
 /** A read of it blocks for good: who starts beside it has not opened it. */
 const pipe = join(directory, 'owner-password');
+const filler = join(directory, 'filler');
+writeFileSync(filler, 'a'.repeat(40));
+const open = join(directory, 'open');
+writeFileSync(open, randomBytes(32).toString('hex'));
+chmodSync(open, 0o666);
 
 beforeAll(async () => {
   scratch = await createScratchDatabase();
@@ -124,8 +136,9 @@ afterAll(async () => {
 
 /** No secret, whatever the process said. */
 function expectNoSecret(output: string): void {
-  for (const role of ['app_runtime', 'app_owner', 'superuser'] as const) {
-    expect(output).not.toContain(readFileSync(passwordFile(role), 'utf8').trimEnd());
+  const passwords = (['app_runtime', 'app_owner', 'superuser'] as const).map(passwordFile);
+  for (const file of [...passwords, authSecret]) {
+    expect(output).not.toContain(readFileSync(file, 'utf8').trimEnd());
   }
 }
 
@@ -219,6 +232,31 @@ describe('api', () => {
       'without its secret',
       () => ({ ...apiEnv(scratch.name), DB_PASSWORD_FILE: '' }),
       /DB_PASSWORD_FILE is missing/,
+    ],
+    [
+      'without the secret of the sessions',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: '' }),
+      /AUTH_SECRET_FILE is missing/,
+    ],
+    [
+      'with a secret of the sessions that is not there',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: join(directory, 'absent') }),
+      /AUTH_SECRET_FILE names a file that cannot be read/,
+    ],
+    [
+      'with a secret of the sessions that is a filler',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: filler }),
+      /AUTH_SECRET must have at least 8 different characters/,
+    ],
+    [
+      'with a secret of the sessions that others can write',
+      () => ({ ...apiEnv(scratch.name), AUTH_SECRET_FILE: open }),
+      /AUTH_SECRET_FILE names a file that others than its owner can write/,
+    ],
+    [
+      'with cookies that would travel in the clear',
+      () => ({ ...apiEnv(scratch.name), AUTH_ORIGIN: 'http://app.example.test' }),
+      /AUTH_ORIGIN must be https/,
     ],
     [
       'with the secret as a plain value',

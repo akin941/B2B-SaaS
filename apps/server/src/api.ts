@@ -3,7 +3,7 @@ import { createInterimPolicy } from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
 import type { Db } from '@aibos/db';
 import { createDb } from '@aibos/db/bootstrap';
-import type { SessionResolver, TenantContextResolver } from '@aibos/identity';
+import { authSettings, type SessionResolver, type TenantContextResolver } from '@aibos/identity';
 import type { RouteDefinition } from '@aibos/registry';
 import { ApiEnv } from './config.ts';
 import type { GuardPorts } from './http/guard.ts';
@@ -46,6 +46,8 @@ export async function startApi(
     ((dependencies: RouteDependencies) => collectRoutes(routePackages(dependencies)));
   const config = loadConfig(ApiEnv, env);
   const log = options.log ?? stderrLog;
+  // Checked before anything is opened; what they are for comes with the port (A1-04b).
+  authSettings(config);
   const http: HttpConfig = {
     bodyLimitBytes: config.HTTP_BODY_LIMIT_BYTES,
     maxJsonDepth: config.HTTP_MAX_JSON_DEPTH,

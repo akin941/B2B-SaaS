@@ -2,7 +2,7 @@
  * The configuration of a process, or no process: every problem is an error, and there is no
  * fallback for a secret.
  */
-import { readFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { Secret } from './secret.ts';
 
@@ -37,6 +37,9 @@ export function secret() {
 
 const isPlaceholder = (value: string): boolean => /^(changeme|<.*>)$/is.test(value.trim());
 
+/** Group and everybody. */
+const WRITABLE_BY_OTHERS = 0o022;
+
 function readSecret(name: string, env: Env): Secret | ConfigProblem {
   const file = `${name}_FILE`;
   if (env[name] !== undefined) {
@@ -45,11 +48,23 @@ function readSecret(name: string, env: Env): Secret | ConfigProblem {
   const path = env[file];
   if (path === undefined || path === '') return { name: file, problem: 'is missing' };
   let content: string;
+  let mode: number;
   try {
-    content = readFileSync(path, 'utf8');
+    // One opening, so that the mode is that of the file that was read.
+    const opened = openSync(path, 'r');
+    try {
+      ({ mode } = fstatSync(opened));
+      content = readFileSync(opened, 'utf8');
+    } finally {
+      closeSync(opened);
+    }
   } catch {
     // Not the path: someone may have put the secret itself there.
     return { name: file, problem: 'names a file that cannot be read' };
+  }
+  // Whoever can write it chooses the secret.
+  if ((mode & WRITABLE_BY_OTHERS) !== 0) {
+    return { name: file, problem: 'names a file that others than its owner can write' };
   }
   const value = content.replace(/\r?\n$/, '');
   if (value.trim() === '') return { name: file, problem: 'names an empty file' };

@@ -8,6 +8,7 @@ import {
   createDb,
   issueTenantContext,
   type AuthDb,
+  type AuthTx,
   type DbConfig,
   type TenantContextInput,
 } from '../src/bootstrap/index.ts';
@@ -20,6 +21,7 @@ import {
   type ScratchDb,
 } from '../src/test-support/index.ts';
 import type { LocalTarget } from '../src/local-env.ts';
+import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 
 /** By path: packages/testing depends on this package. */
 const samples = resolve(repositoryRoot, 'packages/testing/fixtures/migrations');
@@ -81,3 +83,24 @@ export async function visibleTenants(tx: TenantTx): Promise<string[]> {
   const rows = await samplesOf(tx).selectFrom('app.leak_sample').select('tenant_id').execute();
   return rows.map((row) => row.tenant_id);
 }
+
+type Work = (tx: AuthTx & TenantTx) => Promise<unknown>;
+const nothing: Work = () => Promise.resolve();
+
+/** The two gates run on the same code: what holds for one is tested for both. */
+export const TENANTS = {
+  kind: 'Db',
+  role: 'app_runtime' as const,
+  opener: TENANT_OPENER,
+  open: (config: DbConfig): Promise<Db | AuthDb> => createDb(config),
+  inside: (db: Db | AuthDb, fn = nothing) =>
+    (db as Db).withTenantTx(contextOf(db as Db), fn as (tx: TenantTx) => Promise<unknown>),
+};
+export const PEOPLE = {
+  kind: 'AuthDb',
+  role: 'app_auth' as const,
+  opener: USER_OPENER,
+  open: (config: DbConfig): Promise<Db | AuthDb> => createAuthDb(config),
+  inside: (db: Db | AuthDb, fn = nothing) =>
+    (db as AuthDb).withUserTx(newUserId(), fn as (tx: AuthTx) => Promise<unknown>),
+};

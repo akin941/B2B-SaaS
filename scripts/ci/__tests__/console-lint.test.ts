@@ -25,7 +25,6 @@ const RED = [
 const GREEN = [
   'apps/server/src/list-routes.ts',
   'packages/db/src/migrate/cli.ts',
-  'packages/testing/src/seed-cli.ts',
   'packages/audit/test/f.ts',
   'packages/audit/src/g.test.ts',
 ];

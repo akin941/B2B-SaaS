@@ -5,6 +5,7 @@ export {
   TenantContextError,
   TenantTxAbortedError,
   TenantTxClosedError,
+  TenantTxOutcomeUnknownError,
   TenantTxRefusedError,
 } from './gate/errors.ts';
 export type { TenantTx } from './gate/transaction.ts';

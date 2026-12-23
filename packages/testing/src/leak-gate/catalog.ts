@@ -10,6 +10,7 @@ import {
   type AllowlistEntry,
   type AllowlistItem,
   type LibrarySchemaEntry,
+  type LibraryTable,
   type ReplacementPolicy,
   type RolePrivileges,
   type RuleId,
@@ -153,6 +154,10 @@ function invalidPrivileges(privileges: RolePrivileges, pattern: RegExp): string 
   return undefined;
 }
 
+/** Whether a library entry names its tables one by one. */
+const isClosed = (tables: LibrarySchemaEntry['tables']): tables is readonly LibraryTable[] =>
+  Array.isArray(tables);
+
 const isLibrary = (item: AllowlistItem): item is LibrarySchemaEntry => 'kind' in item;
 
 /** Why the entry is not acceptable, or nothing. */
@@ -201,7 +206,14 @@ function invalidLibrary({ schema, reason, tables, sequences }: LibrarySchemaEntr
   if (schema.startsWith('pg_') || NOT_LIBRARY_SCHEMAS.includes(schema)) {
     return 'this schema cannot belong to a library';
   }
-  return invalidPrivileges(tables, TABLE_PRIVILEGE) ?? invalidPrivileges(sequences, /^USAGE$/);
+  const wrong = invalidPrivileges(sequences, /^USAGE$/);
+  if (!isClosed(tables)) return wrong ?? invalidPrivileges(tables, TABLE_PRIVILEGE);
+  if (tables.length === 0) return 'an empty list of tables';
+  if (new Set(tables.map(({ name }) => name)).size < tables.length) return 'a table listed twice';
+  return tables.reduce(
+    (found, { privileges }) => found ?? invalidPrivileges(privileges, PRIVILEGE),
+    wrong,
+  );
 }
 
 interface Allowlisted {
@@ -401,8 +413,11 @@ function judgeLibrary(
       );
     }
   };
+  const { tables, sequences } = entry;
+  const named = isClosed(tables) ? new Map(tables.map((t) => [t.name, t])) : undefined;
+  const lists = isClosed(tables) ? tables.map((t) => t.privileges) : [tables];
   for (const role of APPLICATION_ROLES) {
-    const used = entry.tables[role].length > 0 || entry.sequences[role].length > 0;
+    const used = [...lists, sequences].some((privileges) => privileges[role].length > 0);
     compare(found.key, role, used ? ['USAGE'] : []);
   }
   for (const relation of catalog.relations.filter((r) => r.schema === schema)) {
@@ -412,11 +427,32 @@ function judgeLibrary(
       add('library-schema', key, 'has a tenant_id column', true);
     }
     if (!['r', 'p', 'v', 'm', 'f', 'S'].includes(kind)) continue;
+    let expected = isClosed(tables) ? undefined : tables;
+    if (kind === 'S') expected = sequences;
+    else if (named) {
+      const table = named.get(relation.name);
+      named.delete(relation.name);
+      if (!table || (kind !== 'r' && kind !== 'p')) {
+        add('library-schema', key, 'not a table the entry lists', true);
+        continue;
+      }
+      expected = table.privileges;
+      if (!relation.rls) add('rls-enabled', key, 'row-level security is not enabled', true);
+      if (!relation.forced) add('rls-forced', key, 'row-level security is not forced', true);
+      const policies = catalog.policies.filter((p) => p.relation === key);
+      for (const problem of replacementProblems(policies, table.policies, catalog)) {
+        add('policy-exact', key, problem, true);
+      }
+    }
+    if (!expected) continue;
     for (const role of APPLICATION_ROLES) {
       // Rows of a partition are reached through its parent, so it needs no grant of its own.
       if (partition && held(key, role).length === 0) continue;
-      compare(key, role, kind === 'S' ? entry.sequences[role] : entry.tables[role]);
+      compare(key, role, expected[role]);
     }
+  }
+  for (const name of named?.keys() ?? []) {
+    add('library-schema', `${schema}.${name}`, 'the entry lists a table that is not there', true);
   }
   for (const { key, schema: own, source } of catalog.viewSources) {
     if (own === schema) add('library-schema', key, `view over schema ${source}`, true);

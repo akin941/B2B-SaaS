@@ -82,12 +82,15 @@ describe('db reset', () => {
 });
 
 describe('gen-dev-secrets', () => {
-  const names = ['postgres', 'app_owner', 'app_runtime', 'app_auth'];
+  const names = [
+    ...['postgres', 'app_owner', 'app_runtime', 'app_auth'].map((role) => `${role}_password`),
+    'auth_secret',
+  ];
 
   it('creates distinct private files once and keeps them afterwards', () => {
     const root = sandbox();
     const script = join(root, 'scripts/dev/gen-dev-secrets');
-    const files = names.map((name) => join(root, 'infra/compose/.secrets', `${name}_password`));
+    const files = names.map((name) => join(root, 'infra/compose/.secrets', name));
     const read = () => files.map((file) => readFileSync(file, 'utf8'));
 
     const first = spawnSync(script, { encoding: 'utf8' });

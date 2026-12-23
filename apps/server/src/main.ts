@@ -9,6 +9,7 @@
 import { ConfigError } from '@aibos/config';
 import { AllowedRoleSettingsError, DbCheckError, DbConfigError } from '@aibos/db/bootstrap';
 import { MigrationError } from '@aibos/db/migrate';
+import { AuthConfigError } from '@aibos/identity';
 import { startApi } from './api.ts';
 import { endOnUncaught } from './logging.ts';
 import { migrate } from './migrate.ts';
@@ -22,7 +23,14 @@ const say = (line: string) => {
 };
 
 /** Messages that are written to hold no secret, host or value. Of the others: the kind alone. */
-const SAFE = [ConfigError, DbConfigError, DbCheckError, AllowedRoleSettingsError, MigrationError];
+const SAFE = [
+  ConfigError,
+  AuthConfigError,
+  DbConfigError,
+  DbCheckError,
+  AllowedRoleSettingsError,
+  MigrationError,
+];
 
 function reason(error: unknown): string {
   if (SAFE.some((kind) => error instanceof kind)) return (error as Error).message;

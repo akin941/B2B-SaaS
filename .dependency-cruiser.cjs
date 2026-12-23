@@ -32,7 +32,10 @@ const TEST_DIRECTORY = '^(apps|packages|modules)/[^/]+/test/';
 const TEST_FILE = '\\.(test|spec)\\.[cm]?[jt]sx?$';
 
 // Subpath entries a package declares besides its root. Each needs a rule saying who may use it.
-const SUBPATH_ENTRIES = ['^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$'];
+const SUBPATH_ENTRIES = [
+  '^packages/db/src/(bootstrap|migrate|test-support)/index\\.ts$',
+  '^packages/identity/src/better-auth/index\\.ts$',
+];
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
 const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
@@ -40,6 +43,17 @@ const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
 // The audit only reads; the parts that set a tenant context stay out of its reach.
 const POC_AUDIT = '^poc/common/test/catalog-audit\\.db\\.test\\.ts$';
 const CATALOG_AUDIT = '^packages/testing/src/leak-gate/(catalog|allowlist)\\.ts$';
+// The authentication library, resolved or not, and the one place that may know it (ADR-0014).
+const AUTH_LIBRARY = ['(^|/)node_modules/@?better-auth/', '^@?better-auth($|/)'];
+const AUTH_ADAPTER = '^packages/identity/src/better-auth/';
+// `better-auth/{minimal,adapters,api,crypto,db}`: no entry that opens a database or migrates one.
+const AUTH_LIBRARY_ENTRIES =
+  '(^|/)node_modules/better-auth/dist/(auth/minimal|(adapters|api|crypto|db)/index)\\.(mjs|d\\.mts)$';
+// `pnpm db:seed`: the one file that puts the test package and the adapter together. By its exact
+// path in the two rules that would refuse that, and held to a closed list and to itself below.
+const SEED = '^scripts/dev/seed\\.ts$';
+const SEED_TEST = '^scripts/dev/seed\\.db\\.test\\.ts$';
+const SEED_USES = '^packages/((testing|config|identity)/src|identity/src/better-auth)/index\\.ts$';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -199,8 +213,20 @@ module.exports = {
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
-      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/'] },
+      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED] },
       { path: TESTING },
+    ),
+    rule(
+      'seed-allowed-deps',
+      'scripts/dev/seed.ts uses the public entries of testing, config and identity, and the adapter.',
+      { path: SEED },
+      { pathNot: SEED_USES, dependencyTypesNot: ['core'] },
+    ),
+    rule(
+      'seed-not-imported',
+      'What scripts/dev/seed.ts may import is for that file alone: nothing gets it from there.',
+      { pathNot: SEED_TEST },
+      { path: SEED },
     ),
     rule(
       'db-bootstrap-restricted',
@@ -216,6 +242,24 @@ module.exports = {
         ],
       },
       { path: entry('bootstrap') },
+    ),
+    rule(
+      'auth-library-restricted',
+      'Better Auth stays behind the port: only its adapter in packages/identity imports it.',
+      { pathNot: AUTH_ADAPTER },
+      { path: AUTH_LIBRARY },
+    ),
+    rule(
+      'auth-adapter-restricted',
+      'Whoever has the adapter can open sessions: only the composition root makes one.',
+      { pathNot: [TEST_FILE, '^apps/server/', AUTH_ADAPTER, SEED] },
+      { path: [AUTH_ADAPTER, '^@aibos/identity/better-auth($|/)'] },
+    ),
+    rule(
+      'auth-library-entries',
+      'The adapter gives the library its database: no entry that opens or migrates one itself.',
+      { path: AUTH_ADAPTER },
+      { path: AUTH_LIBRARY, pathNot: AUTH_LIBRARY_ENTRIES },
     ),
     rule(
       'leak-gate-restricted',
@@ -248,6 +292,8 @@ module.exports = {
           '^poc/',
           MIGRATION_CHECK,
           '^packages/db/(src/test-support|test)/',
+          // The helpers its tests share; no production file may import them.
+          '^packages/identity/test/support/',
         ],
       },
       { path: entry('test-support') },

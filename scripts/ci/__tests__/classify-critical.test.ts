@@ -93,6 +93,7 @@ describe('classify-critical', () => {
     ['packages/db/src/.gitignore', '**/.gitignore'],
     ['.gitleaksignore', '**/.gitleaksignore'],
     ['modules/crm/.gitleaks.toml', '**/.gitleaks.toml'],
+    ['scripts/dev/seed.ts', 'scripts/dev/**'],
     ['scripts/ci/secret-rules.toml', 'scripts/ci/**'],
     ['scripts/ci/secret-allowlist.txt', 'scripts/ci/**'],
     ['scripts/ci/license-allowlist.json', 'scripts/ci/**'],

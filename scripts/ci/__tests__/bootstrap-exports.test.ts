@@ -91,7 +91,10 @@ const IMPORT =
 
 describe('createDb, createAuthDb and issueTenantContext', () => {
   it('are handed on by the public entry of no package', { timeout: 60_000 }, () => {
-    const entries = globSync('{apps,packages,modules}/*/src/index.ts', { cwd: root });
+    const entries = globSync(
+      ['{apps,packages,modules}/*/src/index.ts', 'packages/identity/src/better-auth/index.ts'],
+      { cwd: root },
+    );
     expect(entries.length).toBeGreaterThan(15);
     // Its main entry included: it has a list of its own in packages/db/test/exports.test.ts.
     expect(handedOn(entries.map((file) => join(root, file)))).toEqual([]);

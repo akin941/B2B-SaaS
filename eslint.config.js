@@ -277,7 +277,6 @@ const noConsole = {
     // Commands that print their result by design, one by one.
     'apps/server/src/list-routes.ts',
     'packages/db/src/migrate/cli.ts',
-    'packages/testing/src/seed-cli.ts',
   ],
   rules: { 'no-console': 'error' },
 };

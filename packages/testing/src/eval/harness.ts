@@ -5,19 +5,19 @@ import {
   startFakeExternalService,
   type ExternalEndpoint,
   type ExternalFault,
-} from './fake-external-service.js';
-import { startFakeModel } from './fake-model.js';
-import { toJson } from './json.js';
-import type { ModelScript } from './model-script.js';
+} from './fake-external-service.ts';
+import { startFakeModel } from './fake-model.ts';
+import { toJson } from './json.ts';
+import type { ModelScript } from './model-script.ts';
 import {
   TENANT_KEYS,
   type RecordedError,
   type RecordedEvent,
   type RecordedToolCall,
   type RunRecord,
-} from './run-record.js';
-import { priceSpend } from './spend-ledger.js';
-import type { WorldState } from './state.js';
+} from './run-record.ts';
+import { priceSpend } from './spend-ledger.ts';
+import type { WorldState } from './state.ts';
 
 export interface TrialRecorder {
   event(type: string, data?: unknown): void;

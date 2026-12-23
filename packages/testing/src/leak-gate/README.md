@@ -85,6 +85,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 `{ kind: 'library-schema', schema, reason, tables, sequences }`: tablolarını bir kütüphanenin oluşturup adlandırdığı şema (ör. tarihli partition'lar). Tenant tablo kuralları uygulanmaz; karşılığında:
 
 - `tables` şemadaki **her** tablo ve view'da, `sequences` her sequence'ta (yalnız `USAGE`) iki rolün tam yetkisidir; partition hiç yetki taşımayabilir (satırlara parent üzerinden erişilir). Şema `USAGE`'ı yalnız listede yetkisi olan rolde bulunur;
+- tablolar biliniyorsa `tables` bunun yerine **kapalı listedir**: her tablo adıyla, kendi yetkisiyle (sütun yetkisi dahil) ve tam policy'leriyle yazılır (`auth`). O zaman listede olmayan tablo veya view, eksik tablo, kapalı veya zorlanmamış RLS ve farklı policy ihlaldir;
 - `PUBLIC`'e yetki yoktur, `SECURITY DEFINER` fonksiyon yoktur, her nesne `app_owner`'ındır, hiçbir view başka bir uygulama şemasını okumaz;
 - hiçbir tabloda `tenant_id` sütunu yoktur; şema sınırını geçen FK veya partition yoktur;
 - `app`, `public`, `migrations` ve sistem şemaları için yazılamaz; `app` kurallarının hiçbiri gevşemez.

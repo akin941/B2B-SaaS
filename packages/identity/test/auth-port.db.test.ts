@@ -1,4 +1,5 @@
 /** Better Auth behind the port: the contract, and what only this adapter can get wrong. */
+import { recordPlatformAudit } from '@aibos/audit';
 import { Secret } from '@aibos/config';
 import { newId, TenantId, type UserId } from '@aibos/contracts';
 import { NestedTenantTxError } from '@aibos/db';
@@ -179,7 +180,14 @@ describe('Better Auth behind the port', () => {
 
   it('still knows a person without an active membership', async () => {
     const { user, email, password } = await person();
-    const tenant = await provisionTenant(database.db, {
+    const audit = {
+      record: (entry: Parameters<typeof recordPlatformAudit>[1]) =>
+        database.auth.withAuthTx((tx) => recordPlatformAudit(tx, entry)),
+      lost: (error: unknown) => {
+        throw error;
+      },
+    };
+    const tenant = await provisionTenant(database.db, audit, {
       ...{ slug: `t-${newId()}`, name: 'A', locale: 'en', baseCurrency: 'EUR' },
     });
     const context = issueTenantContext(database.db, {

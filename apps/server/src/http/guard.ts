@@ -13,12 +13,24 @@ import type {
 import type { RouteDefinition } from '@aibos/registry';
 import { z } from 'zod';
 import { isRetryable } from './errors.ts';
-import { errorFields, type Log } from './log.ts';
+import { errorFields, type Log } from '../logging.ts';
 
 export interface GuardPorts {
   readonly sessions: SessionResolver;
   readonly tenants: TenantContextResolver;
   readonly policy: PolicyPort;
+}
+
+/** A refusal of somebody who has a tenant context: the server records it in that tenant's audit. */
+export class Denial extends AppError {
+  readonly ctx: TenantContext;
+  readonly permission: string;
+
+  constructor(ctx: TenantContext, permission: string) {
+    super('FORBIDDEN');
+    this.ctx = ctx;
+    this.permission = permission;
+  }
 }
 
 export type Grant =
@@ -74,9 +86,16 @@ export async function authorize(
   if (ctx === null) throw new AppError('FORBIDDEN');
 
   const { permission } = access;
-  const allowed = await ask('policy', 'FORBIDDEN', async () => {
-    return Decision.parse(await ports.policy.authorize({ ctx, permission })).allowed;
-  });
-  if (!allowed) throw new AppError('FORBIDDEN');
+  let allowed: boolean;
+  try {
+    allowed = await ask('policy', 'FORBIDDEN', async () => {
+      return Decision.parse(await ports.policy.authorize({ ctx, permission })).allowed;
+    });
+  } catch (error) {
+    // A policy that fails refuses as well; one that asks for a retry has not refused.
+    if (error instanceof AppError) throw new Denial(ctx, permission);
+    throw error;
+  }
+  if (!allowed) throw new Denial(ctx, permission);
   return { kind: 'tenant', ctx };
 }

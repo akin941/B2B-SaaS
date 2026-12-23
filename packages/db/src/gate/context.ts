@@ -63,7 +63,7 @@ export function assertIssued(db: Db, context: unknown): asserts context is Tenan
   if (owner !== db) throw new TenantContextError('The tenant context was issued for another Db');
 }
 
-/** What `app.actor_id` is set to. Information only: no policy reads it. */
+/** What `app.actor_id` is set to. The database writes it into the audit events of the transaction. */
 export function actorId(actor: Actor): string {
   switch (actor.type) {
     case 'human':

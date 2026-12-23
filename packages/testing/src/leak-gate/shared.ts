@@ -23,8 +23,10 @@ import {
   type RunWith,
 } from './bench.ts';
 import {
+  appendOnlyFactories,
   globalFactories,
   preLoginFactories,
+  type AppendOnlyFactory,
   type GlobalFactory,
   type Hands,
   type PreLoginFactory,
@@ -217,6 +219,7 @@ export interface SharedOptions {
   tables: readonly TableRef[];
   globals: readonly GlobalTableRef[];
   globalFactories?: typeof globalFactories;
+  appendOnlyFactories?: typeof appendOnlyFactories;
   preLoginFactories?: typeof preLoginFactories;
   /** Judge this table alone. */
   only?: string;
@@ -274,10 +277,105 @@ async function eachShared<Ref extends Pick<TableRef, 'schema' | 'name'>>(
   return { checked, findings };
 }
 
+/** A global table that nobody reads: `app_auth` adds rows, and no role does anything else. */
+const insertOnly = ({ privileges }: GlobalTableRef): boolean =>
+  privileges.app_runtime.length === 0 &&
+  privileges.app_auth.length > 0 &&
+  privileges.app_auth.every((privilege) => privilege.startsWith('INSERT'));
+
+type Run = (work: (tx: Tx) => ReturnType<Tx['query']>) => ReturnType<Tx['query']>;
+
+/** `app_auth` gets a row in and nothing back; no other statement of any role does anything. */
+async function tryAppendOnly(
+  subject: Subject,
+  factory: AppendOnlyFactory,
+  { runtime, person, owner }: SharedOptions,
+): Promise<void> {
+  const insert = () => {
+    const row = factory.values();
+    const columns = Object.keys(row);
+    const places = columns.map((_, i) => `$${String(i + 1)}`).join(', ');
+    const into = `INSERT INTO $table (${columns.map(quote).join(', ')}) VALUES (${places})`;
+    return { text: subject.sql(into), values: Object.values(row), key: quote(columns[0] ?? '') };
+  };
+  const [reader] = pair();
+  const tried = async (
+    who: string,
+    run: Run,
+    text: string,
+    accepted: number | Refusal,
+    values: unknown[] = [],
+  ) => {
+    const outcome = await outcomeOf(run((tx) => tx.query(text, values)));
+    subject.judge(who, text, outcome, accepted);
+  };
+  const asTenant: Run = (work) => runtime.runAs(reader, work);
+  const nobody: Run = (work) => person.runWith(null, work);
+  const aPerson: Run = (work) => person.runAs(reader, work);
+  for (const run of [nobody, aPerson]) {
+    const { text, values } = insert();
+    await tried('app_auth', run, text, 1, values);
+  }
+  const { key } = insert();
+  const read = subject.sql(`SELECT ${key} FROM $table`);
+  const refused = async (text: string, values: unknown[] = []) => {
+    await tried('app_runtime', asTenant, text, 'denied', values);
+    await tried('app_auth', nobody, text, 'denied', values);
+    await tried('app_auth', aPerson, text, 'denied', values);
+  };
+  for (const text of [read, `${read} FOR UPDATE`, subject.sql('DELETE FROM $table')]) {
+    await refused(text);
+  }
+  // Column by column, because each can be granted on its own; a value that is given needs no SELECT.
+  for (const [column, value] of Object.entries(factory.values())) {
+    await refused(subject.sql(`UPDATE $table SET ${quote(column)} = $1`), [value]);
+  }
+  const truncate = subject.sql('TRUNCATE $table');
+  await tried('app_runtime', (work) => runtime.runWith(reader, work), truncate, 'denied');
+  await tried('app_auth', nobody, truncate, 'denied');
+  const own = insert();
+  await tried('app_runtime', asTenant, own.text, 'denied', own.values);
+  const back = insert();
+  const returning = `${back.text} RETURNING ${back.key}`;
+  await tried('app_auth', nobody, returning, 'denied', back.values);
+  // There are rows by now; only `FORCE` keeps them from the owner.
+  await tried('app_owner', (work) => owner(reader, work), read, 0);
+}
+
+async function runAppendOnly(options: SharedOptions): Promise<BehaviourResult> {
+  const { only } = options;
+  const factories = options.appendOnlyFactories ?? appendOnlyFactories;
+  const tables = options.globals.filter(insertOnly);
+  const findings: Finding[] = [];
+  const checked: string[] = [];
+  const add = (check: Check, table: string, detail: string) => {
+    findings.push({ check, table, kind: 'violation', detail: `${detail} (append-only)` });
+  };
+  const names = tables.map(tableName);
+  for (const name of factories.keys()) {
+    if (!names.includes(name)) add('stale-factory', name, 'a factory for no such table');
+  }
+  for (const ref of tables) {
+    const name = tableName(ref);
+    if (only !== undefined && only !== name) continue;
+    const factory = factories.get(name);
+    if (!factory) {
+      add('missing-factory', name, 'no factory says what a row of it is');
+      continue;
+    }
+    const subject = new Subject(ref, '*', 'global-access');
+    await tryAppendOnly(subject, factory, options);
+    findings.push(...subject.findings);
+    checked.push(name);
+  }
+  return { checked, findings };
+}
+
 /**
  * The global tables: `app_runtime` sees the share of its tenant and writes nothing, `app_auth` sees
  * every row and removes none, `app_owner` is held back by `FORCE`. One that no role may use, as the
- * migration journal, is only shown to be refused.
+ * migration journal, is only shown to be refused; one that `app_auth` only adds to, as the platform
+ * audit, is shown to take its rows and give none back.
  */
 export async function runGlobalBehaviour(options: SharedOptions): Promise<BehaviourResult> {
   const { globals, runtime, person, owner, only } = options;
@@ -285,7 +383,7 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
     privileges.app_runtime.length > 0 || privileges.app_auth.length > 0;
   const result = await eachShared(
     options,
-    globals.filter(used),
+    globals.filter((ref) => used(ref) && !insertOnly(ref)),
     options.globalFactories ?? globalFactories,
     'global-access',
     async (subject, { privileges }, { visible, all }, tenants, { change }) => {
@@ -320,6 +418,9 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
       subject.judge('app_owner', text, forced, 0);
     },
   );
+  const added = await runAppendOnly(options);
+  result.findings.push(...added.findings);
+  result.checked.push(...added.checked);
   for (const ref of globals.filter((each) => !used(each))) {
     const name = tableName(ref);
     if (only !== undefined && only !== name) continue;

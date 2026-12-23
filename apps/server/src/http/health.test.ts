@@ -3,7 +3,7 @@ import type { Db } from '@aibos/db';
 import { DbCheckError } from '@aibos/db/bootstrap';
 import { describe, expect, it, vi } from 'vitest';
 import { healthRoutes } from './health.ts';
-import type { Log, LogEntry } from './log.ts';
+import type { Log, LogEntry } from '../logging.ts';
 import { buildServer } from './server.ts';
 
 function serving(ping: () => Promise<void>, timeoutMs?: number, log: Log = () => undefined) {

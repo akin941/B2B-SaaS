@@ -6,8 +6,8 @@ import { createDb } from '@aibos/db/bootstrap';
 import { authSettings, type SessionResolver, type TenantContextResolver } from '@aibos/identity';
 import type { RouteDefinition } from '@aibos/registry';
 import { ApiEnv } from './config.ts';
-import { stderrLog } from './http/log.ts';
 import type { GuardPorts } from './http/guard.ts';
+import { stderrLog, type Log } from './logging.ts';
 import { buildServer, handlerTimeoutMs, shutdownLimitMs, type HttpConfig } from './http/server.ts';
 import {
   collectRoutes,
@@ -30,6 +30,8 @@ export interface Api {
 }
 
 export interface ApiOptions {
+  /** Where the server writes; standard error unless a test says otherwise. */
+  readonly log?: Log;
   readonly routes?: (dependencies: RouteDependencies) => readonly RouteDefinition[];
   /** Who is calling. Until A1-04b: nobody, so only public routes answer. */
   readonly ports?: (db: Db) => Partial<Pick<GuardPorts, 'sessions' | 'tenants' | 'policy'>>;
@@ -43,6 +45,7 @@ export async function startApi(
     options.routes ??
     ((dependencies: RouteDependencies) => collectRoutes(routePackages(dependencies)));
   const config = loadConfig(ApiEnv, env);
+  const log = options.log ?? stderrLog;
   // Checked before anything is opened; what they are for comes with the port (A1-04b).
   authSettings(config);
   const http: HttpConfig = {
@@ -66,13 +69,13 @@ export async function startApi(
   });
   try {
     const server = buildServer({
-      routes: routesOf({ ping: () => db.ping(), log: stderrLog }),
+      routes: routesOf({ ping: () => db.ping(), log }),
       ports: {
         sessions: noSessions,
         tenants: noTenants,
         policy,
         db,
-        log: stderrLog,
+        log,
         ...options.ports?.(db),
       },
       config: http,

@@ -117,6 +117,15 @@ export interface Routine {
   sha256: string | null;
 }
 
+export interface Trigger {
+  key: string;
+  definition: string;
+  /** `O`: fires in an ordinary session. */
+  enabled: string;
+  /** Of the definition of its function. */
+  sha256: string;
+}
+
 export interface Grant {
   object: string;
   /** Set for a grant on a schema itself. */
@@ -292,7 +301,9 @@ const QUERIES = {
     WHERE ${USER_SCHEMA} AND c.relkind IN ('v', 'm') AND s.oid <> n.oid
       AND s.nspname !~ '^pg_' AND s.nspname <> 'information_schema'`,
   triggers: `
-    SELECT format('%I.%I.%I', n.nspname, c.relname, g.tgname) AS key
+    SELECT format('%I.%I.%I', n.nspname, c.relname, g.tgname) AS key,
+           pg_get_triggerdef(g.oid) AS definition, g.tgenabled::text AS enabled,
+           encode(sha256(convert_to(pg_get_functiondef(g.tgfoid), 'UTF8')), 'hex') AS sha256
     FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace WHERE ${USER_SCHEMA} AND NOT g.tgisinternal`,
   rules: `
@@ -478,7 +489,7 @@ async function readCatalog(client: CatalogClient) {
     functions: await read<Routine>(QUERIES.functions),
     types: await read<{ schema: string; key: string; owner: string }>(QUERIES.types),
     viewSources: await read<{ key: string; schema: string; source: string }>(QUERIES.viewSources),
-    triggers: await read<{ key: string }>(QUERIES.triggers),
+    triggers: await read<Trigger>(QUERIES.triggers),
     rules: await read<{ key: string }>(QUERIES.rules),
     grants: await read<Grant>(QUERIES.grants),
     forbidden: await read<{ role: string; privilege: string; object: string }>(

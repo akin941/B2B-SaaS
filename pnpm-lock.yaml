@@ -495,7 +495,7 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
-  poc/poc-1:
+  poc/runtime-d1:
     dependencies:
       '@ai-sdk/anthropic':
         specifier: 4.0.123

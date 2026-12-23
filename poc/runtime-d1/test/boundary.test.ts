@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
-const PACKAGE = resolve(ROOT, 'poc/poc-1');
+const PACKAGE = resolve(ROOT, 'poc/runtime-d1');
 const ENTRY = resolve(PACKAGE, 'src/index.ts');
 const SDK = /^(ai|@ai-sdk\/.+)(\/|$)/;
 
@@ -68,14 +68,14 @@ describe('the SDK stays in this package', () => {
   it('nothing else in the workspace imports or declares it', () => {
     const files = ['apps', 'packages', 'modules', 'poc', 'scripts']
       .flatMap(sources)
-      .filter((file) => !file.startsWith('poc/poc-1/'));
+      .filter((file) => !file.startsWith('poc/runtime-d1/'));
     expect(files.length).toBeGreaterThan(100);
     expect(
       files.flatMap((file) => importsOfSdk(file, readFileSync(resolve(ROOT, file), 'utf8'))),
     ).toEqual([]);
     const manifests = ['apps', 'packages', 'modules', 'poc'].flatMap((top) =>
       readdirSync(resolve(ROOT, top), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name !== 'poc-1')
+        .filter((entry) => entry.isDirectory() && entry.name !== 'runtime-d1')
         .map((entry) => `${top}/${entry.name}/package.json`),
     );
     for (const manifest of ['package.json', ...manifests]) {

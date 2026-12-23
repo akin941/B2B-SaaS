@@ -93,10 +93,10 @@ export async function loadAccess(
     .select(['poc.role_profile.key', 'poc.role_assignment.org_node_id'])
     .where('poc.role_assignment.membership_id', '=', membershipId);
   const assignments = await (lock ? roleQuery.forShare() : roleQuery).execute();
+  // The tree decides the scopes: with `lock` it cannot be rearranged before the end either.
+  const nodeQuery = poc.selectFrom('poc.org_node').select(['id', 'parent_id', 'type']);
   const nodes = new Map(
-    (await poc.selectFrom('poc.org_node').select(['id', 'parent_id', 'type']).execute()).map(
-      (node) => [node.id, node],
-    ),
+    (await (lock ? nodeQuery.forShare() : nodeQuery).execute()).map((node) => [node.id, node]),
   );
 
   const within = (nodeId: string, root: string): boolean => {

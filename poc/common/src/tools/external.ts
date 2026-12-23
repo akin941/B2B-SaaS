@@ -12,6 +12,7 @@ export interface ExternalConfig {
 
 export type Delivery =
   | { readonly known: 'done'; readonly result: unknown }
+  /** A definite refusal of this request. It says nothing about an earlier one. */
   | { readonly known: 'refused' }
   | { readonly known: 'nothing' };
 
@@ -19,17 +20,26 @@ export type Delivery =
 export const ATTEMPTS = 3;
 export const DEFAULT_TIMEOUT_MS = 10_000;
 
-async function post(
+/**
+ * The statuses with which a service says that it did not act. A request that timed out, met a
+ * conflict or was told to come later (408, 409, 425, 429), a server error and whatever is not
+ * listed prove nothing.
+ */
+const REFUSALS: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 410, 413, 415, 422]);
+
+/** One request, abandoned after `deadlineMs`. */
+export async function post(
   config: ExternalConfig,
   endpoint: ExternalEndpoint,
   key: string,
   message: Message,
+  deadlineMs: number,
 ): Promise<Delivery> {
   try {
     const response = await fetch(`${config.url}/${endpoint}/reminders`, {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(deadlineMs),
       headers: {
         'content-type': 'application/json',
         ...(endpoint === 'idempotent' ? { 'idempotency-key': key } : {}),
@@ -40,8 +50,7 @@ async function post(
       }),
     });
     if (response.ok) return { known: 'done', result: await response.json() };
-    // A server error does not prove that nothing happened.
-    return { known: response.status < 500 ? 'refused' : 'nothing' };
+    return { known: REFUSALS.has(response.status) ? 'refused' : 'nothing' };
   } catch {
     return { known: 'nothing' };
   }
@@ -66,32 +75,4 @@ export async function lookUp(
   } catch {
     return null;
   }
-}
-
-/**
- * One delivery of a stored intent. An idempotent endpoint is asked again with the same key; a
- * queryable one is asked what happened and never sent to twice here, because a request that is
- * still under way can land after the look-up; an unsafe one gets one try.
- */
-export async function deliver(
-  config: ExternalConfig,
-  endpoint: ExternalEndpoint,
-  key: string,
-  message: Message,
-): Promise<Delivery> {
-  let outcome = await post(config, endpoint, key, message);
-  if (endpoint === 'idempotent') {
-    let lost = false;
-    for (let attempt = 1; outcome.known === 'nothing' && attempt < ATTEMPTS; attempt++) {
-      lost = true;
-      outcome = await post(config, endpoint, key, message);
-    }
-    // After a lost answer, a refusal says nothing about the first send.
-    if (lost && outcome.known === 'refused') return { known: 'nothing' };
-  }
-  if (endpoint === 'queryable' && outcome.known === 'nothing') {
-    const seen = await lookUp(config, key);
-    if (seen?.found === true) return { known: 'done', result: seen.result };
-  }
-  return outcome;
 }

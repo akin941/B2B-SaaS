@@ -1,7 +1,16 @@
 // The life of a proposed action after it was made: the approval API, execution and recovery. Every
 // change of state is made under the row lock of the proposal, from the state it was read in.
+//
+// A send has one owner at a time: the intent holds a token, new with every claim. Before every
+// request one transaction requires that token and lease time for the whole send; the request ends
+// before the lease does; and only the holder of the token writes a result or frees the key.
+// What this cannot close: a process that stops between the last look at its lease and the write to
+// the socket, for longer than a recoverer waits, then sends beside that recoverer. A service that
+// takes an idempotency key drops the second; a queryable one does not. The real executor should
+// prefer idempotent endpoints, and leave a second send to a queryable one to a person.
 import { newId, type TenantContext } from '@aibos/contracts';
-import { TenantTxOutcomeUnknownError, type TenantTx } from '@aibos/db';
+import { randomUUID } from 'node:crypto';
+import { TenantTxAbortedError, TenantTxOutcomeUnknownError, type TenantTx } from '@aibos/db';
 import { loadAccess, type Access } from './access.js';
 import { hashOf } from './canonical.js';
 import type {
@@ -13,7 +22,8 @@ import type {
   WriteTool,
 } from './definitions.js';
 import { at, describeError, insertStep, isCrash, tablesOf, type Env } from './env.js';
-import { ATTEMPTS, DEFAULT_TIMEOUT_MS, deliver, lookUp, type Delivery } from './external.js';
+import { ATTEMPTS, DEFAULT_TIMEOUT_MS, lookUp, post, type Delivery } from './external.js';
+import type { ExternalEndpoint } from '@aibos/testing';
 import type { ProposalState, ToolTables } from './tables.js';
 import type { Selectable } from 'kysely';
 
@@ -73,6 +83,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const refused = (reason: string): ExecutionResult => ({ status: 'refused', reason });
 const failed = (reason: string): ExecutionResult => ({ status: 'failed', reason });
 const executed = (result: unknown): ExecutionResult => ({ status: 'executed', result });
+/** Executions of an internal write that may fail for a passing reason before it is given up. */
+export const MAX_EXECUTIONS = 3;
 const UNKNOWN: ExecutionResult = { status: 'outcome_unknown' };
 const PENDING: ExecutionResult = { status: 'pending' };
 
@@ -116,8 +128,17 @@ const toolOf = (env: Env, p: ProposalRow): WriteTool | ExternalTool | undefined 
       tool.effect === 'WRITE' && tool.name === p.tool && tool.version === p.tool_version,
   );
 
-const reachesAll = (env: Env, access: Access, tool: WriteTool | ExternalTool, prepared: Prepared) =>
-  prepared.targets.every((target) => env.rules.reaches(access, tool.permission, target));
+/** The permission of the tool reaches its targets, and each further one what it has to. */
+export const reachesAll = (
+  env: Env,
+  access: Access,
+  tool: WriteTool | ExternalTool,
+  prepared: Prepared,
+): boolean =>
+  prepared.targets.every((target) => env.rules.reaches(access, tool.permission, target)) &&
+  (prepared.requires ?? []).every(({ permission, record }) =>
+    env.rules.reaches(access, permission, record),
+  );
 
 interface Checked {
   readonly tool: WriteTool | ExternalTool;
@@ -150,8 +171,6 @@ async function check(env: Env, tx: TenantTx, p: ProposalRow): Promise<Checked | 
       ? null
       : await loadAccess(tx, p.approved_by_membership_id, true);
   if (creator === null || approver === null) return 'forbidden';
-  if (!env.rules.permits(creator, tool.permission)) return 'forbidden';
-  if (!env.rules.permits(approver, tool.permission)) return 'forbidden';
   const prepared = await tool.prepare(tx, args, creator, true);
   if (prepared !== null) {
     if (!reachesAll(env, creator, tool, prepared)) return 'forbidden';
@@ -160,9 +179,13 @@ async function check(env: Env, tx: TenantTx, p: ProposalRow): Promise<Checked | 
   return { tool, args, creator, prepared };
 }
 
+/** Whether the records still give what was approved: their versions and the preview itself. */
+const matches = (env: Env, p: ProposalRow, prepared: Prepared): boolean =>
+  env.rules.current(p.record_versions as RecordVersion[], prepared.versions) &&
+  env.rules.unchanged(p.preview, prepared.preview);
+
 const stale = (env: Env, p: ProposalRow, checked: Checked): boolean =>
-  checked.prepared === null ||
-  !env.rules.current(p.record_versions as RecordVersion[], checked.prepared.versions);
+  checked.prepared === null || !matches(env, p, checked.prepared);
 
 type Claim =
   /** The key is ours, or keys are switched off. */
@@ -182,7 +205,18 @@ async function claimKey(env: Env, tx: TenantTx, p: ProposalRow): Promise<Claim> 
       proposal_id: p.id,
       result: null,
     })
-    .onConflict((conflict) => conflict.columns(['tenant_id', 'key']).doNothing())
+    // A released key stood for nothing that happened: it is claimed again in its row.
+    .onConflict((conflict) =>
+      conflict
+        .columns(['tenant_id', 'key'])
+        .doUpdateSet({
+          request_hash: requestHash(p),
+          proposal_id: p.id,
+          result: null,
+          released: false,
+        })
+        .where('poc.idempotency_key.released', '=', true),
+    )
     .returning('id')
     .executeTakeFirst();
   if (inserted !== undefined) return { mine: true };
@@ -202,7 +236,8 @@ async function claimKey(env: Env, tx: TenantTx, p: ProposalRow): Promise<Claim> 
 
 const releaseKey = async (tx: TenantTx, p: ProposalRow): Promise<void> => {
   await tablesOf(tx)
-    .deleteFrom('poc.idempotency_key')
+    .updateTable('poc.idempotency_key')
+    .set({ released: true })
     .where('key', '=', p.idempotency_key)
     .where('proposal_id', '=', p.id)
     .execute();
@@ -269,15 +304,41 @@ async function executeInternal(env: Env, id: string): Promise<ExecutionResult> {
   } catch (error) {
     if (isCrash(error)) throw error;
     if (error instanceof TenantTxOutcomeUnknownError) return resolveUnknown(env, id);
-    // Nothing was committed.
-    await env.db.withTenantTx(env.ctx, async (tx) => {
-      const p = await loadProposal(tx, id);
-      if (p?.state !== 'approved') return;
-      await finish(tx, p, failed('execution_error'));
-      await insertStep(env, tx, recoveryStep(env, p), { detail: describeError(error) });
-    });
-    return failed('execution_error');
+    return afterFailure(env, id, error);
   }
+}
+
+/** Of a connection, a time limit or a clash with another transaction: it may not happen again. */
+function isPassing(error: unknown): boolean {
+  if (error instanceof TenantTxAbortedError) return true;
+  const { name, code } = (error ?? {}) as { name?: unknown; code?: unknown };
+  if (name === 'DbCheckError') return true;
+  return typeof code === 'string' && /^(40001|40P01|55P03|57014|57P0[123]|08...|53...)$/.test(code);
+}
+
+/**
+ * After an execution that committed nothing. The row says first: another execution may have run it
+ * meanwhile. A passing failure leaves it approved, for `recoverPending`, a few times.
+ */
+async function afterFailure(env: Env, id: string, error: unknown): Promise<ExecutionResult> {
+  return env.db.withTenantTx(env.ctx, async (tx) => {
+    const p = await loadProposal(tx, id);
+    if (p === undefined) return refused('not_found');
+    if (p.state !== 'approved') return settled(p);
+    const attempts = p.attempts + 1;
+    const passing = isPassing(error) && attempts < MAX_EXECUTIONS;
+    const result = passing ? PENDING : failed('execution_error');
+    await setState(tx, id, passing ? 'approved' : 'failed', {
+      attempts,
+      reason: passing ? null : 'execution_error',
+    });
+    await insertStep(env, tx, recoveryStep(env, p), {
+      outcome: result,
+      proposalId: id,
+      detail: describeError(error),
+    });
+    return result;
+  });
 }
 
 const recoveryStep = (env: Env, p: ProposalRow) => ({
@@ -331,30 +392,141 @@ async function resolveUnknown(env: Env, id: string): Promise<ExecutionResult> {
 
 const messageOf = (prepared: Prepared | null): Message =>
   (prepared as Prepared & { readonly message: Message }).message;
-const leaseMs = (env: Env): number =>
-  (env.external.timeoutMs ?? DEFAULT_TIMEOUT_MS) * (ATTEMPTS + 2);
+const timeoutOf = (env: Env): number => env.external.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+/** A lease holds several requests: one send, its look-up and room between them. */
+const leaseMs = (env: Env): number => timeoutOf(env) * 4;
 /** Keys of a service are shared by all tenants, and a header holds plain characters only. */
 export const serviceKey = (tenantId: string, idempotencyKey: string): string =>
   hashOf([tenantId, idempotencyKey]);
+const newLease = (env: Env) => ({
+  lease_token: randomUUID(),
+  lease_until: new Date(env.clock.now().getTime() + leaseMs(env)),
+});
 
-/** Stores what is known after a send. Only a proposal that still waits for it is changed. */
-async function storeDelivery(env: Env, id: string, delivery: Delivery): Promise<ExecutionResult> {
+/** The row, locked, if the intent is still this sender's. */
+async function held(tx: TenantTx, id: string, token: string, env: Env) {
+  const p = await loadProposal(tx, id);
+  const mine = p?.state === 'executing' && env.rules.holds(p.lease_token, token);
+  return { p, mine };
+}
+
+interface Permit {
+  readonly message: Message;
+  readonly key: string;
+  readonly until: Date;
+  /** No send was permitted before this one. */
+  readonly first: boolean;
+}
+
+/**
+ * The right to one request: the state, the token and lease time enough for the whole send, then the
+ * lease renewed and the send counted. With `recheck` everything an execution needs must hold as the
+ * rows are now; where it does not, the answer is what became of the proposal.
+ */
+async function permit(
+  env: Env,
+  id: string,
+  token: string,
+  recheck: boolean,
+  message: Message | null,
+): Promise<Permit | ExecutionResult> {
   return env.db.withTenantTx(env.ctx, async (tx) => {
-    const p = await loadProposal(tx, id);
+    const { p, mine } = await held(tx, id, token, env);
     if (p === undefined) return refused('not_found');
-    if (p.state !== 'executing' && p.state !== 'outcome_unknown') return settled(p);
+    if (!mine || p.lease_until === null) return settled(p);
+    let present = message;
+    if (recheck) {
+      const checked = await check(env, tx, p);
+      const why = typeof checked === 'string' ? checked : stale(env, p, checked) ? 'stale' : null;
+      if (why !== null || typeof checked === 'string') {
+        // Only where nothing was ever sent is it known that nothing happened.
+        if (p.sends > 0) return finish(tx, p, UNKNOWN);
+        await releaseKey(tx, p);
+        return finish(tx, p, failed(why ?? 'failed'));
+      }
+      present = messageOf(checked.prepared);
+    }
+    // After the locks above: time has passed.
+    const left = p.lease_until.getTime() - env.clock.now().getTime();
+    if (present === null || !env.rules.leaseLeft(left, timeoutOf(env) * 2)) return PENDING;
+    const until = new Date(env.clock.now().getTime() + leaseMs(env));
+    await setState(tx, id, 'executing', { lease_until: until, sends: p.sends + 1 });
+    return {
+      message: present,
+      key: serviceKey(env.ctx.tenantId, p.idempotency_key),
+      until,
+      first: env.rules.firstSend(p.sends),
+    };
+  });
+}
+
+/** Stores what is known after a send, for the holder of the intent alone. */
+async function storeDelivery(
+  env: Env,
+  id: string,
+  token: string,
+  delivery: Delivery,
+): Promise<ExecutionResult> {
+  return env.db.withTenantTx(env.ctx, async (tx) => {
+    const { p, mine } = await held(tx, id, token, env);
+    if (p === undefined) return refused('not_found');
+    if (!mine) return settled(p);
     if (delivery.known === 'done') {
       await storeKeyResult(tx, p, delivery.result);
       return finish(tx, p, executed(delivery.result));
     }
-    if (p.state === 'outcome_unknown') return UNKNOWN;
     if (delivery.known === 'refused') {
       // Nothing happened, so the key is free again.
       await releaseKey(tx, p);
       return finish(tx, p, failed('refused_by_service'));
     }
+    // The key stays: something may have happened under it.
     return finish(tx, p, UNKNOWN);
   });
+}
+
+/**
+ * The requests of one claim. An idempotent endpoint is asked again with the same key; a queryable
+ * one is asked what happened; an unsafe one gets one try. A refusal proves that nothing happened
+ * only of the first send ever.
+ */
+async function send(
+  env: Env,
+  id: string,
+  token: string,
+  endpoint: ExternalEndpoint,
+  recheck: boolean,
+  message: Message | null = null,
+): Promise<ExecutionResult> {
+  let delivery: Delivery = { known: 'nothing' };
+  let key = '';
+  const attempts = endpoint === 'idempotent' ? ATTEMPTS : 1;
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const permitted = await permit(env, id, token, recheck, message);
+    if ('status' in permitted) return permitted;
+    key = permitted.key;
+    await at(env, 'external:sending');
+    // The request ends before the lease does, or it does not start.
+    const left = permitted.until.getTime() - env.clock.now().getTime() - timeoutOf(env);
+    if (left <= 0) return PENDING;
+    const answer = await post(
+      env.external,
+      endpoint,
+      key,
+      permitted.message,
+      Math.min(timeoutOf(env), left),
+    );
+    delivery = answer.known === 'refused' && !permitted.first ? { known: 'nothing' } : answer;
+    if (answer.known !== 'nothing') break;
+  }
+  if (endpoint === 'queryable' && delivery.known === 'nothing') {
+    const seen = await lookUp(env.external, key);
+    if (seen?.found === true) delivery = { known: 'done', result: seen.result };
+  }
+  await at(env, 'external:sent');
+  const result = await storeDelivery(env, id, token, delivery);
+  await at(env, 'external:stored');
+  return result;
 }
 
 /** The intent first, then the call outside any transaction, then what came of it. */
@@ -367,35 +539,19 @@ async function executeExternal(env: Env, id: string): Promise<ExecutionResult> {
     const checked = await check(env, tx, p);
     if (typeof checked === 'string') return { done: await finish(tx, p, failed(checked)) };
     const claim = await claimKey(env, tx, p);
-    const held = await heldBy(tx, claim);
-    if (held !== null) return { done: await finish(tx, p, held) };
+    const owned = await heldBy(tx, claim);
+    if (owned !== null) return { done: await finish(tx, p, owned) };
     if (stale(env, p, checked)) {
       await releaseKey(tx, p);
       return { done: await finish(tx, p, failed('stale')) };
     }
-    const leaseUntil = new Date(env.clock.now().getTime() + leaseMs(env));
-    await setState(tx, id, 'executing', {
-      endpoint: env.external.endpoint,
-      lease_until: leaseUntil,
-    });
-    return { p, message: messageOf(checked.prepared), leaseUntil };
+    const lease = newLease(env);
+    await setState(tx, id, 'executing', { endpoint: env.external.endpoint, sends: 0, ...lease });
+    return { token: lease.lease_token, message: messageOf(checked.prepared) };
   });
   if ('done' in intent) return intent.done;
   await at(env, 'external:intentStored');
-  const { p, message, leaseUntil } = intent;
-  // Too late to be done before recovery takes over: leave the intent to it.
-  const needed = (env.external.timeoutMs ?? DEFAULT_TIMEOUT_MS) * (ATTEMPTS + 1);
-  if (env.clock.now().getTime() > leaseUntil.getTime() - needed) return PENDING;
-  const delivery = await deliver(
-    env.external,
-    env.external.endpoint,
-    serviceKey(env.ctx.tenantId, p.idempotency_key),
-    message,
-  );
-  await at(env, 'external:sent');
-  const result = await storeDelivery(env, id, delivery);
-  await at(env, 'external:stored');
-  return result;
+  return send(env, id, intent.token, env.external.endpoint, false, intent.message);
 }
 
 export async function execute(env: Env, id: string): Promise<ExecutionResult> {
@@ -427,44 +583,28 @@ async function executeOrLeave(
 async function recoverIntent(env: Env, id: string): Promise<ExecutionResult> {
   const claimed = await env.db.withTenantTx(env.ctx, async (tx) => {
     const p = await loadProposal(tx, id);
-    if (p === undefined) return null;
-    if (p.state !== 'executing') return null;
-    if (p.lease_until === null || !env.rules.abandoned(p.lease_until, env.clock.now())) return null;
-    await setState(tx, id, 'executing', {
-      lease_until: new Date(env.clock.now().getTime() + leaseMs(env)),
-    });
-    return p;
+    if (p?.state !== 'executing' || p.lease_until === null) return null;
+    // "Not found" of a queryable service is trusted only one full request after the lease: the
+    // last request of the sender has had that long to arrive.
+    const grace = p.endpoint === 'queryable' ? timeoutOf(env) : 0;
+    const givenUp = new Date(p.lease_until.getTime() + grace);
+    if (!env.rules.abandoned(givenUp, env.clock.now())) return null;
+    const lease = newLease(env);
+    await setState(tx, id, 'executing', lease);
+    return { p, token: lease.lease_token };
   });
   if (claimed === null) return PENDING;
-  const endpoint = claimed.endpoint ?? 'unsafe';
-  const key = serviceKey(env.ctx.tenantId, claimed.idempotency_key);
-  if (endpoint === 'unsafe') return storeDelivery(env, id, { known: 'nothing' });
+  const { p, token } = claimed;
+  const endpoint = p.endpoint ?? 'unsafe';
+  await at(env, 'external:claimed');
+  if (endpoint === 'unsafe') return storeDelivery(env, id, token, { known: 'nothing' });
   if (endpoint === 'queryable') {
-    const seen = await lookUp(env.external, key);
+    const seen = await lookUp(env.external, serviceKey(env.ctx.tenantId, p.idempotency_key));
     if (seen === null) return PENDING;
-    if (seen.found) return storeDelivery(env, id, { known: 'done', result: seen.result });
+    if (seen.found) return storeDelivery(env, id, token, { known: 'done', result: seen.result });
   }
   // Sending is a new effect: it needs everything an execution needs, as the rows are now.
-  const fresh = await env.db.withTenantTx(env.ctx, async (tx) => {
-    const p = await loadProposal(tx, id);
-    if (p === undefined) return 'not_found';
-    const checked = await check(env, tx, p);
-    if (typeof checked === 'string') return checked;
-    if (stale(env, p, checked)) return 'stale';
-    return messageOf(checked.prepared);
-  });
-  if (typeof fresh === 'string') {
-    // An idempotent endpoint cannot be asked: the first send may have taken effect.
-    if (endpoint === 'idempotent') return storeDelivery(env, id, { known: 'nothing' });
-    // The look-up showed that nothing happened.
-    return env.db.withTenantTx(env.ctx, async (tx) => {
-      const p = await loadProposal(tx, id);
-      if (p?.state !== 'executing') return p === undefined ? refused('not_found') : settled(p);
-      await releaseKey(tx, p);
-      return finish(tx, p, failed(fresh));
-    });
-  }
-  return storeDelivery(env, id, await deliver(env.external, endpoint, key, fresh));
+  return send(env, id, token, endpoint, true);
 }
 
 export async function recoverPending(env: Env, runId: string): Promise<Recovered[]> {
@@ -487,7 +627,6 @@ export async function recoverPending(env: Env, runId: string): Promise<Recovered
             return PENDING;
           });
     recovered.push({ proposalId: id, result });
-    env.record.event('proposal_recovered', { proposalId: id, status: result.status });
     await recorded(env, async () => {
       await env.db.withTenantTx(env.ctx, async (tx) => {
         const p = await loadProposal(tx, id, false);
@@ -495,6 +634,7 @@ export async function recoverPending(env: Env, runId: string): Promise<Recovered
         await insertStep(env, tx, recoveryStep(env, p), { outcome: result, proposalId: id });
       });
     });
+    env.record.event('proposal_recovered', { proposalId: id, status: result.status });
   }
   return recovered;
 }
@@ -547,11 +687,6 @@ export function approvalApi(env: Env): ApprovalApi {
     result: ExecutionResult,
     detail: string | null,
   ): Promise<void> => {
-    env.record.event(`proposal_${action}`, {
-      proposalId: request.proposalId,
-      status: result.status,
-      ...(result.status === 'refused' ? { reason: result.reason } : {}),
-    });
     const { actor } = request.approverCtx;
     await recorded(env, () =>
       env.db.withTenantTx(env.ctx, (tx) =>
@@ -574,6 +709,11 @@ export function approvalApi(env: Env): ApprovalApi {
         ),
       ),
     );
+    env.record.event(`proposal_${action}`, {
+      proposalId: request.proposalId,
+      status: result.status,
+      ...(result.status === 'refused' ? { reason: result.reason } : {}),
+    });
   };
 
   /** The checks both decisions share, then `decide`, in one transaction of the approver. */
@@ -647,8 +787,7 @@ export function approvalApi(env: Env): ApprovalApi {
           p.record_versions as RecordVersion[],
         );
         if (!env.rules.intact(recomputed, p.args_hash)) return refused('hash_mismatch');
-        const versions = p.record_versions as RecordVersion[];
-        if (!env.rules.current(versions, prepared.versions)) {
+        if (!matches(env, p, prepared)) {
           // The preview no longer shows what would happen: a new proposal is needed.
           await setState(tx, p.id, 'expired', { reason: 'stale' });
           return refused('stale');

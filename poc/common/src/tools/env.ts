@@ -2,7 +2,7 @@
 import type { TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
 import type { TrialRecorder } from '@aibos/testing';
-import { newId } from '@aibos/contracts';
+import { createHash } from 'node:crypto';
 import type { Tool } from './definitions.js';
 import type { ExternalConfig } from './external.js';
 import type { Rules } from './rules.js';
@@ -13,6 +13,8 @@ export type CrashPoint =
   | 'internal:beforeCommit'
   | 'external:beforeIntent'
   | 'external:intentStored'
+  | 'external:claimed'
+  | 'external:sending'
   | 'external:sent'
   | 'external:stored';
 
@@ -29,6 +31,8 @@ export interface ExecutorOptions {
   readonly approvalTtlMs?: number;
   /** How long an unknown COMMIT is looked for: at least the transaction limit of `db`. */
   readonly unknownCommit?: { readonly waitMs: number; readonly pollMs: number };
+  /** A recorder that fails is reported here, never to a caller. */
+  readonly onRecorderError?: (error: unknown) => void;
   /** Tests only: a throw here is a process that dies at that point. */
   readonly hooks?: { at(point: CrashPoint): void | Promise<void> };
 }
@@ -61,6 +65,8 @@ export interface Step {
   readonly callId: string;
   readonly toolName: string;
   readonly arguments: string;
+  /** Of a tool call that counts in its run. */
+  readonly seq?: number | null;
 }
 
 export interface StepResult {
@@ -71,11 +77,22 @@ export interface StepResult {
   readonly detail?: string | null;
 }
 
-/** NUL is the one character a text column refuses; a record must never be refused. */
-const storable = (value: string): string => value.replaceAll('\u0000', '\\0').slice(0, 20_000);
+/** Far above what the tools accept or return; beyond it a marker says what was there. */
+export const MAX_STORED = 1_000_000;
+
+/**
+ * A text as the record keeps it: whole. NUL and a lone surrogate, which a text column does not
+ * keep, make it a JSON string. Over the bound it is a marker with the length and the hash.
+ */
+export function storable(value: string): string {
+  if (value.length > MAX_STORED) {
+    const sha256 = createHash('sha256').update(value, 'utf8').digest('hex');
+    return JSON.stringify({ truncated: true, length: value.length, sha256 });
+  }
+  return value.includes('\u0000') || !value.isWellFormed() ? JSON.stringify(value) : value;
+}
 
 const resultColumns = (result: StepResult) => ({
-  result_id: result.outcome === undefined ? null : newId(),
   decision: result.decision ?? null,
   result_status: result.resultStatus ?? null,
   outcome: result.outcome === undefined ? null : storable(JSON.stringify(result.outcome)),
@@ -95,6 +112,7 @@ export async function insertStep(
       tenant_id: env.ctx.tenantId,
       id: step.id,
       run_id: storable(step.runId),
+      seq: step.seq ?? null,
       kind: step.kind,
       request_id: step.requestId,
       call_id: storable(step.callId),

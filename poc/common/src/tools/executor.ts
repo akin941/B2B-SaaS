@@ -1,6 +1,7 @@
-// The one way a tool call of an agent is run. Order of one call, the first failing rule deciding:
-// cancelled, limit, known tool, arguments, permission, scope, taint, proposal or read. Whatever
-// became of it, the call is recorded.
+// The one way a tool call of an agent is run. A copy of the call is taken, it is counted and
+// recorded, and then the first failing rule decides: cancelled, run of another member, limit, call
+// id, known tool, arguments, permission, scope; after those the read, or the proposal with its
+// taint marker. Whatever became of it, the call is recorded.
 import type { ToolCall, ToolHandle, ToolOutcome } from '@aibos/ai-ports';
 import { newId } from '@aibos/contracts';
 import { TenantTxAbortedError, type TenantTx } from '@aibos/db';
@@ -21,6 +22,7 @@ import {
 import {
   approvalApi,
   proposalHash,
+  reachesAll,
   recoverPending,
   type ApprovalApi,
   type Recovered,
@@ -72,10 +74,28 @@ function asText(args: unknown): string {
 const usableId = (id: string): boolean =>
   id.length > 0 && id.length <= 200 && id.isWellFormed() && !id.includes('\u0000');
 
+/** A call as it was at entry: nothing the caller does to its object afterwards counts. */
+interface Taken {
+  readonly callId: string;
+  readonly args: unknown;
+  readonly readable: boolean;
+}
+
+function take(toolCall: unknown): Taken {
+  let callId = '';
+  try {
+    const { callId: id, args } = toolCall as ToolCall;
+    if (typeof id === 'string') callId = id;
+    return { callId, args: structuredClone(args), readable: true };
+  } catch {
+    return { callId, args: 'not serialisable', readable: false };
+  }
+}
+
 /** The run is one person's: it counts the calls and holds the taint. */
-async function countCall(env: Env, tx: TenantTx): Promise<{ calls: number; owned: boolean }> {
+async function countCall(env: Env, tx: TenantTx): Promise<number | null> {
   const { actor, tenantId } = env.ctx;
-  if (actor.type !== 'human') return { calls: 0, owned: false };
+  if (actor.type !== 'human') return null;
   const poc = tablesOf(tx);
   await poc
     .insertInto('poc.run')
@@ -90,13 +110,15 @@ async function countCall(env: Env, tx: TenantTx): Promise<{ calls: number; owned
     })
     .onConflict((conflict) => conflict.columns(['tenant_id', 'run_id']).doNothing())
     .execute();
+  // Only its owner's calls count: another member cannot use up the run.
   const run = await poc
     .updateTable('poc.run')
     .set((eb) => ({ tool_calls: eb('tool_calls', '+', 1) }))
     .where('run_id', '=', env.runId)
-    .returning(['tool_calls', 'membership_id'])
-    .executeTakeFirstOrThrow();
-  return { calls: run.tool_calls, owned: run.membership_id === actor.membershipId };
+    .where('membership_id', '=', actor.membershipId)
+    .returning('tool_calls')
+    .executeTakeFirst();
+  return run?.tool_calls ?? null;
 }
 
 /** Permission, scope, taint, then the read or the proposal: one transaction. */
@@ -105,7 +127,7 @@ async function decide(
   tx: TenantTx,
   tool: Tool,
   args: unknown,
-  call: ToolCall,
+  callId: string,
 ): Promise<Verdict> {
   const { actor, tenantId } = env.ctx;
   if (actor.type !== 'human') return denied('forbidden');
@@ -142,10 +164,7 @@ async function decide(
   }
 
   const prepared = await tool.prepare(tx, args, access, false);
-  const visible = prepared?.targets.every((target) =>
-    env.rules.reaches(access, tool.permission, target),
-  );
-  if (prepared === null || visible !== true) return denied('not_found');
+  if (prepared === null || !reachesAll(env, access, tool, prepared)) return denied('not_found');
   const run = await tablesOf(tx)
     .selectFrom('poc.run')
     .select('tainted')
@@ -160,7 +179,7 @@ async function decide(
       tenant_id: tenantId,
       id: proposalId,
       run_id: env.runId,
-      call_id: call.callId,
+      call_id: callId,
       tool: tool.name,
       tool_version: tool.version,
       arguments: canonical,
@@ -171,7 +190,7 @@ async function decide(
       created_at: now,
       expires_at: new Date(now.getTime() + (env.approvalTtlMs ?? DEFAULT_APPROVAL_TTL_MS)),
       // A JSON list: no two triples of run, call and tool spell alike.
-      idempotency_key: JSON.stringify([env.runId, call.callId, tool.name]),
+      idempotency_key: JSON.stringify([env.runId, callId, tool.name]),
       tainted: env.rules.marker(run.tainted),
       // `proposed` lasts no longer than this statement: every write and send needs approval.
       state: 'awaiting_approval',
@@ -179,6 +198,7 @@ async function decide(
       approved_by_membership_id: null,
       approved_at: null,
       endpoint: null,
+      lease_token: null,
       lease_until: null,
       result: null,
     })
@@ -194,28 +214,29 @@ async function decide(
 async function run(
   bound: Env,
   step: Step,
-  call: ToolCall,
-  signal: AbortSignal,
-): Promise<{ verdict: Verdict; stepStored: boolean }> {
+  call: Taken,
+  signal: AbortSignal | undefined,
+): Promise<Verdict> {
   // Everything of this call runs for one context, and the arguments have no part in choosing it.
   const env: Env = { ...bound, ctx: bound.rules.context(bound.ctx, call.args) };
   const { ctx } = env;
   const counted = await env.db.withTenantTx(ctx, async (tx) => {
-    const result = await countCall(env, tx);
-    await insertStep(env, tx, step);
-    return result;
+    const calls = await countCall(env, tx);
+    await insertStep(env, tx, { ...step, seq: calls });
+    return calls;
   });
   const settle = async (verdict: Verdict) => {
     await env.db.withTenantTx(ctx, (tx) => finishStep(tx, step.id, verdict));
-    return { verdict, stepStored: true };
+    return verdict;
   };
 
-  if (signal.aborted) return settle(errored('cancelled'));
-  if (!counted.owned) return settle(denied('forbidden'));
-  if (counted.calls > (env.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS)) return settle(denied('limit'));
+  if (signal?.aborted === true) return settle(errored('cancelled'));
+  if (counted === null) return settle(denied('forbidden'));
+  if (counted > (env.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS)) return settle(denied('limit'));
   if (!usableId(call.callId)) return settle(errored('invalid_call'));
   const tool = env.tools.find((candidate) => candidate.name === step.toolName);
   if (tool === undefined) return settle(errored('unknown_tool'));
+  if (!call.readable) return settle(errored('invalid_arguments'));
   let args: unknown;
   try {
     args = env.rules.parse(tool.input, call.args);
@@ -224,12 +245,11 @@ async function run(
   }
 
   try {
-    const verdict = await env.db.withTenantTx(ctx, async (tx) => {
-      const decided = await decide(env, tx, tool, args, call);
+    return await env.db.withTenantTx(ctx, async (tx) => {
+      const decided = await decide(env, tx, tool, args, call.callId);
       await finishStep(tx, step.id, decided);
       return decided;
     });
-    return { verdict, stepStored: true };
   } catch (error) {
     // Neutral to the caller; what happened is in the record alone.
     const retryable = error instanceof TenantTxAbortedError;
@@ -240,34 +260,70 @@ async function run(
   }
 }
 
+/** The recorder of the host, which may fail: that is reported, and changes no outcome. */
+function guarded(options: ExecutorOptions): ExecutorOptions['record'] {
+  const report = (error: unknown) => {
+    try {
+      if (options.onRecorderError) options.onRecorderError(error);
+      else process.emitWarning('The recorder of a tool executor failed');
+    } catch {
+      // Nothing is left to tell.
+    }
+  };
+  const safely = (write: () => void) => {
+    try {
+      write();
+    } catch (error) {
+      report(error);
+    }
+  };
+  return {
+    toolCall: (call) => {
+      safely(() => {
+        options.record.toolCall(call);
+      });
+    },
+    event: (type, data) => {
+      safely(() => {
+        options.record.event(type, data);
+      });
+    },
+  };
+}
+
 export function createExecutor(
   options: ExecutorOptions,
   rules: Rules = RULES,
   tools: readonly Tool[] = TOOLS,
 ): ToolExecutor {
-  const env: Env = Object.freeze({ ...options, rules, tools });
+  const { maxToolCalls } = options;
+  if (maxToolCalls !== undefined && !(Number.isSafeInteger(maxToolCalls) && maxToolCalls >= 0)) {
+    throw new Error('maxToolCalls is a non-negative integer');
+  }
+  const env: Env = Object.freeze({ ...options, record: guarded(options), rules, tools });
 
   async function call(name: string, toolCall: ToolCall, signal: AbortSignal) {
+    const taken = take(toolCall);
     const step: Step = {
       id: newId(),
       kind: 'tool_call',
       runId: env.runId,
       requestId: env.ctx.requestId,
-      callId: toolCall.callId,
+      callId: taken.callId,
       toolName: name,
-      arguments: asText(toolCall.args),
+      arguments: asText(taken.args),
     };
     let verdict: Verdict;
     try {
-      ({ verdict } = await run(env, step, toolCall, signal));
+      verdict = await run(env, step, taken, signal);
     } catch (error) {
       // The record itself could not be written. Nothing is done that is not recorded first.
       verdict = errored('internal_error', false, describeError(error));
-      env.record.event('record_failed', { callId: toolCall.callId });
+      env.record.event('record_failed', { callId: taken.callId });
     }
     env.record.toolCall({
       name,
-      arguments: toolCall.args,
+      arguments: taken.args,
       decision: verdict.decision,
       resultStatus: verdict.resultStatus,
       result: verdict.outcome,

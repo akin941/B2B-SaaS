@@ -1,5 +1,6 @@
-// The tables of the executor, and the business tables as the tools read and write them. Dates come
-// as text (`::text` in the query), instants as `Date`.
+// The tables of the executor, and the business tables as the tools read and write them. A `date`
+// is typed as text and arrives as a `Date` at local midnight (`asDay` in definitions.ts); an
+// instant arrives as a `Date`.
 import type { Generated } from 'kysely';
 import type { PocTables } from '../tables.js';
 
@@ -75,10 +76,10 @@ export type ToolTables = Pick<PocTables, 'poc.role_profile' | 'poc.role_assignme
   'poc.run_step': Row & {
     version: Generated<number>;
     run_id: string;
+    seq: number | null;
     kind: 'tool_call' | 'approval' | 'recovery';
     request_id: string;
     call_id: string;
-    result_id: string | null;
     tool_name: string;
     arguments: string;
     decision: 'allowed' | 'denied' | 'needs_approval' | 'error' | null;
@@ -108,7 +109,10 @@ export type ToolTables = Pick<PocTables, 'poc.role_profile' | 'poc.role_assignme
     approved_by_membership_id: string | null;
     approved_at: Date | null;
     endpoint: 'idempotent' | 'queryable' | 'unsafe' | null;
+    lease_token: string | null;
     lease_until: Date | null;
+    sends: Generated<number>;
+    attempts: Generated<number>;
     result: unknown;
   };
   'poc.idempotency_key': Row & {
@@ -117,5 +121,6 @@ export type ToolTables = Pick<PocTables, 'poc.role_profile' | 'poc.role_assignme
     request_hash: string;
     proposal_id: string;
     result: unknown;
+    released: Generated<boolean>;
   };
 };

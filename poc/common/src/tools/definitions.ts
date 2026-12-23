@@ -32,6 +32,8 @@ export interface Message {
 export interface Prepared {
   /** Every record the permission has to reach. */
   readonly targets: readonly Stamp[];
+  /** Further permissions, each with what it has to reach: all of them are needed. */
+  readonly requires?: readonly { readonly permission: Permission; readonly record: Stamp }[];
   /** The records read: a change to one of them makes a proposal stale. */
   readonly versions: readonly RecordVersion[];
   readonly preview: readonly Change[];
@@ -125,11 +127,17 @@ async function subjectStamp(
 async function activeMember(tx: TenantTx, membershipId: string, lock: boolean) {
   const query = tables(tx)
     .selectFrom('poc.membership')
-    .select(['id', 'version'])
+    .select(['id', 'version', 'home_node_id'])
     .where('id', '=', membershipId)
     .where('status', '=', 'active');
   return (lock ? query.forShare() : query).executeTakeFirst();
 }
+
+/** A member as a record: what a permission to assign has to reach to name them. */
+const stampOfMember = (member: { id: string; home_node_id: string }): Stamp => ({
+  owner_membership_id: member.id,
+  owning_node_id: member.home_node_id,
+});
 
 async function projectRow(tx: TenantTx, projectId: string, lock: 'none' | 'share' | 'update') {
   const query = tables(tx)
@@ -369,6 +377,7 @@ const taskCreate = write<NewTask>({
     const stamp = await stampOfNewTask(tx, args, creator, lock ? 'share' : 'none');
     if (stamp === null) return null;
     const versions: RecordVersion[] = [];
+    const requires: { permission: Permission; record: Stamp }[] = [];
     if (stamp.project !== undefined) {
       versions.push({ entity: 'project', id: stamp.project.id, version: stamp.project.version });
     }
@@ -376,6 +385,14 @@ const taskCreate = write<NewTask>({
       const assignee = await activeMember(tx, args.assigneeMembershipId, lock);
       if (assignee === undefined) return null;
       versions.push({ entity: 'membership', id: assignee.id, version: assignee.version });
+      // A task for somebody else is an assignment: of this task, to this person.
+      if (assignee.id !== creator.membershipId) {
+        const permission = 'work.task.assign';
+        requires.push(
+          { permission, record: stamp },
+          { permission, record: stampOfMember(assignee) },
+        );
+      }
     }
     const preview = Object.entries(args).map(([field, value]) => ({
       entity: 'task',
@@ -384,7 +401,7 @@ const taskCreate = write<NewTask>({
       old: null,
       new: value as unknown,
     }));
-    return { targets: [stamp], versions, preview };
+    return { targets: [stamp], requires, versions, preview };
   },
   async execute(tx, args, creator, now) {
     const stamp = await stampOfNewTask(tx, args, creator, 'share');
@@ -435,6 +452,7 @@ const taskAssign = write<{ taskId: string; assigneeMembershipId: string }>({
     if (task === undefined || assignee === undefined) return null;
     return {
       targets: [task],
+      requires: [{ permission: 'work.task.assign', record: stampOfMember(assignee) }],
       versions: [
         { entity: 'task', id: task.id, version: task.version },
         { entity: 'membership', id: assignee.id, version: assignee.version },

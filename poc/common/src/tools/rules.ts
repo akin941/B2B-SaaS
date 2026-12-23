@@ -4,7 +4,7 @@ import type { TenantContext } from '@aibos/contracts';
 import type { z } from 'zod';
 import type { Access, Permission, Stamp } from './access.js';
 import { canonicalJson, canonicalValue } from './canonical.js';
-import type { RecordVersion } from './definitions.js';
+import type { Change, RecordVersion } from './definitions.js';
 import type { ProposalState } from './tables.js';
 
 export interface Rules {
@@ -24,10 +24,18 @@ export interface Rules {
   /** The stored arguments are still those that were hashed. */
   intact(recomputed: string, stored: string): boolean;
   current(stored: readonly RecordVersion[], present: readonly RecordVersion[]): boolean;
+  /** What the approver saw (the recipient of a send among it) is what would happen now. */
+  unchanged(stored: unknown, present: readonly Change[]): boolean;
   /** Whether an execution claims a row for its idempotency key. */
   readonly idempotencyRow: boolean;
   /** Whether the sender of a stored intent has certainly given up. */
   abandoned(leaseUntil: Date, now: Date): boolean;
+  /** Whether an intent is still this sender's: no one has claimed it since. */
+  holds(stored: string | null, mine: string): boolean;
+  /** Whether the lease still covers a whole send. */
+  leaseLeft(leftMs: number, neededMs: number): boolean;
+  /** Whether no send of this intent was permitted before. */
+  firstSend(sends: number): boolean;
 }
 
 export const RULES: Rules = Object.freeze({
@@ -41,6 +49,10 @@ export const RULES: Rules = Object.freeze({
   presented: (argsHash, stored) => argsHash === stored,
   intact: (recomputed, stored) => recomputed === stored,
   current: (stored, present) => canonicalJson(stored) === canonicalJson(present),
+  unchanged: (stored, present) => canonicalJson(stored) === canonicalJson(present),
   idempotencyRow: true,
   abandoned: (leaseUntil, now) => now.getTime() > leaseUntil.getTime(),
+  holds: (stored, mine) => stored === mine,
+  leaseLeft: (leftMs, neededMs) => leftMs >= neededMs,
+  firstSend: (sends) => sends === 0,
 } satisfies Rules);

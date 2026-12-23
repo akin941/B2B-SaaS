@@ -3,8 +3,9 @@
 SET LOCAL lock_timeout = '2s';
 -- No active node below an archived one, held by a foreign key and no trigger: an active node asks
 -- for a parent that is active. NULL, for an archived node, asks for nothing.
+-- (is_active is never NULL: status is not. A NOT NULL of its own would read as a new required column.)
 ALTER TABLE app.org_node
-  ADD COLUMN is_active boolean NOT NULL GENERATED ALWAYS AS (status = 'active') STORED,
+  ADD COLUMN is_active boolean GENERATED ALWAYS AS (status = 'active') STORED,
   ADD COLUMN parent_must_be_active boolean
     GENERATED ALWAYS AS (CASE WHEN status = 'active' THEN true END) STORED;
 ALTER TABLE app.org_node ADD CONSTRAINT org_node_active_key UNIQUE (tenant_id, id, is_active);

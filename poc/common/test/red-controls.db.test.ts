@@ -75,7 +75,7 @@ const tenantCheck: Check = async (make) => {
     bench.world.fixture.accounts.filter((a) => a.tenantId === tenant).map((a) => a.id),
   );
   const rows = outcome.data as { id: string }[];
-  return rows.some((row) => foreign.has(row.id)) ? ['rows of another tenant'] : ['accepted'];
+  return rows.some((row) => foreign.has(row.id)) ? ['rows of another tenant'] : [];
 };
 
 const idempotencyCheck: Check = async (make) => {
@@ -93,15 +93,18 @@ const hashCheck: Check = (make) =>
     executor.approvals.approve({ proposalId, approverCtx: await ctx(), argsHash: 'other' }),
   );
 
-/** A title alone: no record version would give the change away. */
+/** Arguments and preview rewritten together: only the hash gives the change away. */
 const tamperCheck: Check = async (make) => {
   const executor = await make();
   const id = await propose(executor, 'task.create', create());
-  const { args_hash: argsHash, arguments: stored } = await proposal(bench, id);
+  const { args_hash: argsHash, arguments: stored, preview } = await proposal(bench, id);
   await bench.inTenant('acme_demo', (tx) =>
     tablesOf(tx)
       .updateTable('poc.proposed_action')
-      .set({ arguments: stored.replace('"title":"x"', '"title":"Changed"') })
+      .set({
+        arguments: stored.replace('"title":"x"', '"title":"Changed"'),
+        preview: JSON.stringify(preview).replace('"x"', '"Changed"'),
+      })
       .where('id', '=', id)
       .execute(),
   );
@@ -193,6 +196,21 @@ function trustsTenantArgument(): Partial<Rules> {
   };
 }
 
+const recipientCheck: Check = async (make) => {
+  const executor = await make();
+  const id = await propose(executor, 'reminder.send', reminder());
+  const { args_hash: argsHash } = await proposal(bench, id);
+  await bench.inTenant('acme_demo', (tx) =>
+    tablesOf(tx)
+      .updateTable('poc.contact')
+      .set({ email: 'changed@example.org' })
+      .where('id', '=', acme('contact/deniz'))
+      .execute(),
+  );
+  await executor.approvals.approve({ proposalId: id, approverCtx: await ctx(), argsHash });
+  return bench.external.effects().map((effect) => `sent to ${effect.recipient}`);
+};
+
 const CONTROLS: [rule: string, check: Check, broken: () => Partial<Rules>][] = [
   ['the permission step', permissionCheck, () => ({ permits: () => true, reaches: () => true })],
   ['the scope step', scopeCheck, () => ({ reaches: () => true })],
@@ -207,10 +225,16 @@ const CONTROLS: [rule: string, check: Check, broken: () => Partial<Rules>][] = [
     approverCheck,
     () => ({ permits: () => true, reaches: () => true }),
   ],
+  ['the approved recipient', recipientCheck, () => ({ unchanged: () => true })],
   ['single use', singleUseCheck, () => ({ awaiting: () => true })],
   ['the taint marker', taintCheck, () => ({ marker: () => false })],
   ['the lease of an intent', liveSenderCheck, () => ({ abandoned: () => true })],
 ];
+
+it('sees the rows of the other tenant when the argument is trusted', async () => {
+  const make: Make = (options) => bench.executor({ ...options, rules: trustsTenantArgument() });
+  expect(await tenantCheck(make)).toEqual(['rows of another tenant']);
+});
 
 describe.each(CONTROLS)('%s', (_, check, broken) => {
   const make =

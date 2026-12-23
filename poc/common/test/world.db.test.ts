@@ -148,15 +148,25 @@ describe('isolation', () => {
     const b = tenantId('borea_demo');
     for (const table of await pocTables()) {
       const name = sql.table(table);
+      // The executor's tables give app_runtime less: no DELETE, and on some not every column.
+      const narrowed = (EXECUTOR_TABLES as readonly string[]).includes(table);
       await expect(
         inTenant('acme_demo', (tx) => sql`UPDATE ${name} SET tenant_id = ${b}`.execute(tx)),
         table,
-      ).rejects.toThrow(/row-level security/);
+      ).rejects.toThrow(narrowed ? /row-level security|permission denied/ : /row-level security/);
+      if (narrowed) {
+        await expect(
+          inTenant('acme_demo', (tx) => sql`DELETE FROM ${name}`.execute(tx)),
+          table,
+        ).rejects.toThrow(/permission denied/);
+      }
       const reached = await inTenant('acme_demo', async (tx) => {
         const updated = await sql`UPDATE ${name} SET version = 9 WHERE tenant_id = ${b}`.execute(
           tx,
         );
-        const deleted = await sql`DELETE FROM ${name} WHERE tenant_id = ${b}`.execute(tx);
+        const deleted = narrowed
+          ? { numAffectedRows: 0n }
+          : await sql`DELETE FROM ${name} WHERE tenant_id = ${b}`.execute(tx);
         return [updated.numAffectedRows, deleted.numAffectedRows];
       });
       expect(reached, table).toEqual([0n, 0n]);

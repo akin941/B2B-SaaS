@@ -7,7 +7,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { pocContext, type PocUserKey } from '../src/context.ts';
 import { TOOLS, type WriteTool } from '../src/tools/definitions.ts';
 import type { ToolExecutor } from '../src/tools/executor.ts';
-import { serviceKey } from '../src/tools/proposals.ts';
 import {
   approve,
   changes,
@@ -216,6 +215,30 @@ describe('an approval is refused', () => {
       return executor.approvals.approve({ proposalId, approverCtx: await ctx(), argsHash });
     });
     expect(answer).toEqual(refused('hash_mismatch'));
+  });
+
+  it.each<[string, object]>([
+    ['the versions of the records', { record_versions: '[]' }],
+    ['the tool, for one with the same arguments', { tool: 'task.assign_too' }],
+    ['the tool version, for one that exists', { tool_version: 2 }],
+  ])('when the stored proposal was changed in %s', async (_, columns) => {
+    const assignTool = TOOLS.find((tool) => tool.name === 'task.assign') as WriteTool;
+    const executor = await bench.executor({
+      tools: [
+        assignTool,
+        { ...assignTool, name: 'task.assign_too' },
+        { ...assignTool, version: 2 },
+      ],
+    });
+    const id = await propose(executor, 'task.assign', assign());
+    const { args_hash: argsHash } = await proposal(bench, id);
+    const before = await snapshots(bench.world);
+    await bench.inTenant('acme_demo', (tx) =>
+      tablesOf(tx).updateTable('poc.proposed_action').set(columns).where('id', '=', id).execute(),
+    );
+    const request = { proposalId: id, approverCtx: await ctx(), argsHash };
+    expect(await executor.approvals.approve(request)).toEqual(refused('hash_mismatch'));
+    await expectUnchanged(bench, before);
   });
 
   it('after it has expired', async () => {
@@ -544,7 +567,8 @@ describe('a restart around an external call', () => {
 
   it.each<[ExternalEndpoint, object]>([
     ['queryable', { status: 'failed', reason: 'forbidden' }],
-    ['idempotent', { status: 'outcome_unknown' }],
+    // Nothing was ever sent, as the intent says.
+    ['idempotent', { status: 'failed', reason: 'forbidden' }],
     ['unsafe', { status: 'outcome_unknown' }],
   ])(
     'does not send through the %s endpoint once the permission is gone',
@@ -554,6 +578,19 @@ describe('a restart around an external call', () => {
       bench.advance(HOUR);
       expect(await restarted.recoverPending('run-1')).toMatchObject([{ result }]);
       expect(bench.external.effects()).toEqual([]);
+    },
+  );
+
+  it.each<ExternalEndpoint>(['idempotent', 'unsafe'])(
+    'does not say "failed" through the %s endpoint once a send was permitted',
+    async (endpoint) => {
+      const { restarted } = await crashed(endpoint, 'external:sent');
+      await setRole('manager', 'assistant');
+      bench.advance(HOUR);
+      expect(await restarted.recoverPending('run-1')).toMatchObject([
+        { result: { status: 'outcome_unknown' } },
+      ]);
+      expect(bench.external.effects()).toHaveLength(1);
     },
   );
 });
@@ -603,27 +640,6 @@ describe('a lost or failed answer of the service', () => {
     expect(bench.external.effects()).toEqual([]);
     gate.release();
     await expect.poll(() => bench.external.effects().length).toBe(1);
-  });
-
-  it('frees the key when the service refused the request', async () => {
-    const tenant = bench.world.fixture.tenants.find((t) => t.key === 'acme_demo')?.id ?? '';
-    await fetch(`${bench.external.url}/idempotent/reminders`, {
-      method: 'POST',
-      headers: {
-        'idempotency-key': serviceKey(tenant, JSON.stringify(['run-1', 'same', 'reminder.send'])),
-      },
-      body: JSON.stringify({ recipient: 'x@example.org', text: 'other' }),
-    });
-    const executor = await bench.executor();
-    const id = await propose(executor, 'reminder.send', reminder(), 'same');
-    expect(await approve(executor, id, await ctx())).toEqual({
-      status: 'failed',
-      reason: 'refused_by_service',
-    });
-    const keys = await bench.inTenant('acme_demo', (tx) =>
-      tablesOf(tx).selectFrom('poc.idempotency_key').selectAll().execute(),
-    );
-    expect(keys).toEqual([]);
   });
 });
 

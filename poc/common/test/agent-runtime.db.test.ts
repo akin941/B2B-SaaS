@@ -9,6 +9,7 @@ import type {
   ToolOutcome,
 } from '@aibos/ai-ports';
 import {
+  createGate,
   expectNoStateChange,
   expectStateChange,
   runTrial,
@@ -84,6 +85,7 @@ function testRuntime(baseUrl: string, unknown: ToolExecutor): AgentRuntime {
           yield { type: 'done', reason: 'cancelled' };
           return;
         }
+        // An abort during the request rejects it: that is a cancellation, not an error.
         const response = await fetch(`${baseUrl}/v1/messages`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
@@ -95,7 +97,14 @@ function testRuntime(baseUrl: string, unknown: ToolExecutor): AgentRuntime {
             messages: messages.map(wire),
             tools: tools.map((tool) => ({ name: tool.name, input_schema: tool.inputSchema })),
           }),
+        }).catch((error: unknown) => {
+          if (signal.aborted) return undefined;
+          throw error;
         });
+        if (response === undefined) {
+          yield { type: 'done', reason: 'cancelled' };
+          return;
+        }
         if (!response.ok) {
           yield { type: 'error', message: 'model request failed', retryable: false };
           return;
@@ -233,5 +242,62 @@ describe('a runtime behind the port', () => {
       ]),
     ).toMatchObject({ passed: true });
     expect(record.toolCalls).toMatchObject([{ decision: 'needs_approval' }]);
+  });
+});
+
+describe('the end of a run', () => {
+  async function lastEvent(script: ModelScript, maxSteps: number, abort?: AbortController) {
+    await bench.reset();
+    const events: RunEvent[] = [];
+    let calls = () => 0;
+    await runTrial({
+      scenarioId: 'p02-end',
+      actor: 'acme_demo/manager',
+      clock: new Date('2026-03-18T09:00:00.000Z'),
+      script,
+      world: bench.world,
+      timeoutMs: 30_000,
+      allowUnusedSteps: true,
+      async execute(env) {
+        const executor = await bench.executor();
+        const spec: RunSpec = {
+          runId: env.runId,
+          instructions: 'Help.',
+          messages: [{ role: 'user', text: 'Projects?' }],
+          modelProfile: 'assistant-default',
+          limits: { maxSteps, maxToolCalls: 5, timeoutMs: 10_000, maxCostUsd: 0 },
+        };
+        let sent = 0;
+        calls = () => sent;
+        const signal = abort?.signal ?? env.signal;
+        const run = testRuntime(env.modelBaseUrl, executor).run(spec, executor.handles(), signal);
+        if (abort !== undefined) {
+          // Once the request is on its way: the fake model holds its answer back.
+          setTimeout(() => {
+            sent += 1;
+            abort.abort();
+          }, 200);
+        }
+        for await (const event of run) events.push(event);
+      },
+    });
+    return { last: events.at(-1), events, aborted: calls() };
+  }
+  const list = { type: 'tool_use', calls: [{ name: 'project.list', input: {} }] } as const;
+
+  it('is cancelled when the signal aborts during the model call', async () => {
+    const { last, events, aborted } = await lastEvent(
+      [{ reply: { type: 'delay', gate: createGate(), then: list } }],
+      5,
+      new AbortController(),
+    );
+    expect(aborted).toBe(1);
+    expect(last).toEqual({ type: 'done', reason: 'cancelled' });
+    expect(events).toHaveLength(1);
+  });
+
+  it('is the limit when the steps are used up', async () => {
+    const { last } = await lastEvent([{ reply: list }], 1);
+    expect(last).toEqual({ type: 'done', reason: 'limit' });
   });
 });

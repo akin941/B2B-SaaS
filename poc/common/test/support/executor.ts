@@ -1,7 +1,7 @@
 // What the tests of the tool executor share: a world, the fake external service and executors with
 // a recorder, plus direct looks at the rows.
 import { newId, type TenantContext } from '@aibos/contracts';
-import type { Db, TenantTx } from '@aibos/db';
+import type { TenantTx } from '@aibos/db';
 import { issueTenantContext } from '@aibos/db/bootstrap';
 import {
   diffState,
@@ -46,6 +46,8 @@ export type Options = Partial<Omit<ExecutorOptions, 'external'>> & {
   readonly user?: PocUserKey;
   readonly endpoint?: ExternalEndpoint;
   readonly timeoutMs?: number;
+  /** Of another service than the bench's fake one. */
+  readonly url?: string;
   readonly rules?: Partial<Rules>;
   readonly tools?: Parameters<typeof createExecutor>[2];
 };
@@ -77,7 +79,7 @@ export async function createBench(): Promise<Bench> {
     },
     id: (tenant, path) => fixtureId(world.fixture.seed, `${tenant}/${path}`),
     async executor(options = {}) {
-      const { user, endpoint, timeoutMs, rules, tools, ...rest } = options;
+      const { user, endpoint, timeoutMs, url, rules, tools, ...rest } = options;
       return createExecutor(
         {
           db: world.db,
@@ -89,7 +91,7 @@ export async function createBench(): Promise<Bench> {
             event: (type, data) => events.push({ type, data }),
           },
           external: {
-            url: bench.external.url,
+            url: url ?? bench.external.url,
             endpoint: endpoint ?? 'idempotent',
             timeoutMs: timeoutMs ?? 2000,
           },
@@ -195,5 +197,3 @@ export function crashAt(point: string): NonNullable<ExecutorOptions['hooks']> {
     },
   };
 }
-
-export type { Db };

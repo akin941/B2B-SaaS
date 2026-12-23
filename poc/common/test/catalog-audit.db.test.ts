@@ -20,7 +20,15 @@ const POC_SCHEMA: AllowlistItem = {
   reason: 'Throwaway schema of the proof of concept; its tables follow the tenant table contract',
   privileges: { app_runtime: ['USAGE'], app_auth: [] },
 };
-const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA];
+/** The two guards of the executor's tables: privileges cannot say "not back" or "not once done". */
+const POC_TRIGGERS: AllowlistItem[] = ['poc.run.keep_taint', 'poc.run_step.keep_finished_step'].map(
+  (object) => ({
+    object,
+    exempts: ['table-trigger'],
+    reason: 'Refuses an update of its own row; reads and writes nothing else',
+  }),
+);
+const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA, ...POC_TRIGGERS];
 
 /** An entry of the product's list for a table that is not there would be a stale one. */
 const PRODUCT_MIGRATIONS = ['platform', 'organization', 'identity'].map((name) =>
@@ -81,7 +89,7 @@ describe('catalog audit of the PoC schema', () => {
   });
 
   it('is red without the entry for the schema', async () => {
-    const { violations } = await audit(ALLOWLIST);
+    const { violations } = await audit([...ALLOWLIST, ...POC_TRIGGERS]);
     expect(violations).toMatchObject([{ rule: 'unknown-schema', object: 'poc' }]);
   });
 

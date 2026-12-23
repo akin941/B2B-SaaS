@@ -15,23 +15,48 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { collected, LEAK_CONFIG, LEAK_SHARDS, shardProblems } from '../leak-shards.ts';
+import {
+  collected,
+  LEAK_CONFIG,
+  LEAK_FILES,
+  LEAK_SHARDS,
+  MUTATION_SHARDS,
+  shardProblems,
+} from '../leak-shards.ts';
 import { ci, root, run } from './helpers.ts';
 
-const listed = Object.values(LEAK_SHARDS).flat().sort();
+const listed = Object.values(LEAK_FILES).flat().sort();
 
 describe('the shards of the leak gate', { timeout: 120_000 }, () => {
   it('are together the files the unsharded command runs, each once', () => {
     const all = collected();
-    expect(shardProblems(LEAK_SHARDS, all)).toEqual([]);
+    expect(shardProblems(LEAK_FILES, all)).toEqual([]);
     expect(listed).toEqual(all);
     // Nor is there a test file beside them that the configuration stopped collecting.
     const onDisk = globSync('packages/testing/test/leak-gate/**/*.test.ts', { cwd: root });
     expect(onDisk.sort()).toEqual(all);
   });
 
-  it.each(Object.entries(LEAK_SHARDS))('%s makes Vitest run exactly its files', (_, files) => {
+  it.each(Object.entries(LEAK_FILES))('%s makes Vitest run exactly its files', (_, files) => {
     expect(collected(files)).toEqual([...files].sort());
+  });
+
+  it('runs every file in a shard, and every part 1..n of the mutation cases once', () => {
+    const shards = Object.values(LEAK_SHARDS);
+    expect([...new Set(shards.flatMap((shard) => shard.files))].sort()).toEqual(listed);
+    const parts = shards.filter((shard) => shard.cases !== undefined);
+    expect(parts.map((shard) => shard.cases)).toEqual(
+      Array.from(
+        { length: MUTATION_SHARDS },
+        (_, i) => `${String(i + 1)}/${String(MUTATION_SHARDS)}`,
+      ),
+    );
+    // Only the mutation file is split by case, and no other shard runs it.
+    for (const shard of shards) {
+      expect(shard.files).toEqual(
+        shard.cases === undefined ? LEAK_FILES.rest : LEAK_FILES.mutation,
+      );
+    }
   });
 
   it('narrows the very command the gate runs', () => {
@@ -81,7 +106,8 @@ if (args[0] === 'exec') {
   console.log(JSON.stringify(some.map((file) => ({ file }))));
   process.exit(Number(process.env.LIST_EXIT ?? 0));
 }
-fs.appendFileSync('calls', args.join(' ') + '\\n');
+const cases = process.env.LEAK_MUTATION_SHARD ?? 'all';
+fs.appendFileSync('calls', args.join(' ') + ' cases=' + cases + '\\n');
 process.exit(Number(process.env.RUN_EXIT ?? 0));
 `,
   );
@@ -103,27 +129,31 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
     return { ...result, calls: readFileSync(join(scratch, 'calls'), 'utf8') };
   }
 
-  it.each(Object.entries(LEAK_SHARDS))('runs test:leak on the files of %s', (name, files) => {
-    const result = shard([name]);
+  it.each(Object.entries(LEAK_SHARDS))('runs test:leak on the files of %s', (name, shard_) => {
+    // Whatever the surroundings say, the shard decides which cases run.
+    const result = shard([name], { LEAK_MUTATION_SHARD: '9/9' });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-    const paths = result.calls.trim().split(' ');
-    expect(paths.slice(0, 2)).toEqual(['run', 'test:leak']);
-    expect(paths.slice(2).map((path) => path.slice(path.indexOf('packages/')))).toEqual(files);
+    const words = result.calls.trim().split(' ');
+    expect(words.slice(0, 2)).toEqual(['run', 'test:leak']);
+    expect(words.pop()).toBe(`cases=${shard_.cases ?? 'all'}`);
+    expect(words.slice(2).map((path) => path.slice(path.indexOf('packages/')))).toEqual(
+      shard_.files,
+    );
   });
 
   it('keeps the exit code of the tests', () => {
-    expect(shard(['mutation'], { RUN_EXIT: '1' }).status).toBe(1);
+    expect(shard(['mutation-1'], { RUN_EXIT: '1' }).status).toBe(1);
   });
 
   it.each<[string, string[], Record<string, string>]>([
     ['no shard', [], {}],
-    ['an unknown shard', ['mutations'], {}],
+    ['an unknown shard', ['mutation-5'], {}],
     ['a name of an object', ['toString'], {}],
-    ['two shards', ['mutation', 'mutation'], {}],
-    ['a file in no shard', ['mutation'], { LIST: JSON.stringify([...listed, 'packages/n.ts']) }],
-    ['a file that is gone', ['mutation'], { LIST: JSON.stringify(listed.slice(1)) }],
-    ['a list that fails', ['mutation'], { LIST_EXIT: '1' }],
+    ['two shards', ['mutation-1', 'mutation-2'], {}],
+    ['a file in no shard', ['mutation-1'], { LIST: JSON.stringify([...listed, 'packages/n.ts']) }],
+    ['a file that is gone', ['mutation-1'], { LIST: JSON.stringify(listed.slice(1)) }],
+    ['a list that fails', ['mutation-1'], { LIST_EXIT: '1' }],
   ])('runs nothing and is red for %s', (_, args, env) => {
     const result = shard(args, env);
     expect(result.status).toBe(2);

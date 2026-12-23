@@ -12,6 +12,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 # A cached result from another commit or machine is not evidence: every task really runs.
 export TURBO_FORCE=true
+# The gate never takes a part of the mutation suite from its surroundings: only DB_SHARD narrows.
+unset LEAK_MUTATION_SHARD
 
 # An environment variable can override every supply-chain setting, the install's included.
 node scripts/ci/pnpm-env.ts

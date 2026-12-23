@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [mutation, catalog-and-behaviour]
+        shard: [mutation-1, mutation-2, mutation-3, mutation-4, catalog-and-behaviour]
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
       DB_SHARD: ${{ matrix.shard }}

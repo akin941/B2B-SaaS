@@ -1,8 +1,9 @@
 /**
- * `pnpm test:leak` split by test file, one CI job per shard (docs/process/CI_GATES.md). Usage:
- * leak-shards.ts <shard>. Every file is named: no pattern that could quietly match nothing.
+ * `pnpm test:leak` split into one CI job per shard (docs/process/CI_GATES.md): by test file, and
+ * the mutation file once more by case. Usage: leak-shards.ts <shard>. Every file is named: no
+ * pattern that could quietly match nothing.
  *
- * Before anything runs, the shards together must be exactly the files the unsharded command
+ * Before anything runs, the file lists together must be exactly the files the unsharded command
  * collects, and Vitest must collect exactly the files of the shard: a file that was added, renamed
  * or listed twice turns every shard red instead of running nowhere.
  * Exit: the exit code of `pnpm test:leak`; 2 when the shards cannot be trusted.
@@ -16,11 +17,12 @@ export const LEAK_CONFIG = 'packages/testing/vitest.leak.config.ts';
 
 const inDirectory = (files: string[]) => files.map((file) => `${DIRECTORY}/${file}`);
 
-/** The keys are the matrix of the `db-leak` job in all three workflows. */
-export const LEAK_SHARDS: Readonly<Record<string, readonly string[]>> = {
-  // By far the slowest file: every case builds a database of its own, for every table.
+/** The split by file: together, each once, the files of the unsharded command. */
+export const LEAK_FILES = {
+  // By far the slowest file: every case builds a database of its own, for every table. It is
+  // split once more, by case.
   mutation: inDirectory(['mutation.db.test.ts']),
-  'catalog-and-behaviour': inDirectory([
+  rest: inDirectory([
     'behaviour-suite.db.test.ts',
     'behaviour.db.test.ts',
     'discovery.test.ts',
@@ -28,7 +30,28 @@ export const LEAK_SHARDS: Readonly<Record<string, readonly string[]>> = {
     'plans.db.test.ts',
     'pooler.db.test.ts',
     'schema.db.test.ts',
+    'shard.test.ts',
   ]),
+};
+
+/** Into how many parts the mutation cases are dealt (packages/testing/test/leak-gate/shard.ts). */
+export const MUTATION_SHARDS = 4;
+
+export interface LeakShard {
+  files: readonly string[];
+  /** `LEAK_MUTATION_SHARD` for this shard; without it the files run whole. */
+  cases?: string;
+}
+
+/** The keys are the matrix of the `db-leak` job in all three workflows. */
+export const LEAK_SHARDS: Readonly<Record<string, LeakShard>> = {
+  ...Object.fromEntries(
+    Array.from({ length: MUTATION_SHARDS }, (_, i) => [
+      `mutation-${String(i + 1)}`,
+      { files: LEAK_FILES.mutation, cases: `${String(i + 1)}/${String(MUTATION_SHARDS)}` },
+    ]),
+  ),
+  'catalog-and-behaviour': { files: LEAK_FILES.rest },
 };
 
 /** What is wrong with `shards` as a split of `all`, the files of the unsharded command. */
@@ -67,20 +90,28 @@ export function collected(files: readonly string[] = []): string[] {
 
 function main(): void {
   const [name = '', ...rest] = process.argv.slice(2);
-  const files = Object.hasOwn(LEAK_SHARDS, name) ? LEAK_SHARDS[name] : undefined;
-  if (files === undefined || rest.length > 0) {
+  const shard = Object.hasOwn(LEAK_SHARDS, name) ? LEAK_SHARDS[name] : undefined;
+  if (shard === undefined || rest.length > 0) {
     throw new Error(`usage: leak-shards.ts <${Object.keys(LEAK_SHARDS).join('|')}>`);
   }
-  const problems = shardProblems(LEAK_SHARDS, collected());
+  const { files, cases } = shard;
+  const problems = shardProblems(LEAK_FILES, collected());
   if (problems.length > 0) throw new Error(problems.join('\n  '));
   const selected = collected(files);
   if (selected.join() !== [...files].sort().join()) {
     throw new Error(`the shard would run other files than it lists: ${selected.join(', ')}`);
   }
-  console.log(`leak-shards: ${name}: ${selected.join(', ')}`);
+  console.log(`leak-shards: ${name}: ${selected.join(', ')} (cases: ${cases ?? 'all'})`);
   // The command of package.json, narrowed: the shards cannot drift from it.
   const filters = files.map((file) => join(root, file));
-  const run = spawnSync('pnpm', ['run', 'test:leak', ...filters], { cwd: root, stdio: 'inherit' });
+  const env = { ...process.env };
+  delete env['LEAK_MUTATION_SHARD'];
+  if (cases !== undefined) env['LEAK_MUTATION_SHARD'] = cases;
+  const run = spawnSync('pnpm', ['run', 'test:leak', ...filters], {
+    cwd: root,
+    stdio: 'inherit',
+    env,
+  });
   process.exitCode = run.status ?? 1;
 }
 

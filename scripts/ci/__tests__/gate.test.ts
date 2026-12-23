@@ -29,7 +29,7 @@ writeFileSync(
 mkdirSync(join(scratch, 'bin'));
 writeFileSync(
   join(scratch, 'bin/pnpm'),
-  '#!/usr/bin/env bash\necho "$* force=$TURBO_FORCE" >> calls\n' +
+  '#!/usr/bin/env bash\necho "$* force=$TURBO_FORCE${LEAK_MUTATION_SHARD+ cases=$LEAK_MUTATION_SHARD}" >> calls\n' +
     'for bad in $FAIL; do case " $* " in *" $bad "*) exit 3 ;; esac; done\n',
 );
 chmodSync(join(scratch, 'bin/pnpm'), 0o755);
@@ -254,6 +254,15 @@ describe('gate.sh', () => {
     const { calls } = gate('', ['db'], '', { DB_SHARD: 'mutation' });
     expect(calls).toEqual(DB_COMMANDS.map((command) => `${command} force=true`));
   });
+
+  it.each(['db', 'db-leak'])(
+    'runs every mutation case in %s whatever the surroundings say',
+    (step) => {
+      const { calls } = gate('', [step], '', { LEAK_MUTATION_SHARD: '1/4' });
+      expect(calls).toContain('run test:leak force=true');
+      expect(calls.join()).not.toContain('cases=');
+    },
+  );
 
   it('refuses an unknown step without running anything', () => {
     const { status, calls } = gate('', ['lint', 'tset']);

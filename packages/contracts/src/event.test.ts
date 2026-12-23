@@ -35,6 +35,9 @@ describe('defineEvent', () => {
     ['a point in time', z.iso.datetime()],
     ['a point in time with an offset', z.iso.datetime({ offset: true })],
     ['a list of ids', z.array(z.uuid()).max(5)],
+    ['a list of three', z.array(z.int()).length(3)],
+    ['a list of lists, each with its length', z.array(z.array(z.int()).max(5)).max(5)],
+    ['a literal number', z.literal(5)],
     ['an optional id', z.uuid().optional()],
     ['an id or null', z.uuid().nullable()],
     ['a strict object', z.strictObject({ id: z.uuid() }).refine(() => true)],
@@ -62,13 +65,26 @@ describe('defineEvent', () => {
     ['something unknown', z.unknown()],
     ['any JSON', z.json()],
     ['a record', z.record(z.string(), z.int())],
+    ['a record of three', z.record(z.enum(['a', 'b', 'c']), z.int())],
+    ['a list of any length', z.array(z.uuid())],
+    ['a list with a least length alone', z.array(z.uuid()).min(1)],
+    ['a list of endless length', z.array(z.uuid()).max(Infinity)],
+    ['an unbounded list in a bounded one', z.array(z.array(z.int())).max(5)],
+    ['an optional list of any length', z.array(z.int()).optional()],
+    ['an endless literal', z.literal(Infinity)],
+    ['a literal that is no number', z.literal([1, NaN])],
+    ['a literal beyond JSON', z.literal(1n)],
+    ['an enumeration with an endless value', z.enum({ all: Infinity })],
     ['a custom check alone', z.custom<string>(() => true)],
     ['a template', z.templateLiteral(['x', z.string()])],
     ['an optional string', z.string().optional()],
     ['a string or null', z.string().nullable()],
-    ['a list of strings', z.array(z.string())],
+    ['a list of strings', z.array(z.string()).max(5)],
     ['a string among others', z.union([z.uuid(), z.string()])],
-    ['a string further down', z.strictObject({ deep: z.array(z.strictObject({ a: z.string() })) })],
+    [
+      'a string further down',
+      z.strictObject({ deep: z.array(z.strictObject({ a: z.string() })).max(5) }),
+    ],
     ['a string behind a promise of one', z.lazy(() => z.string())],
     ['an object that takes more fields', z.object({ id: z.uuid() })],
     ['an object that keeps more fields', z.looseObject({ id: z.uuid() })],
@@ -76,8 +92,20 @@ describe('defineEvent', () => {
     expect(() => withField(field)).toThrow(EventDefinitionError);
   });
 
+  // `defineEvent` relies on it: a kind of number that lets them through would be a new kind.
+  it.each([
+    ['endless', Infinity],
+    ['endless below', -Infinity],
+    ['none', NaN],
+    ['too big for JavaScript', JSON.parse('1e400') as number],
+  ])('makes an event that takes no number that is %s', (_, value) => {
+    const { payload } = withField(z.number());
+    expect(payload.safeParse({ field: 1.5 }).success).toBe(true);
+    expect(payload.safeParse({ field: value }).success).toBe(false);
+  });
+
   it('names the place and nothing else', () => {
-    const deep = z.strictObject({ list: z.array(z.strictObject({ note: z.string() })) });
+    const deep = z.strictObject({ list: z.array(z.strictObject({ note: z.string() })).max(5) });
     expect(() => define(deep)).toThrow('payload.list[].note: a string that can hold any text');
   });
 

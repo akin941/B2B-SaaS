@@ -63,10 +63,14 @@ interface Definition {
   readonly element?: Schema;
   readonly innerType?: Schema;
   readonly options?: readonly Schema[];
+  readonly values?: readonly unknown[];
+  readonly entries?: Readonly<Record<string, unknown>>;
 }
 interface Check {
   readonly check: string;
   readonly pattern?: RegExp;
+  readonly maximum?: number;
+  readonly length?: number;
 }
 
 const definitionOf = (schema: Schema) => schema._zod.def as unknown as Definition;
@@ -84,8 +88,20 @@ const REFUSING_CHECKS = new Set([
   ...['min_length', 'max_length', 'length_equals', 'custom'],
 ]);
 
-/** Throws where the schema could let a text through that is not fixed here. Unknown is refused. */
-function assertNoFreeText(schema: Schema, path: string, seen: Set<Schema>): void {
+/** `Infinity` is no length, and a job has no room for one that is not whole. */
+const hasMaximumLength = (checks: NonNullable<Definition['checks']>): boolean =>
+  checks.some(({ _zod: { def } }) =>
+    Number.isSafeInteger(def.check === 'length_equals' ? def.length : def.maximum),
+  );
+/** JSON has no other numbers: it would write `null`, or not write at all. */
+const isJsonNumber = (value: unknown): boolean =>
+  typeof value === 'number' ? Number.isFinite(value) : typeof value !== 'bigint';
+
+/**
+ * Throws where the schema could let a text through that is not fixed here, or a list of any length.
+ * Unknown is refused, a record among it. That a number is finite, `z.number` sees to by itself.
+ */
+function assertIdsAndCodes(schema: Schema, path: string, seen: Set<Schema>): void {
   if (seen.has(schema)) return;
   seen.add(schema);
   const { type, checks = [], coerce, ...def } = definitionOf(schema);
@@ -111,27 +127,32 @@ function assertNoFreeText(schema: Schema, path: string, seen: Set<Schema>): void
   switch (type) {
     case 'number':
     case 'boolean':
+      return;
     case 'enum':
     case 'literal':
+      if (![...(def.values ?? []), ...Object.values(def.entries ?? {})].every(isJsonNumber)) {
+        refuse('a number that JSON does not have');
+      }
       return;
     case 'object':
       if (!def.catchall || definitionOf(def.catchall).type !== 'never') {
         refuse('an object that is not strict');
       }
       for (const [key, value] of Object.entries(def.shape ?? {})) {
-        assertNoFreeText(value, `${path}.${key}`, seen);
+        assertIdsAndCodes(value, `${path}.${key}`, seen);
       }
       return;
     case 'array':
-      if (def.element) assertNoFreeText(def.element, `${path}[]`, seen);
+      if (!hasMaximumLength(checks)) refuse('a list without a maximum length');
+      if (def.element) assertIdsAndCodes(def.element, `${path}[]`, seen);
       return;
     case 'optional':
     case 'nullable':
     case 'readonly':
-      if (def.innerType) assertNoFreeText(def.innerType, path, seen);
+      if (def.innerType) assertIdsAndCodes(def.innerType, path, seen);
       return;
     case 'union':
-      for (const option of def.options ?? []) assertNoFreeText(option, path, seen);
+      for (const option of def.options ?? []) assertIdsAndCodes(option, path, seen);
       return;
     default:
       refuse(`a schema of the kind ${type}`);
@@ -146,7 +167,7 @@ export const isDefinedEvent = (event: object): boolean => defined.has(event);
 /**
  * Declares an event. `payload` is a strict object of ids, enumerations, numbers and dates: no name,
  * free text, file content or secret, because jobs are kept outside row-level security and for longer
- * than the record. Fields that change their meaning need a new `version`.
+ * than the record. A list says how long it can be. Fields that change their meaning need a new `version`.
  *
  * @throws EventDefinitionError
  */
@@ -163,7 +184,7 @@ export function defineEvent<S extends z.ZodType<object>>(
   if (definitionOf(payload).type !== 'object') {
     throw new EventDefinitionError('The payload of an event is a strict object');
   }
-  assertNoFreeText(payload, 'payload', new Set());
+  assertIdsAndCodes(payload, 'payload', new Set());
   const event = Object.freeze({ type, version, payload });
   defined.add(event);
   return event;

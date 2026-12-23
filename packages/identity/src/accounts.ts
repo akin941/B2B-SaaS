@@ -57,7 +57,8 @@ export async function provisionUser(
 
 /**
  * Gives a person who has no way to sign in their first one. The only way to finish a person who
- * was made without: signing in never does it. The caller answers for the address being theirs.
+ * was made without: signing in never does it. The caller answers for the address being theirs. The
+ * event is written with the identity; `requestId`: as for `createUser`.
  *
  * @throws AppError NOT_FOUND; VALIDATION_FAILED; CONFLICT where they have one already
  */
@@ -65,13 +66,16 @@ export async function finishUser(
   accounts: Accounts,
   userId: UserId,
   password: Secret,
+  requestId: string = newId(),
 ): Promise<User> {
   const { db, auth } = accounts;
   const person = await db.withAuthTx((tx) => findSignIn(tx, userId));
   if (!person) throw new AppError('NOT_FOUND');
   if (person.subject !== null) throw new AppError('CONFLICT', { field: 'userId' });
   const credential = await auth.createCredential({ email: person.email, password });
-  return withCredential(accounts, credential, () => linkIdentity(db, userId, credential));
+  return withCredential(accounts, credential, () =>
+    linkIdentity(db, userId, credential, requestId),
+  );
 }
 
 /** Runs `write`, which gives the identity to a person, and takes the credential back if it did not. */

@@ -8,7 +8,6 @@ export {
   type NotRecordIdRef,
   type ResourceIdRef,
   type RouteAccess,
-  type RouteCookie,
   type RouteDefinition,
   type RouteHandler,
   type RouteInput,

@@ -15,6 +15,8 @@ export const PLATFORM_EVENTS = [
   /** Too many requests of one session: the first refusal of a window, for all of them. */
   'auth.requests_limited',
   'user.created',
+  /** A person who had no way to sign in has one now. */
+  'user.credential_given',
   'user.disabled',
   'user.enabled',
   'tenant.provisioned',

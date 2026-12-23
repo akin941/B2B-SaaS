@@ -2,7 +2,11 @@
 import { z } from 'zod';
 import { MembershipId, UserId } from './context.ts';
 
-/** Whatever is wrong with these, the answer to a sign-in is one and the same `UNAUTHENTICATED`. */
+/**
+ * A body of another form answers 400: a field missing, empty, too long, of another type or unknown.
+ * That tells nothing about anybody. Of this form, every refusal is the same `UNAUTHENTICATED`: an
+ * address that is none, or nobody's, a wrong password, a disabled person, a limit.
+ */
 export const SignInBody = z.strictObject({
   email: z.string().min(1).max(320),
   /** No password is longer (packages/identity): a longer text is refused before it costs anything. */

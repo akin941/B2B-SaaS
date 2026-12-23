@@ -18,8 +18,8 @@ import {
   setUserStatus,
   type Accounts,
   type AuthSettings,
-  type SignInRefusal,
 } from '../src/index.ts';
+import type { SignInRefusal } from '../src/auth-port.ts';
 import { createBetterAuthPort } from '../src/better-auth/index.ts';
 import { createLibrary } from '../src/better-auth/library.ts';
 import type { Hashing } from '../src/password-hash.ts';

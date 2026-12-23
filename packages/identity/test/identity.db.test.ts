@@ -156,7 +156,7 @@ describe('a person', () => {
       auth.withAuthTx((tx) => findUserByIdentity(tx, issuer, subject));
     const emails = new Map([user, other].map(({ id, email }) => [id, email]));
     const link = (id: UserId, change: Partial<typeof identity> = {}) =>
-      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change });
+      linkIdentity(auth, id, { ...identity, email: emails.get(id) ?? '', ...change }, newId());
 
     expect(await find(identity.issuer, identity.subject)).toBe(undefined);
     const linked = await link(user.id);
@@ -470,6 +470,20 @@ describe('the audit of people and memberships', () => {
     expect(JSON.stringify(events)).not.toContain('@');
   });
 
+  it('has the first way to sign in of a person who was made without one', async () => {
+    const [user, requestId] = [await newUser(), newId()];
+    const credential = { issuer: 'local', subject: newId(), email: user.email };
+    await linkIdentity(auth, user.id, credential, requestId);
+    const again = linkIdentity(auth, user.id, { ...credential, subject: newId() }, newId());
+    await expect(again).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect((await platformEvents(user)).slice(1)).toEqual([
+      {
+        ...{ event_key: 'user.credential_given', outcome: 'succeeded', reason_code: null },
+        request_id: requestId,
+      },
+    ]);
+  });
+
   it('is there with the change or not at all', async () => {
     const [tenant, user, other] = [await newTenant(), await newUser(), await newUser()];
     const { id } = await join(tenant, user);
@@ -489,6 +503,11 @@ describe('the audit of people and memberships', () => {
       await expect(newUser(email)).rejects.toMatchObject(refused);
       const disabling = setUserStatus(accounts, user.id, 1, 'disabled');
       await expect(disabling).rejects.toMatchObject(refused);
+      const linking = linkIdentity(
+        ...([auth, user.id, { issuer: 'local', subject: newId(), email: user.email }] as const),
+        newId(),
+      );
+      await expect(linking).rejects.toMatchObject(refused);
     } finally {
       const columns =
         'tenant_id, id, actor_type, on_behalf_of, action_key, action_version, resource_type, ' +

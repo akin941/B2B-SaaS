@@ -190,6 +190,7 @@ export async function linkIdentity(
   db: AuthDb,
   userId: UserId,
   credential: Credential,
+  requestId: string,
 ): Promise<User> {
   return db.withUserTx(userId, async (tx) => {
     const person = await findSignIn(tx, userId);
@@ -211,8 +212,10 @@ export async function linkIdentity(
       .catch((error: unknown) => {
         throw isUniqueViolation(error) ? new AppError('CONFLICT', { field: 'identity' }) : error;
       });
-    if (row) return toUser(row);
-    throw new AppError('CONFLICT', { field: 'userId' });
+    if (!row) throw new AppError('CONFLICT', { field: 'userId' });
+    const event = { eventKey: 'user.credential_given', outcome: 'succeeded' } as const;
+    await recordPlatformAudit(tx, { ...event, requestId, userId });
+    return toUser(row);
   });
 }
 

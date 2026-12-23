@@ -173,12 +173,31 @@ describe('the attempts of a client under way', () => {
     expect(under.enter('2001:db8::3')).toBeDefined();
     expect(under.enter('2001:db8::3')).toBeUndefined();
     second?.();
-    expect(under.size).toBe(2);
+    // One of the client, of its site, and the one of IPv4.
+    expect(under.size).toBe(3);
+  });
+
+  it('are four of a whole /48, however many clients it calls itself', () => {
+    const under = new InFlight(2);
+    const from = (network: number) => `2001:db8:7:${network.toString(16)}::1`;
+    const all = Array.from({ length: 10 }, (_, i) => under.enter(from(i)));
+    expect(all.filter((leave) => leave !== undefined)).toHaveLength(4);
+    // Another site, and an address that is in none, are not held back.
+    expect(under.enter('2001:db8:8::1')).toBeDefined();
+    for (const ip of ['10.0.0.1', '::ffff:10.0.0.2', 'unknown']) {
+      expect(under.enter(ip)).toBeDefined();
+    }
+    all[0]?.();
+    expect(under.enter(from(99))).toBeDefined();
+    expect(under.enter(from(98))).toBeUndefined();
   });
 
   it('take no memory once they are over', () => {
     const under = new InFlight(2);
-    for (let i = 0; i < 1000; i++) under.enter(`10.0.${String(i >> 8)}.${String(i & 255)}`)?.();
+    for (let i = 0; i < 1000; i++) {
+      under.enter(`10.0.${String(i >> 8)}.${String(i & 255)}`)?.();
+      under.enter(`2001:db8:${i.toString(16)}::1`)?.();
+    }
     expect(under.size).toBe(0);
   });
 });

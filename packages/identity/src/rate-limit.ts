@@ -34,7 +34,7 @@ export interface SuccessLimits {
   readonly perPerson: RateLimit;
   /** Of one client, for all addresses. */
   readonly perClient: RateLimit;
-  /** Attempts of one client that run or wait for their turn at the same time. */
+  /** Attempts of one client that run or wait at the same time; an IPv6 /48 has twice as many. */
   readonly attemptsPerClient: number;
   /** Living sessions; a new one beyond that ends the oldest. */
   readonly sessionsPerPerson: number;
@@ -195,7 +195,19 @@ const firstRefusal = (counted: Counted): boolean =>
     .map(([counter, key]) => counter.refuse(key).first)
     .includes(true);
 
-/** Attempts under way, by client. It holds a client only while one is. */
+/**
+ * The /48 an IPv6 client is in, which one customer is often given whole: 65 536 clients by
+ * `clientKey`. Of any other address there is none.
+ */
+export function clientSite(ip: string): string | undefined {
+  const groups = clientKey(ip).split(':');
+  return groups.length === 4 ? `${groups.slice(0, 3).join(':')}/48` : undefined;
+}
+
+/**
+ * Attempts under way, by client, and for IPv6 also by the site it is in, which has twice as many. It
+ * holds either only while one is.
+ */
 export class InFlight {
   readonly #max: number;
   readonly #running = new Map<string, number>();
@@ -210,14 +222,17 @@ export class InFlight {
 
   /** `undefined` when there are too many; otherwise what to call when this one is over. */
   enter(ip: string): (() => void) | undefined {
-    const client = clientKey(ip);
-    const running = this.#running.get(client) ?? 0;
-    if (running >= this.#max) return undefined;
-    this.#running.set(client, running + 1);
+    const site = clientSite(ip);
+    const limits: [string, number][] = [[clientKey(ip), this.#max]];
+    if (site !== undefined) limits.push([site, 2 * this.#max]);
+    if (limits.some(([key, max]) => (this.#running.get(key) ?? 0) >= max)) return undefined;
+    for (const [key] of limits) this.#running.set(key, (this.#running.get(key) ?? 0) + 1);
     return () => {
-      const left = (this.#running.get(client) ?? 1) - 1;
-      if (left > 0) this.#running.set(client, left);
-      else this.#running.delete(client);
+      for (const [key] of limits) {
+        const left = (this.#running.get(key) ?? 1) - 1;
+        if (left > 0) this.#running.set(key, left);
+        else this.#running.delete(key);
+      }
     };
   }
 }

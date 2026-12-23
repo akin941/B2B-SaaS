@@ -231,6 +231,42 @@ describe('a connection that goes silent', () => {
     await noneLeft();
   });
 
+  // Told, not silent: the same answers, only sooner.
+  it.each(
+    STAGES.flatMap(({ stage, text }) =>
+      (['reset', 'closed'] as const).map((how) => ({ stage, text, how })),
+    ),
+  )('or is $how at $stage says the same of what is known', async ({ stage, text, how }) => {
+    await Promise.all(
+      ways.map(async ({ name, opener, inside, db, proxy }) => {
+        await inside(db);
+        const code = newId();
+        const fn = vi.fn(async (tx: TenantTx) => {
+          await write(tx, code);
+          if (stage === 'ROLLBACK') throw mine;
+        });
+        proxy.breakAt(text(opener), how);
+        const error = await within(0, inside(db, fn));
+        if (stage === 'BEGIN' || stage === 'the opener') {
+          expect(error, name).toMatchObject(NO_CONNECTION);
+          expect(fn, name).not.toHaveBeenCalled();
+        } else if (stage === 'ROLLBACK') {
+          expect(error, name).toBe(mine);
+        } else {
+          const type = stage === 'COMMIT' ? TenantTxOutcomeUnknownError : TenantTxAbortedError;
+          expect(error, name).toBeInstanceOf(type);
+          // Why the connection was lost is not lost with it.
+          const { cause } = error as Error;
+          expect(cause, name).toBeInstanceOf(Error);
+          if (how === 'reset') expect(cause, name).toMatchObject({ code: 'ECONNRESET' });
+        }
+        await inside(db);
+        expect(await isStored(code), name).toBe(false);
+      }),
+    );
+    await noneLeft();
+  });
+
   it('while the callback runs no statement and never ends', async () => {
     await Promise.all(
       ways.map(async ({ name, inside, db, proxy }) => {
@@ -339,6 +375,30 @@ describe.each([TENANTS, PEOPLE])('a connection of a $kind', ({ role, open, insid
     proxy.close();
   });
 
+  it.each([
+    ['answered', true],
+    ['never answered', false],
+  ])('in use at close() still commits, and close() ends: closing %s', async (_, answered) => {
+    const proxy = await silencing(configFor(real.name, { role, via: 'direct' }));
+    const db = await open({ ...proxy.config, poolSize: 1 });
+    const code = newId();
+    const { promise: started, resolve: start } = Promise.withResolvers<undefined>();
+    const { promise: goOn, resolve: finish } = Promise.withResolvers<undefined>();
+    const running = inside(db, async (tx) => {
+      await write(tx, code);
+      start(undefined);
+      await goOn;
+    });
+    await started;
+    if (!answered) proxy.ignoreClosing();
+    const closed = within(0, db.close());
+    finish(undefined);
+    await running;
+    expect(await closed).toBeUndefined();
+    expect(await isStored(code)).toBe(true);
+    proxy.close();
+  });
+
   it.each<[string, string, number | undefined, string]>([
     ['ended by an administrator', 'pg_terminate_backend', undefined, '57P01'],
     ['ended by the limit for the transaction', '', 1_000, '25P04'],
@@ -366,6 +426,20 @@ describe.each([TENANTS, PEOPLE])('a connection of a $kind', ({ role, open, insid
     });
     return { call, pid };
   }
+
+  it('ended by an administrator during a statement committed nothing', async () => {
+    const db = await open(configFor(real.name, { role, via: 'direct' }));
+    try {
+      const call = inside(db, async (tx) => {
+        const pid = await write(tx, newId());
+        await superuser.query('SELECT pg_terminate_backend($1)', [pid]);
+        await sql`SELECT pg_sleep(30)`.execute(tx);
+      });
+      expect(await within(0, call)).toBeInstanceOf(TenantTxAbortedError);
+    } finally {
+      await db.close();
+    }
+  });
 
   it('whose COMMIT the server cancels has committed nothing, and says so', async () => {
     const db = await open(configFor(real.name, { role, via: 'direct' }));

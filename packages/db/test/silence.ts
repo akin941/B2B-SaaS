@@ -7,6 +7,8 @@ import type { DbConfig } from '../src/bootstrap/index.ts';
  * and loses the answer.
  */
 export type Lost = 'request' | 'answer';
+/** How a connection ends at that message instead: the client is told, one way or the other. */
+export type Broken = 'reset' | 'closed';
 
 /**
  * `config` leads through the proxy. A silent connection stays silent for good, on both sides: what
@@ -16,7 +18,7 @@ export type Lost = 'request' | 'answer';
 export async function silencing(target: DbConfig) {
   const silent = new Set<Socket>();
   const open: Socket[] = [];
-  let trigger: { readonly text: string; readonly lost: Lost } | undefined;
+  let trigger: { readonly text: string; readonly lost: Lost | Broken } | undefined;
   let closing = true;
   let dropped = Promise.withResolvers<undefined>();
 
@@ -29,6 +31,12 @@ export async function silencing(target: DbConfig) {
       if (trigger && data.includes(trigger.text)) {
         const { lost } = trigger;
         trigger = undefined;
+        if (lost === 'reset' || lost === 'closed') {
+          if (lost === 'reset') client.resetAndDestroy();
+          else client.end();
+          server.destroy();
+          return;
+        }
         silent.add(client);
         if (lost === 'request') return;
       }
@@ -59,6 +67,10 @@ export async function silencing(target: DbConfig) {
     silenceAt: (text: string, lost: Lost) => {
       dropped = Promise.withResolvers();
       trigger = { text, lost };
+    },
+    /** The next connection that sends `text` ends there, and the message is lost. */
+    breakAt: (text: string, how: Broken) => {
+      trigger = { text, lost: how };
     },
     /** Every connection goes on working, and its closing is never answered. */
     ignoreClosing: () => {

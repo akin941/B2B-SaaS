@@ -115,11 +115,14 @@ export class Connections {
     }
   }
 
-  /** Not reusable: closed here and now. Whoever waits for its place, or for `end`, gets on. */
+  /**
+   * Not reusable, or not needed any more because the pool is ending: closed here and now, so that
+   * whoever waits for its place, or for `end`, gets on.
+   */
   release(client: pg.PoolClient, reusable: boolean): void {
     client.release(!reusable);
     client.off('error', ignore);
-    if (!reusable) destroy(client);
+    if (!reusable || this.#ended) destroy(client);
   }
 
   end(): Promise<void> {

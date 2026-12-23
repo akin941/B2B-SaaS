@@ -221,6 +221,25 @@ const SESSION_ENDED: Readonly<Record<string, string>> = {
 /** The driver's own errors, without a code, once the connection is gone. */
 const CONNECTION_GONE = /^(Connection terminated|Client has encountered a connection error)/;
 
+/** Whether the error ended the connection: silence, a broken socket, or a session the server ended. */
+function isLoss(error: unknown): boolean {
+  const { severity, syscall, message } = (error ?? {}) as Record<string, unknown>;
+  return (
+    error instanceof Unanswered ||
+    severity === 'FATAL' ||
+    severity === 'PANIC' ||
+    // Only an error of the operating system has one, ECONNRESET for example.
+    typeof syscall === 'string' ||
+    (typeof message === 'string' && CONNECTION_GONE.test(message))
+  );
+}
+
+/** What the server has against the statement, or a time limit it names; and not a lost connection. */
+export function saidByServer(error: unknown): boolean {
+  const { severity, code } = (error ?? {}) as { severity?: unknown; code?: unknown };
+  return severity === 'ERROR' || (typeof code === 'string' && code in SESSION_ENDED);
+}
+
 /** What ended the connection, as far as is known; no cause is guessed. */
 export function connectionClosed(cause: unknown): TenantTxAbortedError {
   const code = (cause as { code?: unknown } | null | undefined)?.code;
@@ -244,7 +263,7 @@ export function described(error: unknown, cause: unknown = error): unknown {
     return new TenantTxAbortedError(`A statement was cancelled${why}`, { cause: error });
   }
   if (typeof code === 'string' && code in SESSION_ENDED) return connectionClosed(error);
-  if (error instanceof Unanswered || CONNECTION_GONE.test(text)) return connectionClosed(cause);
+  if (isLoss(error)) return connectionClosed(cause);
   return error;
 }
 

@@ -17,7 +17,14 @@ import {
   TenantTxOutcomeUnknownError,
   TenantTxRefusedError,
 } from './errors.ts';
-import { commitRefused, connectionClosed, described, send, Session } from './transaction.ts';
+import {
+  commitRefused,
+  connectionClosed,
+  described,
+  saidByServer,
+  send,
+  Session,
+} from './transaction.ts';
 import { handOver, watchUnawaited } from './unawaited.ts';
 
 export interface DbConfig {
@@ -276,8 +283,8 @@ export class Runner {
       await answerWithin(answerTimeoutMs, client, started);
       [row] = (await send(answerTimeoutMs, client, text, values)).rows;
     } catch (error) {
-      // As for a connection that could not be had: there was no transaction to abort.
-      throw error instanceof Unanswered ? connectionFailure(error) : described(error);
+      // Lost, however: as for a connection that could not be had, there was no transaction to abort.
+      throw saidByServer(error) ? described(error) : connectionFailure(error);
     }
     const wanted = Object.entries({ ...expected, path: this.#searchPath });
     if (!wanted.every(([column, value]) => row?.[column] === value)) {

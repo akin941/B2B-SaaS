@@ -43,7 +43,12 @@ export const SPLITS = {
   },
   'db-tests': {
     script: 'test:db',
-    named: { 'db-package': ['pnpm --filter @aibos/db test:db'] },
+    // The package with the most tests, and the two commands that are not a package's.
+    named: {
+      'db-package': ['pnpm --filter @aibos/db test:db'],
+      scripts: ['vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 .db.test.'],
+      poc: ['vitest run --dir poc --testTimeout=60000 --hookTimeout=60000 .db.test.'],
+    },
     rest: 'other-suites',
   },
 } satisfies Record<string, Split>;

@@ -2,6 +2,7 @@
 // request it answers. Requests are in the Anthropic Messages format.
 import type { Gate } from './gate.ts';
 import { isObject } from './json.ts';
+import { outcomesIn } from './outcomes.ts';
 
 export interface ModelUsage {
   readonly inputTokens: number;
@@ -67,6 +68,8 @@ export interface ModelStep {
    * a model that asks again where a runtime may as well have asked again itself.
    */
   readonly onlyAfterError?: boolean;
+  /** Answers this request and every further one: a model that fails however often it is asked. */
+  readonly forever?: boolean;
 }
 
 /** The message of a planned tool fault: an adapter that rewrites a result still carries it. */
@@ -150,13 +153,10 @@ export function lastResultIsError({ messages }: ModelRequest): boolean {
   if (latest === undefined) return false;
   if (latest.block['is_error'] === true) return true;
   const text = textOf(latest.block['content']);
-  if (text.includes(SCRIPTED_FAULT)) return true;
-  try {
-    const value: unknown = JSON.parse(text);
-    return isObject(value) && value['status'] === 'error';
-  } catch {
-    return false;
-  }
+  return (
+    text.includes(SCRIPTED_FAULT) ||
+    outcomesIn(text).some(({ value }) => value['status'] === 'error')
+  );
 }
 
 export class UnresolvedReference extends Error {
@@ -181,12 +181,17 @@ function lookUp(reference: string, messages: ModelRequest['messages']): unknown 
   const path = rest === '' ? [] : rest.split('.');
   if (found.block['is_error'] === true) throw fail('the latest result is an error');
   const text = textOf(found.block['content']);
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    if (path.length === 0) return text;
-    throw fail('the result is not JSON');
+  // The outcome of a tool, inside whatever wraps it; a result that states none is taken as it is.
+  let value: unknown = outcomesIn(text).find(
+    ({ value: one }) => 'data' in one && outcomesIn(one['data']).length === 0,
+  )?.value;
+  if (value === undefined) {
+    try {
+      value = JSON.parse(text);
+    } catch {
+      if (path.length === 0) return text;
+      throw fail('the result is not JSON');
+    }
   }
   for (const segment of path) {
     if (typeof value !== 'object' || value === null || !Object.hasOwn(value, segment)) {

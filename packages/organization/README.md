@@ -44,7 +44,7 @@ Servisi dolaşan yazar için de geçerlidir (foreign key; trigger yoktur; ertele
 
 ## Eşzamanlılık
 
-1. Her komut önce tenant'ın **ağaç kilidini** alır (`pg_try_advisory_xact_lock`, transaction sonuna kadar): bir tenant'ın ağaç değişiklikleri sırayla çalışır. Tüzel kişilerin kilitlenecek üst satırı yoktur ve harf farkı olan iki ad veritabanı için çakışma değildir. Kilit için **sıraya girilmez:** en çok 1 saniye boyunca yeniden denenir, sonra hiçbir şey okunmadan ve yazılmadan `VERSION_CONFLICT` döner; bekleyen tenant ortak havuzu tüketemez.
+1. Her komut önce tenant'ın **ağaç kilidini** alır (`app.try_lock_tenant_topic('organization.tree')`, transaction sonuna kadar): bir tenant'ın ağaç değişiklikleri sırayla çalışır. Tüzel kişilerin kilitlenecek üst satırı yoktur ve harf farkı olan iki ad veritabanı için çakışma değildir. Kilit için **sıraya girilmez:** en çok 1 saniye boyunca yeniden denenir, sonra hiçbir şey okunmadan ve yazılmadan `VERSION_CONFLICT` döner; bekleyen tenant ortak havuzu tüketemez.
 2. Sonra satırlar **küçük kimlikten başlayarak** kilitlenir: üst düğüm `FOR SHARE`, değişen düğüm `FOR NO KEY UPDATE`, arşivlenen `FOR UPDATE`. Bunlar ağaç kilidini almayan yazarlara karşıdır (üyelik veya çocuk ekleme).
 3. Deadlock (`40P01`) ve `40001` → `VERSION_CONFLICT`; sessizce yeniden denenmez.
 

@@ -118,7 +118,7 @@ Bütün tenant'ların işleri buradadır. Tabloları migration kurar; kütüphan
 | Rol | Ne yapabilir |
 |---|---|
 | `app_runtime` | `job_common`'a 13 sütunla ekleme (yalnız kendi tenant'ı ve aktörü adına); `subscription` ve `queue`'nun ayar sütunlarını okuma. **Hiçbir işi okuyamaz**, değiştiremez, silemez |
-| `app_queue` | kütüphanenin işletme deyimleri; `app` ve `auth` şemalarında **hiçbir** yetki. Handler'lar bu rolle çalışmaz |
+| `app_queue` | kütüphanenin işletme deyimleri ve onların iki transaction kilidi (`pg_advisory_xact_lock`, `pg_try_advisory_xact_lock`); `app` ve `auth` şemalarında **hiçbir** yetki. Handler'lar bu rolle çalışmaz |
 | `app_auth` | hiçbir şey |
 | `app_owner` | yalnız migration |
 

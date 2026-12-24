@@ -14,7 +14,7 @@ function sandbox(): string {
 }
 
 /** `refused` is a role whose login the stubbed `psql` rejects. */
-function db(command: string, project: string, refused = '') {
+function db(command: string, project: string, refused = '', more: Record<string, string> = {}) {
   const root = sandbox();
   const log = join(root, 'docker.log');
   writeFileSync(
@@ -32,7 +32,7 @@ function db(command: string, project: string, refused = '') {
   chmodSync(join(root, 'docker'), 0o755);
   writeFileSync(log, '');
   const result = spawnSync(join(root, 'scripts/dev/db'), [command], {
-    env: { PATH: `${root}:/usr/bin:/bin` },
+    env: { PATH: `${root}:/usr/bin:/bin`, ...more },
     encoding: 'utf8',
   });
   return { status: result.status, stderr: result.stderr, calls: readFileSync(log, 'utf8'), root };
@@ -60,6 +60,28 @@ describe('db up', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(`cannot log in as ${role}`);
     expect(result.stderr).toContain('pnpm db:reset');
+  });
+});
+
+describe('the data directory', () => {
+  const compose = (result: ReturnType<typeof db>) =>
+    result.calls.split('\n').filter((call) => call.startsWith('compose '));
+  const files = (call: string) =>
+    [...call.matchAll(/-f (\S+)/g)].map(([, file = '']) => file.slice(file.lastIndexOf('/') + 1));
+
+  it.each<Record<string, string>>([{}, { AIBOS_DB_IN_MEMORY: '' }])(
+    'is the volume of compose.dev.yml for a developer: %o',
+    (env) => {
+      const calls = compose(db('up', 'aibos-dev', '', env));
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.map(files)).toEqual(calls.map(() => ['compose.dev.yml']));
+    },
+  );
+
+  it.each(['up', 'logs', 'reset'])('is in memory for "db %s" when asked for', (command) => {
+    const calls = compose(db(command, 'aibos-ci', '', { AIBOS_DB_IN_MEMORY: '1' }));
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.map(files)).toEqual(calls.map(() => ['compose.dev.yml', 'compose.ci.yml']));
   });
 });
 

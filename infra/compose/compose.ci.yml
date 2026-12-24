@@ -1,0 +1,12 @@
+# The CI database only: scripts/dev/db adds this file when AIBOS_DB_IN_MEMORY is set, which
+# scripts/ci/db-integration.sh does. The data directory is in memory, so that the time of the
+# database tests does not depend on how fast the disk of a runner is. PostgreSQL and its settings
+# are those of compose.dev.yml, durability settings included: fsync runs, it only returns at once.
+# The data is gone when the container stops, which a CI job does not need it to survive.
+volumes:
+  pgdata:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: size=4g

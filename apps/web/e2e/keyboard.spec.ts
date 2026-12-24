@@ -8,6 +8,7 @@ import {
   expectSound,
   expectVisibleFocus,
   operate,
+  passwordInMarkup,
   passwordOf,
   tabTo,
   test,
@@ -51,7 +52,17 @@ for (const locale of LOCALES) {
         await page.keyboard.type(EMAIL);
         await tabTo(page, password);
         await page.keyboard.type('not-the-password');
-        await page.keyboard.press('Enter');
+        // Hidden and shown, the typed text is in the field and nowhere in the markup. Done with a
+        // made-up password: nothing asserts on the field while it holds a real one.
+        expect(await passwordInMarkup(page)).toBe(false);
+        await operate(page, button(t('signIn.showPasswordLabel')), 'Space');
+        await expect(password).toHaveAttribute('type', 'text');
+        // The name says what the next press does, as the visible word does.
+        await expect(button(t('signIn.hidePasswordLabel'))).toBeFocused();
+        expect(await passwordInMarkup(page)).toBe(false);
+        await page.keyboard.press('Space');
+        await expect(password).toHaveAttribute('type', 'password');
+        await operate(page, button(t('signIn.submit')));
         await expect(summary).toContainText(t('signIn.failed'));
         await expect(summary).toBeFocused();
         await expect(password).toHaveValue('');
@@ -59,12 +70,6 @@ for (const locale of LOCALES) {
 
         await tabTo(page, password);
         await page.keyboard.insertText(passwordOf(EMAIL));
-        await operate(page, button(t('signIn.showPasswordLabel')), 'Space');
-        await expect(password).toHaveAttribute('type', 'text');
-        // The name says what the next press does, as the visible word does.
-        await expect(button(t('signIn.hidePasswordLabel'))).toBeFocused();
-        await page.keyboard.press('Space');
-        await expect(password).toHaveAttribute('type', 'password');
         await operate(page, button(t('signIn.submit')));
 
         // Two memberships and none chosen.

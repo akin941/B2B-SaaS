@@ -19,6 +19,19 @@ export function passwordOf(email: string): string {
   return password;
 }
 
+/**
+ * Whether the page's HTML holds the value of the password field, where a failing assertion, a
+ * snapshot or any other reader of the page would find it. Only yes or no leaves the page.
+ */
+export function passwordInMarkup(page: Page): Promise<boolean> {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('input')].some(
+      (field) =>
+        field.autocomplete === 'current-password' && (field.getAttribute('value') ?? '') !== '',
+    ),
+  );
+}
+
 /** Collects what no screen may do: ask another host, or throw. */
 export function watch(context: BrowserContext, own: string) {
   const foreign: string[] = [];

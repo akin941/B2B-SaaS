@@ -3,6 +3,7 @@ import {
   expect,
   expectSound,
   headerProblems,
+  passwordInMarkup,
   soundnessProblems,
   tabTo,
   test,
@@ -38,6 +39,17 @@ test('a covered brand and a squeezed tenant name are found in a header', async (
     '.brand-name overlaps .language',
     'the tenant name shows 20px',
   ]);
+});
+
+test('a password that is written into the markup is found', async ({ page }) => {
+  await page.setContent('<input type="password" autocomplete="current-password">');
+  await page.locator('input').fill('made-up');
+  expect(await passwordInMarkup(page)).toBe(false);
+  // As React does with a field it controls.
+  await page.locator('input').evaluate((field) => {
+    field.setAttribute('value', 'made-up');
+  });
+  expect(await passwordInMarkup(page)).toBe(true);
 });
 
 test('a control that Tab cannot reach fails', async ({ page }) => {

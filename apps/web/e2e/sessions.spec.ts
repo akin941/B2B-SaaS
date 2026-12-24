@@ -9,7 +9,8 @@ const SECOND = 'Borea Demo Danışmanlık';
 
 async function signIn(page: Page, email: string, words: Translator['t'] = t): Promise<void> {
   await page.getByLabel(words('signIn.email')).fill(email);
-  // Typed, not filled: the log of a failure would repeat a filled value.
+  // Typed, not filled: the call log of a failed `fill` repeats the value. The field is left out of
+  // the page's markup (src/ui/sign-in.tsx), and nothing asserts on it while it holds a password.
   await page.getByLabel(words('signIn.password'), { exact: true }).focus();
   await page.keyboard.insertText(passwordOf(email));
   await page.keyboard.press('Enter');

@@ -10,7 +10,9 @@ export function SignInScreen() {
   const { t } = translator;
   const { session, pending, failure } = useStoreState();
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  // Read from the field when it is sent, and never given to React: React copies the value of a
+  // field it controls into the `value` attribute, where every tool that reads the page finds it.
+  const passwordField = useRef<HTMLInputElement>(null);
   const [visible, setVisible] = useState(false);
   const [missing, setMissing] = useState<Missing>(NOTHING);
   /** Counts the refusals, so that the same one a second time takes the focus again. */
@@ -38,6 +40,8 @@ export function SignInScreen() {
   const submit = async (event: SyntheticEvent) => {
     event.preventDefault();
     if (sending) return;
+    const field = passwordField.current;
+    const password = field?.value ?? '';
     const empty = { email: email.trim() === '', password: password === '' };
     setMissing(empty);
     if (empty.email || empty.password) {
@@ -46,7 +50,7 @@ export function SignInScreen() {
       return;
     }
     if (await store.signIn(email.trim(), password)) return;
-    setPassword('');
+    if (field) field.value = '';
     setVisible(false);
     setRefusals((count) => count + 1);
   };
@@ -129,10 +133,7 @@ export function SignInScreen() {
               readOnly={sending}
               aria-invalid={missing.password || undefined}
               aria-describedby={missing.password ? 'password-error' : undefined}
-              value={password}
-              onChange={(event) => {
-                setPassword(event.target.value);
-              }}
+              ref={passwordField}
             />
             <button
               type="button"

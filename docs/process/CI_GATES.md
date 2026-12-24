@@ -317,7 +317,7 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 
 ## SBOM
 
-`pnpm sbom:generate` CycloneDX dosyasını `dist/sbom/ai-business-os.cdx.json` olarak yazar; boş, okunamayan veya `apps/*` üretim bağımlılıklarından biri eksik dosya kırmızıdır. CI `sbom` adlı artifact olarak yükler. İmzalı imaj SBOM'u H-12'dedir.
+`pnpm sbom:generate` CycloneDX dosyasını `dist/sbom/ai-business-os.cdx.json` olarak yazar; yalnız `poc/`'un ihtiyaç duyduğu bileşenler (ve `poc/` paketleri) `scope: excluded` işaretlenir; boş, okunamayan veya `apps/*` üretim bağımlılıklarından biri eksik dosya kırmızıdır. CI `sbom` adlı artifact olarak yükler. İmzalı imaj SBOM'u H-12'dedir.
 
 ## Modül sınırını atlatan yüklemeler
 

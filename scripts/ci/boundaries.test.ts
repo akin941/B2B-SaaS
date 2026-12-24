@@ -165,6 +165,53 @@ const violations: Violation[] = [
       'packages/ai-ports/src/violation.ts': "import type {} from 'yaml';\nexport {};\n",
     },
   },
+  // The agent and model SDKs: by name, resolved in the adapter's own folder or not at all, and by a
+  // relative path to where the adapter's installation has them.
+  ...[
+    'modules/crm/src',
+    'apps/server/src',
+    'apps/web/src',
+    'packages/ai-core/src',
+    'packages/model-gateway/src',
+    'packages/ai-ports/src',
+    'packages/runtime-fixture/src',
+    'poc/common/src',
+    'scripts/ci',
+  ].flatMap((directory) =>
+    ['ai', '@ai-sdk/anthropic', '@anthropic-ai/sdk'].map((library): Violation => ({
+      title: `${directory} -> ${library}`,
+      rule: 'ai-sdk-restricted',
+      files: { [`${directory}/violation.ts`]: imports(library) },
+    })),
+  ),
+  ...['ai', '@ai-sdk/anthropic'].map((library): Violation => ({
+    title: `a product package that declares ${library}`,
+    rule: 'ai-sdk-restricted',
+    files: {
+      'modules/crm/package.json': JSON.stringify({
+        name: '@aibos/module-crm',
+        type: 'module',
+        exports: { '.': './src/index.ts' },
+        dependencies: { [library]: '1.0.0' },
+      }),
+      'modules/crm/src/violation.ts': imports(library),
+      [`modules/crm/node_modules/${library}/package.json`]: JSON.stringify({
+        name: library,
+        type: 'module',
+        exports: { '.': './index.js' },
+      }),
+      [`modules/crm/node_modules/${library}/index.js`]: 'export {};\n',
+    },
+  })),
+  ...['ai', '@ai-sdk/anthropic'].map((library): Violation => ({
+    title: `a relative path through node_modules to ${library}`,
+    rule: 'ai-sdk-restricted',
+    files: {
+      'modules/crm/src/violation.ts': imports(
+        `../../../poc/runtime-d1/node_modules/${library}/dist/index.js`,
+      ),
+    },
+  })),
   ...direction(
     'unlisted package -> db',
     'unlisted-package',
@@ -823,6 +870,17 @@ describe('boundary check', { timeout: BOUNDARY_TIMEOUT_MS }, () => {
       if (from !== undefined) declareDependency(from, 'packages/db');
       write(file, imports(specifier));
     }
+    const { status, output } = boundaries();
+    expect(output).toContain('no dependency violations found');
+    expect(status).toBe(0);
+  });
+
+  it('allows a runtime adapter of the PoC the agent and model SDKs', () => {
+    reset();
+    write(
+      'poc/runtime-d1/src/allowed.ts',
+      "import 'ai';\nimport '@ai-sdk/anthropic';\nexport {};\n",
+    );
     const { status, output } = boundaries();
     expect(output).toContain('no dependency violations found');
     expect(status).toBe(0);

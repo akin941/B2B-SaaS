@@ -59,6 +59,12 @@ const SEED_USES = '^packages/((testing|config|identity)/src|identity/src/better-
 const QUEUE_LIBRARY = ['(^|/)node_modules/pg-boss/', '^pg-boss($|/)'];
 const EVENTS = '^packages/events/';
 const EVENT_WORKER = '^packages/events/src/worker/';
+// The agent and model SDKs, this list and nowhere else: a package name, or a scope with its slash.
+const AI_SDKS = ['ai', '@ai-sdk/', '@anthropic-ai/'];
+const AI_SDK = AI_SDKS.map((name) => (name.endsWith('/') ? `${name}[^/]+` : name)).join('|');
+// Resolved, also by a relative path through node_modules, or not.
+const AI_SDK_PATHS = [`(^|/)node_modules/(${AI_SDK})/`, `^(${AI_SDK})($|/)`];
+const SDK_ADAPTERS = '^poc/runtime-[^/]+/';
 const entry = (name) => [`^packages/db/src/${name}/`, `^@aibos/db/${name}($|/)`];
 
 const rule = (name, comment, from, to) => ({ name, comment, severity: 'error', from, to });
@@ -277,6 +283,12 @@ module.exports = {
       'The job library stays behind packages/events: publishEvent and the worker.',
       { pathNot: EVENTS },
       { path: QUEUE_LIBRARY },
+    ),
+    rule(
+      'ai-sdk-restricted',
+      'An agent or model SDK stays behind the port: only a runtime adapter imports it.',
+      { pathNot: SDK_ADAPTERS },
+      { path: AI_SDK_PATHS },
     ),
     rule(
       'event-worker-restricted',

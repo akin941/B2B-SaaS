@@ -42,9 +42,12 @@ const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
 const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
 // The part of the gate that sets no tenant context: the route suite, which other tests run.
 const ROUTE_GATE = '^packages/testing/src/leak-gate/routes\\.ts$';
+// Those that may import it: the public entry of testing and the probe, which the suite is given.
+const ROUTE_GATE_IMPORTERS = '^packages/testing/src/(index|database/tenant-probe)\\.ts$';
 // What the route leak suite runs in: helpers of the server's tests, by name. No production file may
-// import them (`no-test-from-production`).
-const ROUTE_GATE_HELPERS = '^apps/server/test/(support/route-world|[a-z-]+\\.fixtures)\\.ts$';
+// import them (`no-test-from-production`). The world opens a database; the fixtures do not.
+const ROUTE_WORLD = '^apps/server/test/support/route-world\\.ts$';
+const ROUTE_FIXTURES = '^apps/server/test/[a-z-]+\\.fixtures\\.ts$';
 // The one file of poc/ that runs the catalog audit, and what of the gate it may import for that.
 // The audit only reads; the parts that set a tenant context stay out of its reach.
 const POC_AUDIT = '^poc/common/test/catalog-audit\\.db\\.test\\.ts$';
@@ -229,7 +232,7 @@ module.exports = {
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
-      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED, ROUTE_GATE_HELPERS] },
+      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED, ROUTE_WORLD, ROUTE_FIXTURES] },
       { path: TESTING },
     ),
     rule(
@@ -298,10 +301,24 @@ module.exports = {
       { path: [LEAK_GATE, '^@aibos/testing/.*leak-gate'], pathNot: ROUTE_GATE },
     ),
     rule(
+      'route-gate-importers',
+      'The route suite is reached through the public entry of testing, not from any file.',
+      { pathNot: [LEAK_GATE, ROUTE_GATE_IMPORTERS] },
+      { path: ROUTE_GATE },
+    ),
+    rule(
       'route-gate-standalone',
       'Tests may use the route suite, so it reaches no other part of the gate and no database.',
       { path: ROUTE_GATE },
-      { path: [LEAK_GATE, '^packages/db/', '^@aibos/db($|/)', '(^|/)node_modules/(pg|kysely)/'] },
+      {
+        path: [
+          LEAK_GATE,
+          '^packages/testing/src/database/',
+          '^packages/db/',
+          '^@aibos/db($|/)',
+          '(^|/)node_modules/(pg|kysely)/',
+        ],
+      },
     ),
     rule(
       'db-migrate-restricted',
@@ -329,7 +346,7 @@ module.exports = {
           '^packages/db/(src/test-support|test)/',
           // The helpers its tests share; no production file may import them.
           '^packages/(identity|events)/test/support/',
-          ROUTE_GATE_HELPERS,
+          ROUTE_WORLD,
         ],
       },
       { path: entry('test-support') },

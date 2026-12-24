@@ -13,6 +13,7 @@ import {
   QUEUE_CLOCK,
   RESTRICTED_BUILTINS,
   SQL_TEXT_FUNCTIONS,
+  TENANT_LOCK,
   TENANT_OPENER,
   USER_OPENER,
 } from '../src/role-assert.ts';
@@ -34,12 +35,22 @@ async function connectAdmin(): Promise<pg.Client> {
   return client;
 }
 
-/** Exactly one role holds the opener: a second one is a violation for the first. */
+/**
+ * Exactly one role holds what app_runtime holds: a second one is a violation for the first. The
+ * tenant lock is there where this database was migrated, and then moves with the opener.
+ */
 let holder = 'app_runtime';
 async function giveOpenerTo(role: string): Promise<void> {
   if (role === holder) return;
-  await admin.query(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM ${holder};
-                     GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role}`);
+  const { rows } = await admin.query<{ there: boolean }>(
+    'SELECT to_regprocedure($1) IS NOT NULL AS there',
+    [TENANT_LOCK],
+  );
+  const held = rows[0]?.there ? [TENANT_OPENER, TENANT_LOCK] : [TENANT_OPENER];
+  for (const name of held) {
+    await admin.query(`REVOKE EXECUTE ON FUNCTION ${name} FROM ${holder};
+                       GRANT EXECUTE ON FUNCTION ${name} TO ${role}`);
+  }
   holder = role;
 }
 
@@ -258,6 +269,7 @@ describe('assertRuntimeRole fails', () => {
       'settings-update',
       ...Array<string>(6).fill('sql-text-function'),
       'superuser',
+      'temporary-in-database',
     ]);
   });
 
@@ -325,6 +337,7 @@ describe('assertRuntimeRole fails', () => {
     ['create-in-app', 'CREATE ON SCHEMA app'],
     ['create-in-public', 'CREATE ON SCHEMA public'],
     ['create-in-database', 'CREATE ON DATABASE aibos'],
+    ['temporary-in-database', 'TEMPORARY ON DATABASE aibos'],
     ['parameter-privilege', 'SET ON PARAMETER session_replication_role'],
     ['server-file-function', 'EXECUTE ON FUNCTION pg_read_file(text)'],
     ['server-file-function', 'EXECUTE ON FUNCTION pg_read_binary_file(text)'],
@@ -707,6 +720,8 @@ describe('assertRuntimeRole fails', () => {
         ...[...SQL_TEXT_FUNCTIONS]
           .sort()
           .map((detail) => ({ property: 'sql-text-function', role, detail })),
+        // PostgreSQL's own default for a new database.
+        { property: 'temporary-in-database', role },
       ]);
     } finally {
       await client.end();

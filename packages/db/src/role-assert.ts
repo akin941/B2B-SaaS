@@ -24,8 +24,11 @@ const JOBS = 'job_common';
 const columns = (privilege: string, table: string, names: string): string[] =>
   names.split(' ').map((name) => `${privilege} ${table}.${name}`);
 
-/** What a role may do in the queue at most: `PRIVILEGE table`, or `PRIVILEGE table.column`. */
-interface QueueReach {
+/**
+ * What a role may do at most: in the queue, `PRIVILEGE table` or `PRIVILEGE table.column`, and of
+ * the functions beside its own.
+ */
+interface RoleReach {
   readonly privileges: readonly string[];
   /** Its policies there that are just `true`, on purpose, as a violation prints them. */
   readonly openPolicies: readonly string[];
@@ -36,7 +39,7 @@ interface QueueReach {
   /** Functions it may execute beside those it has to; each may be missing. */
   readonly optional: readonly string[];
 }
-const NO_REACH: QueueReach = {
+const NO_REACH: RoleReach = {
   privileges: [],
   openPolicies: [],
   neededPolicies: [],
@@ -44,7 +47,7 @@ const NO_REACH: QueueReach = {
   optional: [],
 };
 /** app_runtime: it adds a job, and reads which queues want one and with what settings. */
-const PUBLISHES: QueueReach = {
+const PUBLISHES: RoleReach = {
   builtins: [],
   optional: [TENANT_LOCK],
   privileges: [
@@ -72,7 +75,7 @@ const PUBLISHES: QueueReach = {
   ],
 };
 /** app_queue: what the library does. */
-const RUNS_QUEUE: QueueReach = {
+const RUNS_QUEUE: RoleReach = {
   // The library's own locks, for the length of a transaction.
   builtins: ['pg_advisory_xact_lock(bigint)', 'pg_try_advisory_xact_lock(bigint)'],
   optional: [],
@@ -97,12 +100,12 @@ const RUNS_QUEUE: QueueReach = {
 };
 
 /** What a role has to do with the other schemas, told by the function that is its alone. */
-function reachOf(functions: readonly string[]): { closed: string[]; queue: QueueReach } {
+function reachOf(functions: readonly string[]): { closed: string[]; may: RoleReach } {
   if (functions.includes(QUEUE_CLOCK)) {
-    return { closed: [APP_SCHEMA, AUTH_SCHEMA], queue: RUNS_QUEUE };
+    return { closed: [APP_SCHEMA, AUTH_SCHEMA], may: RUNS_QUEUE };
   }
-  if (functions.includes(USER_OPENER)) return { closed: [QUEUE_SCHEMA], queue: NO_REACH };
-  return { closed: [AUTH_SCHEMA], queue: PUBLISHES };
+  if (functions.includes(USER_OPENER)) return { closed: [QUEUE_SCHEMA], may: NO_REACH };
+  return { closed: [AUTH_SCHEMA], may: PUBLISHES };
 }
 
 /**
@@ -180,6 +183,7 @@ export type RoleViolationProperty =
   | 'create-in-public'
   | 'create-in-pgboss'
   | 'create-in-database'
+  | 'temporary-in-database'
   | 'parameter-privilege'
   | 'server-file-function'
   | 'authid-read'
@@ -325,6 +329,11 @@ violations(property, role) AS (
   UNION ALL
   SELECT 'create-in-database', rolname FROM roles JOIN db
     ON pg_catalog.has_database_privilege(roles.oid, db.oid, 'CREATE')
+  -- Names of types and relations are looked for in pg_temp first, whatever search_path says:
+  -- what a role can make there can stand in for what a function that runs as the owner means.
+  UNION ALL
+  SELECT 'temporary-in-database', rolname FROM roles JOIN db
+    ON pg_catalog.has_database_privilege(roles.oid, db.oid, 'TEMPORARY')
   -- No parameter is granted by default, so any entry is a deliberate widening.
   UNION ALL
   SELECT DISTINCT 'parameter-privilege', roles.rolname
@@ -649,13 +658,13 @@ export async function assertRuntimeRole(
     [...functions],
     [...SQL_TEXT_FUNCTIONS],
     OWNER,
-    [...openPolicies, ...reach.queue.openPolicies],
+    [...openPolicies, ...reach.may.openPolicies],
     reach.closed,
-    [...reach.queue.privileges],
-    [...reach.queue.neededPolicies],
+    [...reach.may.privileges],
+    [...reach.may.neededPolicies],
     RESTRICTED_NAMES,
-    [...reach.queue.builtins],
-    [...reach.queue.optional],
+    [...reach.may.builtins],
+    [...reach.may.optional],
   ]);
   const rows = result as Row[];
   const [first] = rows;

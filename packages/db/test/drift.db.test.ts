@@ -83,9 +83,9 @@ const REPLACE_USER = `CREATE OR REPLACE FUNCTION app.open_user_transaction(user_
   RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`;
 const NOT_OPENED = '"opener" failed: no transaction could be opened (SQLSTATE 42501)';
 const SET_CONFIG = 'pg_catalog.set_config(text, text, boolean)';
-/** One of each group of the closed list, and what app_owner and app_queue get back of it. */
+/** One of each group of the closed list, none of them app_queue's; and two that are given back. */
 const SESSION_LOCK = 'pg_advisory_lock(bigint)';
-const XACT_LOCK: string = 'pg_advisory_xact_lock(bigint)';
+const XACT_LOCK = 'pg_advisory_xact_lock(bigint)';
 const GROUPS = [
   ['session advisory locks', SESSION_LOCK],
   ['transaction advisory locks', 'pg_try_advisory_xact_lock(integer, integer)'],
@@ -177,6 +177,14 @@ describe('running the bootstrap file again', () => {
       `restricted-function [${name}]`,
     ]),
     [
+      'TEMPORARY on the database granted to PUBLIC',
+      `DO $$ BEGIN
+         EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO PUBLIC', current_database());
+       END $$`,
+      'temporary-in-database',
+      'temporary-in-database',
+    ],
+    [
       'schema app owned by another role',
       'ALTER SCHEMA app OWNER TO postgres',
       'schema-owner',
@@ -265,7 +273,7 @@ describe('running the bootstrap file again', () => {
           `DO $$ BEGIN
              EXECUTE format('GRANT ${privilege} ON DATABASE %I TO $role', current_database());
            END $$`,
-          own(privilege === 'CREATE' ? 'create-in-database' : null),
+          own(privilege === 'CREATE' ? 'create-in-database' : 'temporary-in-database'),
         ]),
         [
           'the large-object functions',
@@ -311,10 +319,7 @@ describe('running the bootstrap file again', () => {
     ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO app_queue'],
     ['CREATE on schema public', 'GRANT CREATE ON SCHEMA public TO app_queue'],
     ['the tenant opener', `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_queue`],
-    ...GROUPS.filter(([, name]) => name !== XACT_LOCK).map(([group, name]) => [
-      group,
-      `GRANT EXECUTE ON FUNCTION ${name} TO app_queue`,
-    ]),
+    ...GROUPS.map(([group, name]) => [group, `GRANT EXECUTE ON FUNCTION ${name} TO app_queue`]),
     [
       'one of its own two locks with grant option',
       `GRANT EXECUTE ON FUNCTION ${XACT_LOCK} TO app_queue WITH GRANT OPTION`,
@@ -745,18 +750,25 @@ describe('a table that has drifted', () => {
     expect(await open[pool]()).toContain(seen);
   });
 
-  it.each(GROUPS.filter(([, name]) => name !== XACT_LOCK))(
-    'at the job queue the pool does not start with %s',
-    async (_, name) => {
-      const admin = await real.connect('superuser');
-      await admin.query(`GRANT EXECUTE ON FUNCTION ${name} TO app_queue`);
-      expect(await open.queue()).toContain(`restricted-function [${name}]`);
-      expect(await open.queue()).toContain(NAMES_THE_FILE);
-      await admin.query(bootstrap);
-      await admin.end();
-      expect(await open.queue()).toBeNull();
-    },
-  );
+  it.each(GROUPS)('at the job queue the pool does not start with %s', async (_, name) => {
+    const admin = await real.connect('superuser');
+    await admin.query(`GRANT EXECUTE ON FUNCTION ${name} TO app_queue`);
+    expect(await open.queue()).toContain(`restricted-function [${name}]`);
+    expect(await open.queue()).toContain(NAMES_THE_FILE);
+    await admin.query(bootstrap);
+    await admin.end();
+    expect(await open.queue()).toBeNull();
+  });
+
+  it('at the job queue the pool does not start with TEMPORARY on the database', async () => {
+    const admin = await real.connect('superuser');
+    await admin.query(`GRANT TEMPORARY ON DATABASE ${real.name} TO app_queue`);
+    expect(await open.queue()).toContain('temporary-in-database');
+    expect(await open.queue()).toContain(NAMES_THE_FILE);
+    await admin.query(bootstrap);
+    await admin.end();
+    expect(await open.queue()).toBeNull();
+  });
 
   it('is not the business of the pre-login role in schema auth', async () => {
     // Its own privileges there are the leak gate's: start-up does not compare them (ADR-0026).

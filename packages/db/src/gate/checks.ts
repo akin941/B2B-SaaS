@@ -74,6 +74,7 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
     case 'settings-update':
       return RESET.includes(role);
     // The file takes these from app_queue too, and gives it back what the queue uses.
+    case 'temporary-in-database':
     case 'restricted-function':
       return RESET.includes(role) || role === 'app_queue';
     case 'missing-function':

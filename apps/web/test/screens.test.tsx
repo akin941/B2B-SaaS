@@ -30,7 +30,7 @@ const SCREENS: readonly (readonly [string, string, State, MessageKey])[] = [
   [
     'no server',
     '/',
-    { ...INITIAL, session: { kind: 'unreachable', failure: { kind: 'network' } } },
+    { ...INITIAL, session: { kind: 'unreachable', failure: { kind: 'network' }, trying: false } },
     'unreachable.title',
   ],
   ['sign-in', '/sign-in', anonymous('none'), 'signIn.intro'],

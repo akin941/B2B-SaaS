@@ -33,7 +33,8 @@ const is = (failure: Failure, ...codes: string[]): boolean =>
 
 export type Session =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'unreachable'; readonly failure: Failure }
+  /** `trying`: asked again, not answered yet. */
+  | { readonly kind: 'unreachable'; readonly failure: Failure; readonly trying: boolean }
   /** `left`: the person signed out here; `expired`: the server no longer knows the session. */
   | { readonly kind: 'anonymous'; readonly why: 'none' | 'left' | 'expired' }
   /** `epoch` changes with the person or the tenant: what was shown before is thrown away. */
@@ -50,7 +51,7 @@ export interface State {
   readonly tenant: Tenant;
   /** The one change that is under way. No other is accepted until it is answered. */
   readonly pending: 'sign-in' | 'sign-out' | 'select' | null;
-  /** Why the last change failed. */
+  /** Why the last change failed. Gone with the next successful answer or navigation. */
   readonly failure: Failure | null;
 }
 
@@ -67,13 +68,16 @@ export const activeMembership = (view: SessionView) =>
 const sameWorkplace = (a: SessionView, b: SessionView): boolean =>
   a.person.id === b.person.id && a.activeMembershipId === b.activeMembershipId;
 
+/** How a question ended: `dropped` where it was not asked or a newer one took its place. */
+export type Asked = 'answered' | 'dropped' | Failure;
+
 export interface Store {
   readonly get: () => State;
   readonly subscribe: (listener: () => void) => () => void;
   /** At the start, and again where the first try found no server. */
   readonly load: () => Promise<void>;
   /** Asks who is signed in now: another tab may have changed it. */
-  readonly revalidate: () => Promise<void>;
+  readonly revalidate: () => Promise<Asked>;
   readonly signIn: (email: string, password: string) => Promise<boolean>;
   readonly signOut: () => Promise<void>;
   readonly selectTenant: (membershipId: MembershipId) => Promise<boolean>;
@@ -125,8 +129,13 @@ export function createStore(
   };
 
   const load = async (): Promise<void> => {
+    const { session } = state;
+    if (session.kind === 'unreachable' && session.trying) return;
     const ticket = ++sessionTicket;
-    set({ session: { kind: 'loading' } });
+    // Asked again, the screen that says why stays, with its button, until there is an answer.
+    set({
+      session: session.kind === 'unreachable' ? { ...session, trying: true } : { kind: 'loading' },
+    });
     try {
       const view = await api.readSession();
       if (ticket === sessionTicket) enter(view);
@@ -134,21 +143,72 @@ export function createStore(
       if (ticket !== sessionTicket) return;
       const failure = failureOf(error);
       if (is(failure, 'UNAUTHENTICATED')) leave('none');
-      else set({ session: { kind: 'unreachable', failure } });
+      else set({ session: { kind: 'unreachable', failure, trying: false } });
     }
   };
 
-  const revalidate = async (): Promise<void> => {
+  const ask = async (): Promise<Asked> => {
     // A change that is under way answers with the session itself.
-    if (state.session.kind !== 'signed-in' || state.pending !== null) return;
+    if (state.session.kind !== 'signed-in' || state.pending !== null) return 'dropped';
     const ticket = ++sessionTicket;
     try {
       const view = await api.readSession();
-      if (ticket === sessionTicket) enter(view);
+      if (ticket !== sessionTicket) return 'dropped';
+      enter(view);
+      return 'answered';
     } catch (error) {
+      if (ticket !== sessionTicket) return 'dropped';
+      const failure = failureOf(error);
       // Without an answer nothing is known, so nothing changes.
-      if (ticket === sessionTicket && is(failureOf(error), 'UNAUTHENTICATED')) leave('expired');
+      if (is(failure, 'UNAUTHENTICATED')) leave('expired');
+      return failure;
     }
+  };
+
+  const clearFailure = (): void => {
+    if (state.failure) set({ failure: null });
+  };
+
+  const revalidate = async (): Promise<Asked> => {
+    const asked = await ask();
+    if (asked === 'answered') clearFailure();
+    return asked;
+  };
+
+  /** `repairing`: the load that follows a failure leaves its notice where it is. */
+  const fetchTenant = async (repairing: boolean): Promise<void> => {
+    const { session } = state;
+    if (session.kind !== 'signed-in' || state.pending === 'select') return;
+    const expected = activeMembership(session.view);
+    if (!expected) return;
+    const ticket = ++tenantTicket;
+    set({ tenant: { kind: 'loading' } });
+    let failure: Failure;
+    try {
+      const tenant = await api.readTenant();
+      if (ticket !== tenantTicket) return;
+      if (tenant.slug === expected.tenant.slug) {
+        set({ tenant: { kind: 'ready', tenant } });
+        if (!repairing) clearFailure();
+        return;
+      }
+      // Another tab changed the tenant. This answer is not shown under the name of the old one.
+      failure = { kind: 'schema' };
+    } catch (error) {
+      if (ticket !== tenantTicket) return;
+      failure = failureOf(error);
+      if (is(failure, 'UNAUTHENTICATED')) {
+        leave('expired');
+        return;
+      }
+      if (!is(failure, 'FORBIDDEN', 'NOT_FOUND')) {
+        set({ tenant: { kind: 'failed', failure } });
+        return;
+      }
+    }
+    await ask();
+    // Unchanged session: the answer stands as a failure. Changed: the new tenant is loaded anew.
+    if (ticket === tenantTicket) set({ tenant: { kind: 'failed', failure } });
   };
 
   const signIn = async (email: string, password: string): Promise<boolean> => {
@@ -211,43 +271,12 @@ export function createStore(
       }
       set({ pending: null, failure });
       // The membership may be gone: the list is asked for again.
-      await revalidate();
+      await ask();
+      // What was shown before the try was thrown away, and a screen that asked for it meanwhile
+      // was turned down. It is loaded here, so that nothing waits for a load that never comes.
+      if (state.tenant.kind === 'idle') void fetchTenant(true);
       return false;
     }
-  };
-
-  const loadTenant = async (): Promise<void> => {
-    const { session } = state;
-    if (session.kind !== 'signed-in' || state.pending === 'select') return;
-    const expected = activeMembership(session.view);
-    if (!expected) return;
-    const ticket = ++tenantTicket;
-    set({ tenant: { kind: 'loading' } });
-    let failure: Failure;
-    try {
-      const tenant = await api.readTenant();
-      if (ticket !== tenantTicket) return;
-      if (tenant.slug === expected.tenant.slug) {
-        set({ tenant: { kind: 'ready', tenant } });
-        return;
-      }
-      // Another tab changed the tenant. This answer is not shown under the name of the old one.
-      failure = { kind: 'schema' };
-    } catch (error) {
-      if (ticket !== tenantTicket) return;
-      failure = failureOf(error);
-      if (is(failure, 'UNAUTHENTICATED')) {
-        leave('expired');
-        return;
-      }
-      if (!is(failure, 'FORBIDDEN', 'NOT_FOUND')) {
-        set({ tenant: { kind: 'failed', failure } });
-        return;
-      }
-    }
-    await revalidate();
-    // Unchanged session: the answer stands as a failure. Changed: the new tenant is loaded anew.
-    if (ticket === tenantTicket) set({ tenant: { kind: 'failed', failure } });
   };
 
   return {
@@ -261,9 +290,7 @@ export function createStore(
     signIn,
     signOut,
     selectTenant,
-    loadTenant,
-    clearFailure: () => {
-      if (state.failure) set({ failure: null });
-    },
+    loadTenant: () => fetchTenant(false),
+    clearFailure,
   };
 }

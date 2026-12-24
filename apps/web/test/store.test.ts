@@ -96,7 +96,85 @@ describe('a change of tenant', () => {
     take('readSession').resolve(view(FIRST, 1));
     expect(await switching).toBe(false);
     expect(store.get().failure).toMatchObject({ kind: 'server', code: 'NOT_FOUND' });
-    expect(calls).toEqual([]);
+    expect(calls.map(({ name }) => name)).toEqual(['readTenant']);
+  });
+
+  it('that fails leaves no page loading for ever, though the screen asked meanwhile', async () => {
+    const { store, take } = await signedIn();
+    const switching = store.selectTenant(SECOND);
+    // The person left the switcher: the start page asks for its data while the change is open.
+    void store.loadTenant();
+    take('selectTenant').reject(new NetworkError('offline'));
+    await settle();
+    take('readSession').resolve(view(FIRST));
+    await switching;
+    take('readTenant').resolve(tenant('first'));
+    await settle();
+    expect(tenantName(store.get())).toBe('Birinci Alan');
+    // The load that repairs the page does not take the notice of the failure with it.
+    expect(store.get().failure).toEqual({ kind: 'network' });
+  });
+});
+
+describe('a notice of a failure', () => {
+  async function failed() {
+    const signed = await signedIn();
+    const leaving = signed.store.signOut();
+    signed.take('signOut').reject(new NetworkError('offline'));
+    await leaving;
+    expect(signed.store.get().failure).toEqual({ kind: 'network' });
+    return signed;
+  }
+
+  it('goes with the next successful answer about the session', async () => {
+    const { store, take } = await failed();
+    void store.revalidate();
+    take('readSession').resolve(view(FIRST));
+    await settle();
+    expect(store.get().failure).toBeNull();
+  });
+
+  it('goes with the next successful answer about the tenant', async () => {
+    const { store, take } = await failed();
+    void store.loadTenant();
+    take('readTenant').resolve(tenant('first'));
+    await settle();
+    expect(store.get().failure).toBeNull();
+  });
+
+  it('stays where the next question gets no answer', async () => {
+    const { store, take } = await failed();
+    void store.revalidate();
+    take('readSession').reject(new NetworkError('offline'));
+    await settle();
+    expect(store.get().failure).toEqual({ kind: 'network' });
+  });
+});
+
+describe('a late answer about the session', () => {
+  it('brings nobody back after a 401 of another call ended the session', async () => {
+    const { store, take } = await signedIn();
+    void store.revalidate();
+    const late = take('readSession');
+    void store.loadTenant();
+    take('readTenant').reject(refusal('UNAUTHENTICATED', 401));
+    await settle();
+    late.resolve(view(FIRST));
+    await settle();
+    expect(store.get().session).toEqual({ kind: 'anonymous', why: 'expired' });
+  });
+
+  it('is dropped where a newer question was answered first', async () => {
+    const { store, take } = await signedIn();
+    void store.revalidate();
+    const older = take('readSession');
+    void store.revalidate();
+    take('readSession').resolve(view(SECOND));
+    await settle();
+    older.resolve(view(FIRST));
+    await settle();
+    const { session } = store.get();
+    expect(session.kind === 'signed-in' && session.view.activeMembershipId).toBe(SECOND);
   });
 });
 
@@ -207,13 +285,32 @@ describe('another tab', () => {
 });
 
 describe('the first load', () => {
+  it('sends one request for a second press of the retry, and keeps the screen meanwhile', async () => {
+    const { api, take, calls } = controlledApi();
+    const store = createStore(api);
+    const first = store.load();
+    take('readSession').reject(new NetworkError('offline'));
+    await first;
+    void store.load();
+    void store.load();
+    expect(calls).toHaveLength(1);
+    expect(store.get().session).toMatchObject({ kind: 'unreachable', trying: true });
+    take('readSession').reject(new NetworkError('offline'));
+    await settle();
+    expect(store.get().session).toMatchObject({ kind: 'unreachable', trying: false });
+  });
+
   it('tells no server apart from no session', async () => {
     const { api, take } = controlledApi();
     const store = createStore(api);
     const first = store.load();
     take('readSession').reject(new NetworkError('offline'));
     await first;
-    expect(store.get().session).toEqual({ kind: 'unreachable', failure: { kind: 'network' } });
+    expect(store.get().session).toEqual({
+      kind: 'unreachable',
+      failure: { kind: 'network' },
+      trying: false,
+    });
     const second = store.load();
     take('readSession').reject(refusal('UNAUTHENTICATED', 401));
     await second;

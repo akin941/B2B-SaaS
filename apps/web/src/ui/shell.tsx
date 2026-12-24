@@ -1,5 +1,6 @@
 /** Header, navigation and content of every screen of a signed-in person with a tenant. */
-import { Link, Outlet } from '@tanstack/react-router';
+import { Link, Outlet, useRouterState } from '@tanstack/react-router';
+import { useEffect } from 'react';
 import { NAVIGATION } from '../navigation.ts';
 import { activeMembership } from '../state/store.ts';
 import { useApp, useOnline, useStoreState } from './context.tsx';
@@ -7,10 +8,15 @@ import { Brand, LanguageSwitch, Notice } from './parts.tsx';
 import { UserMenu } from './user-menu.tsx';
 
 export function Shell() {
-  const { translator } = useApp();
+  const { store, translator } = useApp();
   const { t } = translator;
   const { session, failure } = useStoreState();
   const online = useOnline();
+  const path = useRouterState({ select: (state) => state.location.pathname });
+  // A notice of a failure belongs to the page where it happened.
+  useEffect(() => {
+    store.clearFailure();
+  }, [path, store]);
   if (session.kind !== 'signed-in') return null;
   const { view, epoch } = session;
   const membership = activeMembership(view);

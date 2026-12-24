@@ -687,8 +687,27 @@ const RED: Red[] = [
   {
     name: 'TEMPORARY on the database granted to app_auth',
     superuser: (database) => `GRANT TEMPORARY ON DATABASE ${database} TO app_auth`,
-    expected: only('runtime-grants', 'database'),
+    expected: only('runtime-grants', 'database').concat(only('runtime-role', 'app_auth')),
   },
+  {
+    name: 'TEMPORARY on the database granted to app_queue',
+    superuser: (database) => `GRANT TEMPORARY ON DATABASE ${database} TO app_queue`,
+    expected: only('runtime-grants', 'database').concat(only('runtime-role', 'app_queue')),
+  },
+  // Without one of these the queue's upkeep, a migration or a tree change fails, and nothing at
+  // start-up says so.
+  ...(
+    [
+      ['app_queue', 'pg_advisory_xact_lock(bigint)'],
+      ['app_queue', 'pg_try_advisory_xact_lock(bigint)'],
+      ['app_owner', 'pg_advisory_lock(bigint)'],
+      ['app_owner', 'pg_try_advisory_xact_lock(bigint)'],
+    ] as const
+  ).map(([role, builtin]) => ({
+    name: `${builtin} taken from ${role}`,
+    superuser: `REVOKE EXECUTE ON FUNCTION pg_catalog.${builtin} FROM ${role}`,
+    expected: only('needed-builtin', builtin),
+  })),
   {
     name: 'a journal table granted to app_runtime',
     owner: 'GRANT SELECT ON migrations.file_hash TO app_runtime',

@@ -46,6 +46,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `table-trigger`, `table-rule` | tablo veya view üzerinde trigger ya da rule. Trigger girdisi onu **sabitlemek zorundadır** (`trigger: { definition, sha256 }`: `pg_get_triggerdef` metni ve fonksiyonunun özeti); metni farklı ya da devre dışı bırakılmış trigger `table-trigger`, fonksiyonu değişmiş olan `exact-definition` ile kırmızıdır. İstisnasızdır; silinen trigger girdisini `stale-allowlist` yapar |
 | `owner` | şema, tablo, view, sequence veya fonksiyonun sahibi `app_owner` değil |
 | `runtime-grants` | uygulama rollerinde (`app_runtime`, `app_auth`, `app_queue`) `TRUNCATE`, `REFERENCES`, `TRIGGER`, `MAINTAIN`, sequence `SELECT`/`UPDATE`, grant option, `migrations` üzerinde yetki, herhangi bir şemada `CREATE`, veritabanında `CREATE`/`TEMPORARY`; `PUBLIC`'e verilen her yetki; `app_queue`'nun kütüphane şeması dışındaki her yetkisi |
+| `needed-builtin` | bootstrap'ın herkesten alıp geri vermesi gereken bir yerleşik eksik: `app_queue`'da kuyruk kütüphanesinin iki transaction kilidi, `app_owner`'da migration koşucusunun ve `app.try_lock_tenant_topic`'in kilidi. Açılışta görülmez; kuyruk bakımı, migration veya ağaç komutları çalışırken düşer |
 | `auth-grants` | `app_auth`'un, izin listesinde yazmayan herhangi bir şema, tablo, sütun, sequence veya fonksiyon yetkisi (policy'leri `policy-exact` yargılar) |
 | `exact-privileges` | izin listesindeki nesnede bir uygulama rolünün fiili yetkisi girdide yazandan farklı (fazla veya eksik) |
 | `default-privileges` | varsayılan yetkiler beklenen kümeden farklı |
@@ -79,7 +80,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 - **`replacement`** (`policy-exact` ile): tablonun policy'leri **tam olarak** bu listedir: ad, roller, komut, permissive/restrictive, `USING` ve `WITH CHECK` (`search_path = pg_catalog, pg_temp` ile `pg_get_expr` metni). `replacement` olmadan `policy-exact` yalnız `rls-enabled` da muaf tutulan tabloda kabul edilir.
 - **`code`**: policy uygulama fonksiyonu çalıştırıyorsa, o fonksiyon ve çağırdıkları `{ object, sha256 }` ile sabitlenir (ihlal mesajı ikisini de yazar). Yalnız SQL-standart gövdeli (`RETURN` / `BEGIN ATOMIC`) fonksiyon sabitlenebilir: ancak onun çağırdıkları katalogda görünür. `plpgsql`, string gövde, operatör, tip, collation ve view bağımlılığı kabul edilmez.
 
-`fk-action`, `runtime-grants`, `default-privileges`, `runtime-role`, `role-membership`, `unknown-grantee`, `unknown-role`, `exact-privileges`, `exact-definition`, `language` ve `unknown-relation` için istisna yoktur; `plperl`, `pltcl`, `plpython` hiçbir zaman izinli olamaz.
+`fk-action`, `runtime-grants`, `needed-builtin`, `default-privileges`, `runtime-role`, `role-membership`, `unknown-grantee`, `unknown-role`, `exact-privileges`, `exact-definition`, `language` ve `unknown-relation` için istisna yoktur; `plperl`, `pltcl`, `plpython` hiçbir zaman izinli olamaz.
 
 ### Kütüphane şeması girdisi
 

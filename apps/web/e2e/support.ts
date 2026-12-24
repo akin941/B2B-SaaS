@@ -99,6 +99,49 @@ export async function expectSound(page: Page): Promise<void> {
   expect(await soundnessProblems(page)).toEqual([]);
 }
 
+/**
+ * The header keeps its promise: the tenant name is readable, nothing lies over anything else and
+ * nothing is pushed off the screen. Clipped or covered text does not scroll, so it is measured.
+ */
+export function headerProblems(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const problems: string[] = [];
+    const parts = [
+      '.brand-mark',
+      '.brand-name',
+      '.workspace-name',
+      '.workspace-switch',
+      '.language',
+      '.user-toggle',
+    ].flatMap((selector) => {
+      const element = document.querySelector<HTMLElement>(`header ${selector}`);
+      const box = element?.getBoundingClientRect();
+      // A part that is hidden from the eye is one pixel wide.
+      return element && box && box.width > 1 ? [{ selector, element, box }] : [];
+    });
+    for (const [index, one] of parts.entries()) {
+      if (one.box.left < 0 || one.box.right > document.documentElement.clientWidth) {
+        problems.push(`${one.selector} is off the screen`);
+      }
+      for (const other of parts.slice(index + 1)) {
+        const wide =
+          Math.min(one.box.right, other.box.right) - Math.max(one.box.left, other.box.left);
+        const high =
+          Math.min(one.box.bottom, other.box.bottom) - Math.max(one.box.top, other.box.top);
+        if (wide > 1 && high > 1) problems.push(`${one.selector} overlaps ${other.selector}`);
+      }
+    }
+    const name = document.querySelector<HTMLElement>('header .workspace-name');
+    const visible = name?.clientWidth ?? 0;
+    if (!name || visible < Math.min(name.scrollWidth, 160)) {
+      problems.push(`the tenant name shows ${String(visible)}px`);
+    } else if (name.scrollWidth > visible && name.title !== name.textContent) {
+      problems.push('the cut tenant name is not reachable');
+    }
+    return problems;
+  });
+}
+
 /** The visible edge of the focus: an element that has it shows an outline. */
 export async function expectVisibleFocus(page: Page): Promise<void> {
   const style = await page.evaluate(() => {

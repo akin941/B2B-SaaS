@@ -30,22 +30,26 @@ export function Shell() {
         {t('common.skipToContent')}
       </a>
       <header className="topbar">
-        <Brand />
-        <div className="workspace">
-          <span className="workspace-label">{t('shell.workspace')}</span>
-          <span className="workspace-name">{membership.tenant.name}</span>
-          {view.memberships.length > 1 ? (
-            <Link
-              to="/select-tenant"
-              className="workspace-switch"
-              aria-label={t('shell.switchWorkspaceLabel')}
-            >
-              {t('shell.switchWorkspace')}
-            </Link>
-          ) : null}
+        <div className="topbar-grid">
+          <Brand />
+          <div className="workspace">
+            <span className="workspace-label">{t('shell.workspace')}</span>
+            <span className="workspace-name" title={membership.tenant.name}>
+              {membership.tenant.name}
+            </span>
+            {view.memberships.length > 1 ? (
+              <Link
+                to="/select-tenant"
+                className="workspace-switch"
+                aria-label={t('shell.switchWorkspaceLabel')}
+              >
+                {t('shell.switchWorkspace')}
+              </Link>
+            ) : null}
+          </div>
+          <LanguageSwitch />
+          <UserMenu person={view.person} />
         </div>
-        <LanguageSwitch />
-        <UserMenu person={view.person} />
       </header>
       <nav className="sidebar" aria-label={t('shell.navigation')}>
         <ul>

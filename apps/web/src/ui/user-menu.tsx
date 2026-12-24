@@ -67,7 +67,9 @@ export function UserMenu({
         <span className="avatar" aria-hidden="true">
           {initials(person.displayName, translator.locale)}
         </span>
-        <span className="user-name">{person.displayName}</span>
+        <span className="user-name" title={person.displayName}>
+          {person.displayName}
+        </span>
         <span className="chevron" aria-hidden="true" />
       </button>
       <div className="user-panel" id="user-panel" hidden={!open}>

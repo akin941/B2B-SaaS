@@ -1,5 +1,13 @@
 /** The checks of this suite, each shown to be red on a deliberate violation. */
-import { expect, expectSound, soundnessProblems, tabTo, test, watch } from './support.ts';
+import {
+  expect,
+  expectSound,
+  headerProblems,
+  soundnessProblems,
+  tabTo,
+  test,
+  watch,
+} from './support.ts';
 
 const PAGE = '<!doctype html><title>x</title><main><h1>x</h1><button>One</button></main>';
 
@@ -17,6 +25,19 @@ test('sideways scrolling, a second heading and a control without a name are foun
   const found = await soundnessProblems(page);
   expect(found).toHaveLength(3);
   expect(found.join('\n')).toMatch(/scrolls sideways by \d+px\n2 of h1\nno name: <button>/);
+});
+
+test('a covered brand and a squeezed tenant name are found in a header', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.setContent(`<header style="position:relative;height:40px">
+    <span class="brand-name" style="position:absolute;left:0;width:100px">Product</span>
+    <span class="language" style="position:absolute;left:60px;width:80px">Language</span>
+    <span class="workspace-name" title="x" style="position:absolute;left:200px;width:20px;
+      overflow:hidden;white-space:nowrap">A long tenant name</span></header>`);
+  expect(await headerProblems(page)).toEqual([
+    '.brand-name overlaps .language',
+    'the tenant name shows 20px',
+  ]);
 });
 
 test('a control that Tab cannot reach fails', async ({ page }) => {

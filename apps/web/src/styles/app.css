@@ -538,17 +538,23 @@ button:disabled {
   min-height: 100vh;
 }
 
+/* The header is laid out by its own width in rem, not by the screen's: with larger text it has
+   less room for the same pixels, and takes two rows. */
 .topbar {
+  container: topbar / inline-size;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.topbar-grid {
   display: grid;
-  grid-template-columns: auto 1fr auto auto;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas:
     'brand . language user'
     'workspace workspace workspace workspace';
   align-items: center;
   column-gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
 }
 
 .topbar .brand {
@@ -580,6 +586,7 @@ button:disabled {
 }
 
 .workspace-name {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   font-weight: 600;
@@ -656,6 +663,7 @@ button:disabled {
 
 .user-panel-name {
   font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
 .user-panel-email {
@@ -772,42 +780,6 @@ button:disabled {
 
   .topbar {
     grid-column: 1 / -1;
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-    grid-template-areas: 'brand workspace language user';
-    column-gap: var(--space-4);
-    min-height: 3.5rem;
-    padding: var(--space-2) var(--space-4);
-  }
-
-  .topbar .brand {
-    /* As wide as the navigation below, so that the workspace lines up with the content. */
-    width: 12rem;
-  }
-
-  .workspace {
-    margin: 0;
-    padding: 0 0 0 var(--space-4);
-    border-top: 0;
-    border-left: 1px solid var(--color-border);
-  }
-
-  .workspace-label {
-    position: static;
-    overflow: visible;
-    width: auto;
-    height: auto;
-    clip-path: none;
-    color: var(--color-text-muted);
-    font-size: var(--font-size-small);
-  }
-
-  .workspace-switch {
-    margin-left: var(--space-2);
-  }
-
-  .user-name,
-  .user-toggle .chevron {
-    display: block;
   }
 
   .sidebar {
@@ -822,6 +794,70 @@ button:disabled {
 
   .content {
     padding: var(--space-6) var(--space-6) var(--space-7);
+  }
+}
+
+/* Too narrow for the name beside the language and the account: the mark stands for the product. */
+@container topbar (max-width: 21.99rem) {
+  .topbar .brand-name {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+@container topbar (min-width: 30rem) {
+  .topbar-grid {
+    padding-inline: var(--space-4);
+  }
+
+  .workspace-label {
+    position: static;
+    overflow: visible;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-small);
+  }
+}
+
+/* Room for one row: the person's name joins the avatar. */
+@container topbar (min-width: 64rem) {
+  .topbar-grid {
+    grid-template-areas: 'brand workspace language user';
+    column-gap: var(--space-4);
+    min-height: 3.5rem;
+  }
+
+  .topbar .brand {
+    /* As wide as the navigation below, so that the workspace lines up with the content. */
+    width: 12rem;
+  }
+
+  .workspace {
+    margin: 0;
+    padding: 0 0 0 var(--space-4);
+    border-top: 0;
+    border-left: 1px solid var(--color-border);
+  }
+
+  .workspace-switch {
+    margin-left: var(--space-2);
+  }
+
+  .user-name,
+  .user-toggle .chevron {
+    display: block;
+  }
+
+  .user-name {
+    overflow: hidden;
+    max-width: 12rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 

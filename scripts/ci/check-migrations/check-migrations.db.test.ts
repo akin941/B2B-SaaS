@@ -92,7 +92,7 @@ const problems = (output: string) =>
     .filter((line) => line.startsWith('db:check: problem: '))
     .map((line) => line.slice('db:check: problem: '.length));
 
-describe('db:check finds what would break the previous version', () => {
+describe.concurrent('db:check finds what would break the previous version', () => {
   it.each<[string, string[]]>([
     ['drop-table', ['dropped or renamed table app.category']],
     ['rename-table', ['dropped or renamed table app.category']],
@@ -249,7 +249,7 @@ describe('db:check finds what would break the previous version', () => {
   });
 });
 
-describe('db:check contract phase', () => {
+describe.concurrent('db:check contract phase', () => {
   it('accepts an annotated finding and prints it', async () => {
     const { status, output } = await check(repository('contract'));
     expect(output).toContain(
@@ -344,7 +344,7 @@ describe('db:check contract phase', () => {
   });
 });
 
-describe('db:check static part', () => {
+describe.concurrent('db:check static part', () => {
   it('is red when a file of the previous version was edited, even by a comment', async () => {
     const directory = repository();
     writeFileSync(join(directory, BASE), '-- edited\n', { flag: 'a' });
@@ -395,7 +395,7 @@ describe('db:check static part', () => {
   });
 });
 
-describe('db:check refuses to guess', () => {
+describe.concurrent('db:check refuses to guess', () => {
   it('exits with an error on an unknown base ref', async () => {
     const { status, output } = await check(repository('additive'), ['--base', 'no-such-branch']);
     expect(output).toContain('db:check: could not check: git rev-parse');
@@ -439,7 +439,7 @@ function outOfOrder(): string {
   return directory;
 }
 
-describe('db:check repair of an out-of-order migration', () => {
+describe.concurrent('db:check repair of an out-of-order migration', () => {
   it('accepts a later file that supersedes it and builds the same schema', async () => {
     const directory = outOfOrder();
     write(directory, REPAIR, MARKER + REPAIR_SQL);
@@ -498,7 +498,7 @@ describe('db:check repair of an out-of-order migration', () => {
   });
 });
 
-describe('db:check base', () => {
+describe.concurrent('db:check base', () => {
   it('refuses a base that is the commit under check', async () => {
     const directory = repository('drop-table');
     const { status, output } = await check(directory, ['--base', 'HEAD']);
@@ -531,7 +531,7 @@ describe('db:check base', () => {
   });
 });
 
-describe('db:check symbolic links', () => {
+describe.concurrent('db:check symbolic links', () => {
   const linked = (directory: string) => {
     renameSync(join(directory, MIGRATIONS), join(directory, 'elsewhere'));
     symlinkSync('../../elsewhere', join(directory, MIGRATIONS));
@@ -559,7 +559,7 @@ describe('db:check symbolic links', () => {
   });
 });
 
-describe('db:check isolation changes', () => {
+describe.concurrent('db:check isolation changes', () => {
   it.each<[string, string[]]>([
     ['isolation-alter-policy', ['changed policy item_all on app.item']],
     [
@@ -597,7 +597,7 @@ describe('db:check isolation changes', () => {
   });
 });
 
-describe('db:check push of a branch without commits of its own', () => {
+describe.concurrent('db:check push of a branch without commits of its own', () => {
   const pushed = (branch: string, event = 'push') =>
     check(repository(), ['--base', 'HEAD'], {
       GITHUB_EVENT_NAME: event,
@@ -621,7 +621,7 @@ describe('db:check push of a branch without commits of its own', () => {
   });
 });
 
-describe('db:check repair that also removes something', () => {
+describe.concurrent('db:check repair that also removes something', () => {
   const contract =
     '-- contract: 20260101000000_base.sql covers column app.item.note -- not read any more\n';
 

@@ -147,8 +147,9 @@ REVOKE ALL ON FUNCTION app.open_tenant_transaction(uuid, text)
 GRANT EXECUTE ON FUNCTION app.open_tenant_transaction(uuid, text) TO app_runtime;
 
 -- The same for the pre-login role: names the one person whose memberships app_auth may read in this
--- transaction. The two openers are the only SECURITY DEFINER functions (ADR-0025), and neither role
--- may execute the other's.
+-- transaction. Neither role may execute the other's opener. The SECURITY DEFINER functions are
+-- these two and app.try_lock_tenant_topic (packages/organization/migrations), which needs no right
+-- that takes a superuser to state and so is a migration's (ADR-0025).
 CREATE OR REPLACE FUNCTION app.open_user_transaction(user_id uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$

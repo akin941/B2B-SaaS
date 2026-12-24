@@ -10,10 +10,14 @@ import { loadConfig } from '../src/config.ts';
 const app = resolve(import.meta.dirname, '..');
 const scratch = mkdtempSync(join(tmpdir(), 'web-build-'));
 const built = join(scratch, 'built');
+const CANARY = 'canary-from-the-build-machine';
 
 beforeAll(async () => {
   // Vitest runs with NODE_ENV=test, under which Vite would build the development bundle.
   vi.stubEnv('NODE_ENV', 'production');
+  // As on a build machine that has such variables: none of them may end up in the output.
+  vi.stubEnv('VITE_CANARY', CANARY);
+  vi.stubEnv('VITE_API_URL', CANARY);
   await build({ root: app, logLevel: 'error', build: { outDir: built } });
 }, 120_000);
 afterAll(() => {
@@ -79,6 +83,14 @@ describe('the production build', { timeout: 60_000 }, () => {
       // What only the development build of React says.
       expect(readFileSync(join(built, name), 'utf8')).not.toContain('react-stack-top-frame');
     }
+  });
+
+  it('holds nothing of the environment it was built in', () => {
+    for (const name of files(built)) {
+      expect(readFileSync(join(built, name), 'utf8'), name).not.toContain(CANARY);
+    }
+    // Vite fills `%NAME%` in the page with the variable of that name, whatever the name.
+    expect(readFileSync(join(app, 'index.html'), 'utf8')).not.toMatch(/%[A-Z0-9_]+%/);
   });
 
   it('has no source map and no inline script or style', () => {

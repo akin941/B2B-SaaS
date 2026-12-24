@@ -18,6 +18,8 @@ const ENV: Record<string, string> = {
   'apps/web/src/computed.ts': "export const url = import.meta['env'];\n",
   'apps/web/src/destructured.ts': 'const { env } = import.meta;\nexport const e = env;\n',
   'apps/web/src/alias.ts': 'const meta = import.meta;\nexport const e = meta;\n',
+  'packages/contracts/src/cast.ts':
+    'export const e = (import.meta as unknown as { env: string }).env;\n',
   'apps/web/test/in-a-test.ts': 'export const url = import.meta.env.VITE_API;\n',
 };
 const PLACE = 'apps/web/src/place.ts';

@@ -281,7 +281,8 @@ const BUILD_ENV =
   'Nothing of the build environment goes into the web bundle: read it from /config.json (src/config.ts).';
 const OF_THE_PLACE = new Set(['url', 'dirname', 'filename']);
 const webBuildEnv = {
-  files: ['apps/web/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  // contracts too: it is compiled into the web bundle.
+  files: ['{apps/web,packages/contracts}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   plugins: {
     web: {
       rules: {

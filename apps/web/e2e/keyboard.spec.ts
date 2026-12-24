@@ -36,14 +36,15 @@ for (const locale of LOCALES) {
         await expect(page).toHaveTitle(t('signIn.title'));
         await expectSound(page);
 
-        const email = page.getByLabel(t('signIn.email'));
+        const email = page.getByLabel(t('signIn.email'), { exact: true });
+        const summary = page.locator('main .notice-error');
         const password = page.getByLabel(t('signIn.password'), { exact: true });
         await tabTo(page, email);
         await expectVisibleFocus(page);
         // Enter with nothing typed: the summary says what is missing and takes the focus.
         await page.keyboard.press('Enter');
-        await expect(page.getByRole('alert')).toBeFocused();
-        await expect(page.getByRole('alert')).toContainText(t('signIn.passwordMissing'));
+        await expect(summary).toBeFocused();
+        await expect(summary).toContainText(t('signIn.passwordMissing'));
         await expectSound(page);
 
         await tabTo(page, email);
@@ -51,8 +52,8 @@ for (const locale of LOCALES) {
         await tabTo(page, password);
         await page.keyboard.type('not-the-password');
         await page.keyboard.press('Enter');
-        await expect(page.getByRole('alert')).toContainText(t('signIn.failed'));
-        await expect(page.getByRole('alert')).toBeFocused();
+        await expect(summary).toContainText(t('signIn.failed'));
+        await expect(summary).toBeFocused();
         await expect(password).toHaveValue('');
         await expect(email).toHaveValue(EMAIL);
 
@@ -60,6 +61,8 @@ for (const locale of LOCALES) {
         await page.keyboard.insertText(passwordOf(EMAIL));
         await operate(page, button(t('signIn.showPasswordLabel')), 'Space');
         await expect(password).toHaveAttribute('type', 'text');
+        // The name says what the next press does, as the visible word does.
+        await expect(button(t('signIn.hidePasswordLabel'))).toBeFocused();
         await page.keyboard.press('Space');
         await expect(password).toHaveAttribute('type', 'password');
         await operate(page, button(t('signIn.submit')));

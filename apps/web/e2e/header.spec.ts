@@ -17,40 +17,45 @@ const SIZES = [
   { width: 1280, text: '200%' },
 ] as const;
 
-for (const { width, text } of SIZES) {
-  for (const names of ['seed', 'long'] as const) {
-    test(`header at ${String(width)} px, text ${text}, ${names} names`, async ({ page }) => {
-      expect([TENANT.length, PERSON.length]).toEqual([80, 42]);
+// One sign-in for all sizes: the server allows a person only so many in a quarter of an hour.
+for (const names of ['seed', 'long'] as const) {
+  test(`header at every width and text size, ${names} names`, async ({ page }) => {
+    expect([TENANT.length, PERSON.length]).toEqual([80, 42]);
+    if (names === 'long') {
+      // The real answers, with longer names.
+      await page.route('**/api/v1/session**', async (route) => {
+        const answer = await route.fetch();
+        const body = await answer.text();
+        await route.fulfill({
+          response: answer,
+          body: body.replaceAll('Borea Demo Danışmanlık', TENANT).replace('Sami Ortakçı', PERSON),
+        });
+      });
+      await page.route('**/api/v1/tenant', async (route) => {
+        const answer = await route.fetch();
+        const body = await answer.text();
+        await route.fulfill({
+          response: answer,
+          body: body.replace('Borea Demo Danışmanlık', TENANT),
+        });
+      });
+    }
+    await page.goto('/sign-in');
+    await page.getByLabel(t('signIn.email'), { exact: true }).fill('shared@example.org');
+    await page.getByLabel(t('signIn.password'), { exact: true }).focus();
+    await page.keyboard.insertText(passwordOf('shared@example.org'));
+    await page.keyboard.press('Enter');
+    await page.getByRole('button', { name: /borea-demo/ }).click();
+    await expect(page.getByRole('definition').first()).toBeVisible();
+    const style = await page.addStyleTag({ content: 'html {}' });
+    for (const { width, text } of SIZES) {
+      const size = `${String(width)} px, text ${text}`;
       await page.setViewportSize({ width, height: 800 });
-      if (names === 'long') {
-        // The real answers, with longer names.
-        await page.route('**/api/v1/session**', async (route) => {
-          const answer = await route.fetch();
-          const body = await answer.text();
-          await route.fulfill({
-            response: answer,
-            body: body.replaceAll('Borea Demo Danışmanlık', TENANT).replace('Sami Ortakçı', PERSON),
-          });
-        });
-        await page.route('**/api/v1/tenant', async (route) => {
-          const answer = await route.fetch();
-          const body = await answer.text();
-          await route.fulfill({
-            response: answer,
-            body: body.replace('Borea Demo Danışmanlık', TENANT),
-          });
-        });
-      }
-      await page.goto('/sign-in');
-      await page.getByLabel(t('signIn.email')).fill('shared@example.org');
-      await page.getByLabel(t('signIn.password'), { exact: true }).focus();
-      await page.keyboard.insertText(passwordOf('shared@example.org'));
-      await page.keyboard.press('Enter');
-      await page.getByRole('button', { name: /borea-demo/ }).click();
-      await expect(page.getByRole('definition').first()).toBeVisible();
-      await page.addStyleTag({ content: `html { font-size: ${text} }` });
-      expect(await headerProblems(page)).toEqual([]);
+      await style.evaluate((element, size) => {
+        element.textContent = `html { font-size: ${size} }`;
+      }, text);
+      expect.soft(await headerProblems(page), size).toEqual([]);
       await expectSound(page);
-    });
-  }
+    }
+  });
 }

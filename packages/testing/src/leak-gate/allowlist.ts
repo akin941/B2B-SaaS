@@ -38,6 +38,7 @@ export type ExemptibleRule = (typeof EXEMPTIBLE_RULES)[number];
 export type RuleId =
   | ExemptibleRule
   | 'runtime-grants'
+  | 'needed-builtin'
   | 'default-privileges'
   | 'runtime-role'
   | 'role-membership'
@@ -224,7 +225,7 @@ const TENANT_LOCK: AllowlistEntry = {
     'Locks a topic of the closed list for the tenant of the transaction: app_runtime may not call ' +
     'the advisory lock functions, with which it could hold any key',
   privileges: { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] },
-  sha256: '6fd08752d39f9b27e8275853bfd9c2423c03c711eb848e6452be080013b2fa5d',
+  sha256: '6293db40f2db2cb72ab794fa56877bd8c1d7bdfa966c39eef304ef47ac491f90',
 };
 
 /** As PostgreSQL prints the conditions of the policies below. */

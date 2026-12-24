@@ -4,11 +4,13 @@
 -- key comes from the transaction's own tenant and a topic of a closed list. A new topic replaces
 -- this function in a later migration, and the leak gate's pin with it.
 -- Runs as app_owner, which the bootstrap gives this one lock function.
-CREATE FUNCTION app.try_lock_tenant_topic(topic text) RETURNS boolean
+-- Every type is written with its schema: names of types are looked for in pg_temp first, even with
+-- an empty search_path, and PL/pgSQL looks them up when the function runs (packages/db/README.md).
+CREATE FUNCTION app.try_lock_tenant_topic(topic pg_catalog.text) RETURNS pg_catalog.bool
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
-  tenant text := pg_catalog.current_setting('app.tenant_id', true);
+  tenant pg_catalog.text := pg_catalog.current_setting('app.tenant_id', true);
 BEGIN
   IF topic IS NULL OR topic NOT IN ('organization.tree') THEN
     RAISE EXCEPTION 'an unknown lock topic' USING ERRCODE = 'invalid_parameter_value';
@@ -21,5 +23,5 @@ BEGIN
     pg_catalog.hashtextextended(topic || ':' || tenant::pg_catalog.uuid::pg_catalog.text, 0));
 END
 $$;
-REVOKE ALL ON FUNCTION app.try_lock_tenant_topic(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.try_lock_tenant_topic(text) TO app_runtime;
+REVOKE ALL ON FUNCTION app.try_lock_tenant_topic(pg_catalog.text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.try_lock_tenant_topic(pg_catalog.text) TO app_runtime;

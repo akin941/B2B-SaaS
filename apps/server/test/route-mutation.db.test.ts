@@ -484,6 +484,11 @@ describe('the route leak suite goes red', () => {
     }),
   );
 
+  planted('a table named as written that is not', 'mutant.node.read', ['fixture'], (broken) => ({
+    served: [reading(false)],
+    fixtures: [nodeInPath('mutant.node.read', broken ? ['app.org_node'] : [])],
+  }));
+
   // The server's own log function cannot carry a canary (A1-07), so the defect is a logger beside
   // it: what the suite judges is everything it is given as the output of the server.
   const careless: string[] = [];

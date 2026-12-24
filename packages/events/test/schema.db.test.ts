@@ -6,10 +6,10 @@ import { createQueueDatabase, type QueueDatabase } from '@aibos/db/bootstrap';
 import { createScratchDatabase } from '@aibos/db/test-support';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { getConstructionPlans, PgBoss, type JobWithMetadata } from 'pg-boss';
+import { PgBoss, type JobWithMetadata } from 'pg-boss';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LIBRARY } from '../src/worker/library.ts';
-import { constructionPlan } from './construction-plan.ts';
+import { constructionPlan, wholePlanWithoutLock } from './construction-plan.ts';
 import { configFor, openDatabase, until, type Client, type TestDatabase } from './support/world.ts';
 
 let database: TestDatabase;
@@ -88,7 +88,7 @@ describe('the tables', () => {
     const fresh = await createScratchDatabase();
     try {
       const owner = await fresh.connect('app_owner');
-      await owner.query(getConstructionPlans('pgboss'));
+      await owner.query(wholePlanWithoutLock());
       expected = await shape(owner);
       await owner.end();
     } finally {

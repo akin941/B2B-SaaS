@@ -6,6 +6,17 @@ import { getConstructionPlans } from 'pg-boss';
 
 export const QUEUE_SCHEMA = 'pgboss';
 
+/**
+ * The library's plan as it is, less its lock: `app_owner` may not take a transaction-level advisory
+ * lock, and the migration does not have the line either.
+ */
+export function wholePlanWithoutLock(): string {
+  const lock = /\n\s*SELECT pg_advisory_xact_lock\(.*\);/g;
+  const plan = getConstructionPlans(QUEUE_SCHEMA);
+  if (plan.match(lock)?.length !== 1) throw new Error('The construction plan has not one lock');
+  return plan.replace(lock, '');
+}
+
 /** Each is taken out, and has to be there exactly once: a plan of another shape needs a review. */
 const REMOVED: readonly (readonly [string, RegExp])[] = [
   // The runner has its own transaction and its own lock, and these limits would hold for every

@@ -10,6 +10,12 @@ export const TENANT_OPENER = 'app.open_tenant_transaction(uuid, text)';
 /** Opens a transaction for one person before there is a tenant, for app_auth. */
 export const USER_OPENER = 'app.open_user_transaction(uuid)';
 
+/**
+ * The one lock app_runtime may take (packages/organization/migrations). It need not exist: a
+ * database gets it with its migrations.
+ */
+export const TENANT_LOCK = 'app.try_lock_tenant_topic(text)';
+
 /** The tables of the job library: jobs of every tenant (packages/events). It need not exist. */
 const QUEUE_SCHEMA = 'pgboss';
 /** What time it is, for the library: app_queue executes this and nothing else. */
@@ -25,10 +31,22 @@ interface QueueReach {
   readonly openPolicies: readonly string[];
   /** Policies that have to be there, and say more than `true`, where it can add a job. */
   readonly neededPolicies: readonly string[];
+  /** Of `RESTRICTED_BUILTINS`, those it may execute. */
+  readonly builtins: readonly string[];
+  /** Functions it may execute beside those it has to; each may be missing. */
+  readonly optional: readonly string[];
 }
-const NO_REACH: QueueReach = { privileges: [], openPolicies: [], neededPolicies: [] };
+const NO_REACH: QueueReach = {
+  privileges: [],
+  openPolicies: [],
+  neededPolicies: [],
+  builtins: [],
+  optional: [],
+};
 /** app_runtime: it adds a job, and reads which queues want one and with what settings. */
 const PUBLISHES: QueueReach = {
+  builtins: [],
+  optional: [TENANT_LOCK],
   privileges: [
     ...columns('SELECT', 'subscription', 'event name'),
     ...columns(
@@ -55,6 +73,9 @@ const PUBLISHES: QueueReach = {
 };
 /** app_queue: what the library does. */
 const RUNS_QUEUE: QueueReach = {
+  // The library's own locks, for the length of a transaction.
+  builtins: ['pg_advisory_xact_lock(bigint)', 'pg_try_advisory_xact_lock(bigint)'],
+  optional: [],
   privileges: [
     ...['SELECT version', 'UPDATE version.flow_on', 'SELECT subscription', 'SELECT queue'],
     ...columns(
@@ -97,6 +118,33 @@ export const SQL_TEXT_FUNCTIONS: readonly string[] = [
   'ts_rewrite(tsquery, text)',
 ];
 
+const bothKinds = (name: string): string[] => [`${name}(bigint)`, `${name}(integer, integer)`];
+
+/**
+ * Built-ins that act on other sessions or leave something behind that no rollback takes back:
+ * advisory locks, cancelling and ending sessions, notifications and messages in the write-ahead
+ * log. The bootstrap takes them from everyone; `app_queue` gets two of them back.
+ */
+export const RESTRICTED_BUILTINS: readonly string[] = [
+  ...[
+    'pg_advisory_lock',
+    'pg_advisory_lock_shared',
+    'pg_try_advisory_lock',
+    'pg_try_advisory_lock_shared',
+    'pg_advisory_xact_lock',
+    'pg_advisory_xact_lock_shared',
+    'pg_try_advisory_xact_lock',
+    'pg_try_advisory_xact_lock_shared',
+  ].flatMap(bothKinds),
+  'pg_cancel_backend(integer)',
+  'pg_terminate_backend(integer, bigint)',
+  'pg_notify(text, text)',
+  'pg_logical_emit_message(boolean, text, text, boolean)',
+  'pg_logical_emit_message(boolean, text, bytea, boolean)',
+];
+/** By name, so that a form that a later version adds is judged too. */
+const RESTRICTED_NAMES = [...new Set(RESTRICTED_BUILTINS.map((name) => name.split('(')[0]))];
+
 /**
  * The policies of `app_auth` that are open on purpose, as a violation prints them: sign-in looks a
  * person up, or adds one, before anybody is named (ADR-0025), and writes a platform audit event,
@@ -138,6 +186,7 @@ export type RoleViolationProperty =
   | 'role-setting'
   | 'set-config-function'
   | 'sql-text-function'
+  | 'restricted-function'
   | 'settings-update'
   | 'missing-function'
   | 'application-function'
@@ -320,8 +369,8 @@ settings(property, role, detail) AS (
       WHERE allowed.entry OPERATOR(pg_catalog.=) c.entry
     )
 ),
-functions(oid, schema, owner, acl, name) AS (
-  SELECT p.oid, n.nspname, p.proowner,
+functions(oid, schema, owner, proname, acl, name) AS (
+  SELECT p.oid, n.nspname, p.proowner, p.proname,
          -- Without an ACL the built-in default holds, which includes PUBLIC.
          coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner)), pg_catalog.format(
            '%s%s(%s)',
@@ -334,6 +383,7 @@ functions(oid, schema, owner, acl, name) AS (
      OR n.nspname OPERATOR(pg_catalog.<>) 'pg_catalog'
      OR p.proname OPERATOR(pg_catalog.=) ANY (ARRAY['query_to_xml', 'query_to_xmlschema',
           'query_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite'])
+     OR p.proname OPERATOR(pg_catalog.=) ANY ($10::pg_catalog.text[])
 ),
 grantees(oid, grantee) AS (
   SELECT f.oid, CASE WHEN a.grantee OPERATOR(pg_catalog.=) 0 THEN 'PUBLIC'
@@ -355,6 +405,14 @@ calls(property, role, detail) AS (
   WHERE f.schema OPERATOR(pg_catalog.=) 'pg_catalog'
     AND f.name OPERATOR(pg_catalog.=) ANY ($4::pg_catalog.text[])
     AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
+  -- $11: those of the closed list that this role has to have.
+  UNION ALL
+  SELECT 'restricted-function', roles.rolname, f.name
+  FROM roles CROSS JOIN functions f
+  WHERE f.schema OPERATOR(pg_catalog.=) 'pg_catalog'
+    AND f.proname OPERATOR(pg_catalog.=) ANY ($10::pg_catalog.text[])
+    AND f.name OPERATOR(pg_catalog.<>) ALL ($11::pg_catalog.text[])
+    AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
   UNION ALL
   SELECT 'settings-update', rolname, NULL FROM roles
   WHERE pg_catalog.has_any_column_privilege(
@@ -364,7 +422,7 @@ calls(property, role, detail) AS (
   SELECT 'application-function', roles.rolname, f.name
   FROM roles CROSS JOIN functions f
   WHERE f.schema OPERATOR(pg_catalog.<>) ALL (ARRAY['pg_catalog', 'information_schema'])
-    AND f.name OPERATOR(pg_catalog.<>) ALL ($3::pg_catalog.text[])
+    AND f.name OPERATOR(pg_catalog.<>) ALL ($3::pg_catalog.text[] OPERATOR(pg_catalog.||) $12::pg_catalog.text[])
     AND pg_catalog.has_function_privilege(roles.oid, f.oid, 'EXECUTE')
   UNION ALL
   SELECT 'missing-function', me.rolname, wanted.name
@@ -376,13 +434,13 @@ calls(property, role, detail) AS (
   UNION ALL
   SELECT 'function-grant-option', me.rolname, f.name
   FROM me CROSS JOIN functions f
-  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[])
+  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[] OPERATOR(pg_catalog.||) $12::pg_catalog.text[])
     AND pg_catalog.has_function_privilege(me.oid, f.oid, 'EXECUTE WITH GRANT OPTION')
   UNION ALL
   SELECT DISTINCT 'shared-function', me.rolname,
          f.name OPERATOR(pg_catalog.||) ' to ' OPERATOR(pg_catalog.||) g.grantee
   FROM me CROSS JOIN functions f JOIN grantees g ON g.oid OPERATOR(pg_catalog.=) f.oid
-  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[])
+  WHERE f.name OPERATOR(pg_catalog.=) ANY ($3::pg_catalog.text[] OPERATOR(pg_catalog.||) $12::pg_catalog.text[])
     AND g.grantee OPERATOR(pg_catalog.<>) me.rolname
   UNION ALL
   SELECT DISTINCT 'shared-set-config', me.rolname,
@@ -595,6 +653,9 @@ export async function assertRuntimeRole(
     reach.closed,
     [...reach.queue.privileges],
     [...reach.queue.neededPolicies],
+    RESTRICTED_NAMES,
+    [...reach.queue.builtins],
+    [...reach.queue.optional],
   ]);
   const rows = result as Row[];
   const [first] = rows;

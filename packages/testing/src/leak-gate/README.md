@@ -49,7 +49,7 @@ CREATE POLICY tenant_isolation ON app.example FOR ALL TO app_runtime
 | `auth-grants` | `app_auth`'un, izin listesinde yazmayan herhangi bir şema, tablo, sütun, sequence veya fonksiyon yetkisi (policy'leri `policy-exact` yargılar) |
 | `exact-privileges` | izin listesindeki nesnede bir uygulama rolünün fiili yetkisi girdide yazandan farklı (fazla veya eksik) |
 | `default-privileges` | varsayılan yetkiler beklenen kümeden farklı |
-| `runtime-role` | `assertRuntimeRole` iki uygulama rolünden birinde geçmiyor; `app_owner` yok, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION` veya herhangi bir role üye |
+| `runtime-role` | `assertRuntimeRole` bir uygulama rolünde geçmiyor (bootstrap'ın geri aldığı yerleşik fonksiyonlardan birini çalıştırabilmek de buna girer: `restricted-function`); `app_owner` yok, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, `REPLICATION` veya herhangi bir role üye |
 | `role-membership` | bir uygulama rolü herhangi bir role üye (`SET ROLE` ile ulaşır, `NOINHERIT` engellemez) |
 | `unknown-grantee` | `app` dahil herhangi bir şemadaki nesnede dört rolden (`app_owner`, `app_runtime`, `app_auth`, `app_queue`) başkasına yetki |
 | `unknown-role` | bu dördü, bootstrap superuser ve `pg_` rolleri dışında `LOGIN`, `BYPASSRLS`, `SUPERUSER` veya herhangi bir sahipliği olan rol (roller cluster genelindedir) |
@@ -217,7 +217,8 @@ Katalog kapısı policy metnini kanonik metinle birebir karşılaştırdığı i
 - **Planlayıcı tahminleri** (`EXPLAIN` satır ve maliyet tahminleri) bütün tenant'ların istatistiklerini kullanır, RLS satırları gizlese de: `sütun < x` üzerinde ikili aramayla başka tenant'ın değeri bulunabilir. Rolün sorgulayabildiği her tablonun indeksli veya karşılaştırılabilir **her** sütunu için geçerlidir (`app_user.id` üzerinde gösterildi: 20.000 kişide 127 sorgu). Ham SQL gerekir; `withTenantTx` `EXPLAIN`'i reddeder. Sonuç: iç kimlik gizli sayılmaz.
 - Bütün tenant'ların toplam satır sayısı: `EXPLAIN ANALYZE` ("Rows Removed by Filter"), `pg_stat_user_tables.n_live_tup`, `pg_class.reltuples`. `pg_stats` (satır değerleri) hiçbir şey göstermez.
 - Koşulsuz `MERGE`, tabloda başkasının satırı olduğunu ele verir (tek bit): `WHEN MATCHED` hata verir, `ON true WHEN NOT MATCHED THEN INSERT` ise hatasız biçimde hiçbir şey eklemez. **Uygulama kodu için kural:** `MERGE … ON true` yazılmaz; her zaman anahtar üzerinden birleştirilir.
-- `pg_terminate_backend`: başka bir oturumu sonlandırabilir.
+- Başka bir oturumu iptal edemez veya sonlandıramaz (`pg_cancel_backend`, `pg_terminate_backend`), advisory kilit alamaz (tek yolu `app.try_lock_tenant_topic`), bildirim gönderemez (`pg_notify`) ve WAL'a ileti yazamaz: bootstrap bu fonksiyonları geri alır (`restricted-function`). `SET` ve `NOTIFY` birer utility deyimidir, yetki sorulmaz; onları `withTenantTx` reddeder.
+- Kendi tenant'ının `app.try_lock_tenant_topic` kilidini transaction boyunca tutabilir: öteki tenant'ları bekletmez.
 - `SET app.tenant_id` ile tenant'ı kendisi değiştirebilir (utility deyimi). Bir `SELECT` içinden değiştiremez: `set_config` rolde yoktur. Ham yürütücü bağlamı bu yüzden `SET` ile kurar.
 
 **Diğer:** süre kanalları ve kütüphane şemaları denenmez. `SECURITY DEFINER` fonksiyon yalnız argümansız çağrılır; yalnız belirli bir tenant'a veya koşula açılan bir fonksiyon görülmez.

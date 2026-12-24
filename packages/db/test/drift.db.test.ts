@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import type pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createAuthDb, createDb, createQueueDatabase } from '../src/bootstrap/index.ts';
-import { TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
+import { RESTRICTED_BUILTINS, TENANT_OPENER, USER_OPENER } from '../src/role-assert.ts';
 import { repositoryRoot, type ScratchDb } from '../src/test-support/index.ts';
 import { configFor, createRealDatabase, createSampleDatabase } from './gate.ts';
 
@@ -36,7 +36,8 @@ async function state(): Promise<unknown> {
             CASE WHEN n.nspname = 'app' THEN md5(pg_get_functiondef(p.oid)) END AS definition,
             (SELECT array_agg(a::text ORDER BY a::text) FROM unnest(p.proacl) a) AS acl
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-     WHERE n.nspname = 'app' OR p.proname IN ('set_config', 'query_to_xml', 'query_to_xmlschema',
+     WHERE n.nspname = 'app' OR p.proname ~ 'advisory_.*lock|_backend$|^pg_notify$|^pg_logical_emit'
+        OR p.proname IN ('set_config', 'query_to_xml', 'query_to_xmlschema',
        'query_to_xml_and_xmlschema', 'ts_stat', 'ts_rewrite', 'lo_creat', 'lo_create',
        'lo_from_bytea', 'lo_put', 'lowrite', 'lo_truncate', 'lo_truncate64')
      UNION ALL
@@ -82,6 +83,17 @@ const REPLACE_USER = `CREATE OR REPLACE FUNCTION app.open_user_transaction(user_
   RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''`;
 const NOT_OPENED = '"opener" failed: no transaction could be opened (SQLSTATE 42501)';
 const SET_CONFIG = 'pg_catalog.set_config(text, text, boolean)';
+/** One of each group of the closed list, and what app_owner and app_queue get back of it. */
+const SESSION_LOCK = 'pg_advisory_lock(bigint)';
+const XACT_LOCK: string = 'pg_advisory_xact_lock(bigint)';
+const GROUPS = [
+  ['session advisory locks', SESSION_LOCK],
+  ['transaction advisory locks', 'pg_try_advisory_xact_lock(integer, integer)'],
+  ['cancelling a session', 'pg_cancel_backend(integer)'],
+  ['ending a session', 'pg_terminate_backend(integer, bigint)'],
+  ['notifications', 'pg_notify(text, text)'],
+  ['messages in the write-ahead log', 'pg_logical_emit_message(boolean, text, text, boolean)'],
+] as const;
 
 describe('running the bootstrap file again', () => {
   it('changes nothing in a database as it should be', async () => {
@@ -157,6 +169,13 @@ describe('running the bootstrap file again', () => {
         ],
       );
     }),
+    // Both pools see what PUBLIC holds.
+    ...GROUPS.map(([group, name]): [string, string, string, string] => [
+      `${group} granted to PUBLIC`,
+      `GRANT EXECUTE ON FUNCTION ${name} TO PUBLIC`,
+      `restricted-function [${name}]`,
+      `restricted-function [${name}]`,
+    ]),
     [
       'schema app owned by another role',
       'ALTER SCHEMA app OWNER TO postgres',
@@ -216,6 +235,11 @@ describe('running the bootstrap file again', () => {
         role === 'app_runtime' ? ([seen, other] as const) : ([other, seen] as const);
       const rows: [string, string, readonly [string | null, string | null]][] = [
         ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO $role', own('create-in-app')],
+        ...GROUPS.map(([group, name]): (typeof rows)[number] => [
+          group,
+          `GRANT EXECUTE ON FUNCTION ${name} TO $role`,
+          own(`restricted-function [${name}]`),
+        ]),
         [
           'set_config',
           `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO $role`,
@@ -287,6 +311,18 @@ describe('running the bootstrap file again', () => {
     ['CREATE on schema app', 'GRANT CREATE ON SCHEMA app TO app_queue'],
     ['CREATE on schema public', 'GRANT CREATE ON SCHEMA public TO app_queue'],
     ['the tenant opener', `GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO app_queue`],
+    ...GROUPS.filter(([, name]) => name !== XACT_LOCK).map(([group, name]) => [
+      group,
+      `GRANT EXECUTE ON FUNCTION ${name} TO app_queue`,
+    ]),
+    [
+      'one of its own two locks with grant option',
+      `GRANT EXECUTE ON FUNCTION ${XACT_LOCK} TO app_queue WITH GRANT OPTION`,
+    ],
+    [
+      'one of its own two locks taken away',
+      `REVOKE EXECUTE ON FUNCTION ${XACT_LOCK} FROM app_queue`,
+    ],
     ['the user opener', `GRANT EXECUTE ON FUNCTION ${USER_OPENER} TO app_queue`],
     ['set_config', `GRANT EXECUTE ON FUNCTION ${SET_CONFIG} TO app_queue`],
     ['a query-from-text function', 'GRANT EXECUTE ON FUNCTION ts_stat(text) TO app_queue'],
@@ -313,6 +349,32 @@ describe('running the bootstrap file again', () => {
     expect(await state()).not.toEqual(pinned);
     await superuser.query(bootstrap);
     expect(await state()).toEqual(pinned);
+  });
+
+  it.each([
+    `REVOKE EXECUTE ON FUNCTION ${SESSION_LOCK} FROM app_owner`,
+    'REVOKE EXECUTE ON FUNCTION pg_try_advisory_xact_lock(bigint) FROM app_owner',
+    'GRANT EXECUTE ON FUNCTION pg_terminate_backend(integer, bigint) TO app_owner',
+  ])('restores what app_owner holds: %s', async (drift) => {
+    const pinned = await state();
+    await superuser.query(drift);
+    expect(await state()).not.toEqual(pinned);
+    await superuser.query(bootstrap);
+    expect(await state()).toEqual(pinned);
+  });
+
+  /** The database as PostgreSQL makes it: what every role could do before the file said otherwise. */
+  it('is what takes the closed list from a database that has it from PUBLIC', async () => {
+    await superuser.query(`GRANT EXECUTE ON FUNCTION ${RESTRICTED_BUILTINS.join(', ')} TO PUBLIC`);
+    for (const message of [await startUp(), await authStartUp()]) {
+      for (const name of RESTRICTED_BUILTINS) {
+        expect(message).toContain(`restricted-function [${name}]`);
+      }
+      expect(message).toContain(NAMES_THE_FILE);
+    }
+    await superuser.query(bootstrap);
+    expect(await startUp()).toBeNull();
+    expect(await authStartUp()).toBeNull();
   });
 
   it.each<[string, string, boolean, typeof startUp]>([
@@ -682,6 +744,19 @@ describe('a table that has drifted', () => {
     await owner.query(drift);
     expect(await open[pool]()).toContain(seen);
   });
+
+  it.each(GROUPS.filter(([, name]) => name !== XACT_LOCK))(
+    'at the job queue the pool does not start with %s',
+    async (_, name) => {
+      const admin = await real.connect('superuser');
+      await admin.query(`GRANT EXECUTE ON FUNCTION ${name} TO app_queue`);
+      expect(await open.queue()).toContain(`restricted-function [${name}]`);
+      expect(await open.queue()).toContain(NAMES_THE_FILE);
+      await admin.query(bootstrap);
+      await admin.end();
+      expect(await open.queue()).toBeNull();
+    },
+  );
 
   it('is not the business of the pre-login role in schema auth', async () => {
     // Its own privileges there are the leak gate's: start-up does not compare them (ADR-0026).

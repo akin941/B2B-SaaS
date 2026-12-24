@@ -73,6 +73,9 @@ function curedByBootstrap({ property, role, detail }: RoleViolation): boolean {
     case 'sql-text-function':
     case 'settings-update':
       return RESET.includes(role);
+    // The file takes these from app_queue too, and gives it back what the queue uses.
+    case 'restricted-function':
+      return RESET.includes(role) || role === 'app_queue';
     case 'missing-function':
     case 'function-grant-option':
       return detail !== undefined && HOLDERS[detail] === role;

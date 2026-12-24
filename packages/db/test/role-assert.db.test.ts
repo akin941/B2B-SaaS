@@ -11,6 +11,7 @@ import {
 import {
   PRE_LOGIN_OPEN_POLICIES,
   QUEUE_CLOCK,
+  RESTRICTED_BUILTINS,
   SQL_TEXT_FUNCTIONS,
   TENANT_OPENER,
   USER_OPENER,
@@ -251,6 +252,7 @@ describe('assertRuntimeRole fails', () => {
       'create-in-database',
       'create-in-public',
       'function-grant-option',
+      ...Array<string>(RESTRICTED_BUILTINS.length).fill('restricted-function'),
       'server-file-function',
       'set-config-function',
       'settings-update',
@@ -364,6 +366,25 @@ describe('assertRuntimeRole fails', () => {
       }
     }
   });
+
+  // One red case for each: the closed list, whatever group, to the role or to PUBLIC.
+  it.each(RESTRICTED_BUILTINS)(
+    'for a restricted built-in: GRANT EXECUTE ON %s, to the role or to PUBLIC',
+    async (detail) => {
+      const role = await temporaryRole(`builtin${String(cleanups.length)}`);
+      expect(await violationsOfLogin(role)).toEqual([]);
+      for (const grantee of [role, 'PUBLIC']) {
+        await admin.query(`GRANT EXECUTE ON FUNCTION ${detail} TO ${grantee}`);
+        try {
+          expect(await violationsOfLogin(role)).toEqual([
+            { property: 'restricted-function', role, detail },
+          ]);
+        } finally {
+          await admin.query(`REVOKE EXECUTE ON FUNCTION ${detail} FROM ${grantee}`);
+        }
+      }
+    },
+  );
 
   it('for an opener or set_config that another role holds, and for a grant option', async () => {
     const role = await temporaryRole('alone');
@@ -676,6 +697,9 @@ describe('assertRuntimeRole fails', () => {
       const role = 'app_runtime';
       expect(await violationsOf(client)).toEqual([
         { property: 'missing-function', role, detail: TENANT_OPENER },
+        ...[...RESTRICTED_BUILTINS]
+          .sort()
+          .map((detail) => ({ property: 'restricted-function', role, detail })),
         { property: 'schema-missing', role },
         { property: 'set-config-function', role },
         { property: 'settings-update', role },

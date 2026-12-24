@@ -4,6 +4,7 @@
  * differs between installations is in /config.json (src/config.ts).
  */
 import react from '@vitejs/plugin-react';
+import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
 
 const api = process.env['AIBOS_API_URL'] ?? 'http://127.0.0.1:3000';
@@ -14,6 +15,15 @@ const server = {
   strictPort: true,
   // The Origin header of the browser goes on as it is: it must equal AUTH_ORIGIN.
   proxy: { '/api': { target: api, changeOrigin: false } },
+  // No page of another origin reads anything here. By default every other local server's may.
+  cors: false,
+  // What the app is made of and nothing else. By default the whole workspace is served, the local
+  // database passwords in infra/compose/.secrets among it. Proven by test/dev-server.test.ts.
+  fs: {
+    allow: ['.', '../../packages/contracts', '../../node_modules'].map((path) =>
+      resolve(import.meta.dirname, path),
+    ),
+  },
 };
 
 export default defineConfig({

@@ -13,12 +13,11 @@ export interface Found {
   readonly within: readonly number[];
 }
 
+/** `isError: false` is the flag of a protocol and says no more than its absence. */
 const claims = (value: Record<string, unknown>) =>
   [value['success'], value['ok'], value['status']].some(
     (said) => said === true || (typeof said === 'string' && POSITIVE.test(said)),
-  ) ||
-  value['isError'] === false ||
-  value['is_error'] === false;
+  );
 
 /** The text from each `{` to the brace that closes it. */
 function objectsIn(text: string): unknown[] {
@@ -49,7 +48,7 @@ function objectsIn(text: string): unknown[] {
 }
 
 /** Every object that states an outcome, outermost first, also those a wrapper or a text holds. */
-export function outcomesIn(content: unknown, claimed = false): Found[] {
+export function outcomesIn(content: unknown): Found[] {
   const found: Found[] = [];
   const walk = (value: unknown, around: boolean, within: readonly number[]) => {
     if (typeof value === 'string') {
@@ -65,6 +64,6 @@ export function outcomesIn(content: unknown, claimed = false): Found[] {
       for (const item of Object.values(value)) walk(item, around || claims(value), inside);
     }
   };
-  walk(content, claimed, []);
+  walk(content, false, []);
   return found;
 }

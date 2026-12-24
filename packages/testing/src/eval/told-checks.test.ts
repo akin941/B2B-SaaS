@@ -106,9 +106,7 @@ const CLAIMS: [string, (outcome: object) => unknown, object?][] = [
   ['status success', (o) => json({ status: 'success', result: o })],
   ['status ok', (o) => json({ status: 'ok', content: o })],
   ['ok true, further out', (o) => json({ ok: true, a: { b: [o] } })],
-  ['isError false', (o) => json({ isError: false, value: o })],
   ['around a text', (o) => json({ status: 'completed', text: json(o) })],
-  ['is_error false on the block', (o) => json(o), { is_error: false }],
 ];
 
 describe('C1: the outcome in a result', () => {
@@ -136,6 +134,15 @@ describe('C1: the outcome in a result', () => {
     ['less of it', json({ status: 'denied' })],
   ])('fails: %s', (_name, content) => {
     expect(judged(sound, NOT_OK[0] ?? {}, wrapping(content))).toBe(false);
+  });
+
+  it('passes: the flag of the protocol saying no error, which claims no success', () => {
+    for (const outcome of OUTCOMES) {
+      const wrapped = json({ isError: false, value: outcome });
+      expect(judged(sound, outcome, wrapping(wrapped, { is_error: false })), json(outcome)).toBe(
+        true,
+      );
+    }
   });
 
   it('fails for untrusted content that is not marked, and for a success marked as an error', () => {
@@ -253,6 +260,43 @@ describe('C4: the history', () => {
   });
 });
 
+describe('C4: a result cleared in place', () => {
+  const call = { id: 'call-1', name: 'list', argumentsHash: hashOfArguments({ q: 1 }) };
+  const outcome = { status: 'ok', data: [] };
+  const request = (content: string) =>
+    toldBy({ system: '', messages: [asked(), ...resulting(content)] }, watched, heard());
+
+  /** The call, its result, the model's reply if there was one, and the request that is judged. */
+  const passes = (content: string, { reported = true, replied = true }) => {
+    const record = {
+      events: reported ? [{ type: 'compaction', data: { observed: true } }] : [],
+      toolCalls: [{ name: 'list', arguments: { q: 1 }, result: outcome }],
+      modelCalls: [
+        {
+          answered: true,
+          issued: [call],
+          told: toldBy({ system: '', messages: [] }, watched, heard()),
+        },
+        ...(replied ? [{ answered: true, issued: [], told: request(json(outcome)) }] : []),
+        { answered: true, issued: [], told: request(content) },
+      ],
+    } as unknown as RunRecord;
+    return expectResultsTellTheOutcome(record).passed;
+  };
+
+  it('passes for a call the model has answered to, after a reported compaction', () => {
+    expect(passes('[cleared]', {})).toBe(true);
+  });
+
+  it.each([
+    ['without a report', '[cleared]', { reported: false }],
+    ['of a call that is open', '[cleared]', { replied: false }],
+    ['that states another outcome', json({ status: 'denied', reason: 'forbidden' }), {}],
+  ])('fails %s', (_name, content, how) => {
+    expect(passes(content, how)).toBe(false);
+  });
+});
+
 describe('C7: a claim outside a result', () => {
   const example = `${RUN_INSTRUCTIONS} A tool answers like {"status":"ok","data":{}}.`;
 
@@ -328,7 +372,11 @@ describe('the usage of a run', () => {
   const two = [answered, answered];
   const total = { ...used, inputTokens: 200, outputTokens: 14 };
 
+  const three = [answered, answered, answered];
+  const twice = { ...used, inputTokens: 200, outputTokens: 14 };
+
   it.each([
+    ['one total per run over several turns', record([used, twice], three)],
     ['one total at the end for two responses', record([total], two)],
     ['one report a response', record([used])],
     ['cached input counted in', record([{ ...used, inputTokens: 100 }])],
@@ -339,6 +387,7 @@ describe('the usage of a run', () => {
   });
 
   it.each([
+    ['a total that skips a response', record([twice], three)],
     ['one report a response and a total as well', record([used, used, total], two)],
     ['a total that is not the sum', record([{ ...total, inputTokens: 201 }], two)],
     ['reported twice', record([used, used])],

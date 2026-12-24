@@ -120,7 +120,7 @@ function toldResult(
 ): ToldResult {
   const content = blocksOf(block['content']);
   const texts = content.map((part) => part['text']);
-  const found = outcomesIn(texts, block['is_error'] === false);
+  const found = outcomesIn(texts);
   const id = String(block['tool_use_id']);
   return {
     callId: ids.has(id) ? id : '',

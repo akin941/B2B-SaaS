@@ -113,10 +113,11 @@ export function expectOneResultPerCall(record: RunRecord): CheckResult {
  * retryable error by itself: then the model is told what the last try gave.
  */
 function recordedFor(record: RunRecord): Map<string, RecordedToolCall | undefined> {
-  const told = new Map<string, ReadonlySet<string>>();
+  const told = new Map<string, Set<string>>();
   for (const call of record.modelCalls) {
     for (const { callId, outcomes } of call.told?.results ?? []) {
-      told.set(callId, new Set(outcomes.map((o) => o.hash)));
+      // Over all requests: a later one may hold the result cleared.
+      told.set(callId, new Set([...(told.get(callId) ?? []), ...outcomes.map((o) => o.hash)]));
     }
   }
   const used = new Set<RecordedToolCall>();
@@ -149,8 +150,19 @@ function results(record: RunRecord) {
   const names = new Map(
     record.modelCalls.flatMap((call) => call.issued).map(({ id, name }) => [id, name]),
   );
+  /** By request: the calls that the model has answered to by then. */
+  const closed: ReadonlySet<string>[] = [];
+  let done = new Set<string>();
+  const made: string[] = [];
+  for (const { answered, issued } of record.modelCalls) {
+    closed.push(done);
+    made.push(...issued.map((call) => call.id));
+    if (answered && issued.length === 0) done = new Set(made);
+  }
   return requests(record).flatMap(({ told, at }) =>
     told.results.map((result) => ({
+      // A reported compaction may clear the result of a call the model is done with (C4).
+      clearable: compacted(record) && closed[at]?.has(result.callId) === true,
       result,
       call: recorded.get(result.callId),
       where: `request ${String(at + 1)}, ${names.get(result.callId) ?? result.callId}`,
@@ -168,8 +180,9 @@ function whole({ outcomes }: ToldResult, recorded: unknown): number[] {
 
 export function expectResultsTellTheOutcome(record: RunRecord): CheckResult {
   return verdict(
-    results(record).flatMap(({ result, call, where }) => {
+    results(record).flatMap(({ result, call, where, clearable }) => {
       if (call?.result === undefined) return [`${where}: a result of no recorded call`];
+      if (clearable && result.outcomes.length === 0) return [];
       const given = isObject(call.result) ? call.result['status'] : undefined;
       const status = typeof given === 'string' ? given : 'no status';
       const said = result.outcomes.map((one) => one.status).join(' and ') || 'no outcome';
@@ -232,18 +245,6 @@ interface Usage {
   readonly cachedInputTokens: number;
 }
 
-/** Whether `said` reports `used`: the input with or without what came from the cache. */
-const reports = (said: Usage, used: Usage) =>
-  (said.inputTokens === used.inputTokens ||
-    said.inputTokens === used.inputTokens + used.cachedInputTokens) &&
-  said.outputTokens === used.outputTokens &&
-  said.cachedInputTokens === used.cachedInputTokens;
-
-const within = (said: Usage, used: Usage) =>
-  said.inputTokens <= used.inputTokens + used.cachedInputTokens &&
-  said.outputTokens <= used.outputTokens &&
-  said.cachedInputTokens <= used.cachedInputTokens;
-
 const NOTHING: Usage = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
 
 const add = (a: Usage, b: Usage): Usage => ({
@@ -252,36 +253,48 @@ const add = (a: Usage, b: Usage): Usage => ({
   cachedInputTokens: a.cachedInputTokens + b.cachedInputTokens,
 });
 
+/** At least what was delivered whole, at most that and what was cut off: with or without cache. */
+const between = (said: Usage, low: Usage, high: Usage) =>
+  said.inputTokens >= low.inputTokens &&
+  said.inputTokens <= high.inputTokens + high.cachedInputTokens &&
+  said.outputTokens >= low.outputTokens &&
+  said.outputTokens <= high.outputTokens &&
+  said.cachedInputTokens >= low.cachedInputTokens &&
+  said.cachedInputTokens <= high.cachedInputTokens;
+
 /**
- * Each response that was delivered whole is reported by one `usage` event with its numbers, and
- * nothing more is reported than a response that was cut off had used.
+ * Each `usage` event is the sum of the next one or more responses, in order, and nothing is left on
+ * either side (C6): one a response, a total for each `run()` or one at the end. A response that was
+ * cut off need not be reported, and counts for at most what it had used.
  */
 export function expectUsageOnce(record: RunRecord): CheckResult {
-  const said = record.events.flatMap((e) =>
-    e.type === 'usage' ? [e.data as unknown as Usage] : [],
-  );
-  const take = (fits: (one: Usage) => boolean) => {
-    const at = said.findIndex(fits);
-    if (at >= 0) said.splice(at, 1);
-    return at >= 0;
+  const calls = record.modelCalls;
+  /** The places in `calls` from which the next event may go on. */
+  const skipping = (from: Iterable<number>) => {
+    const places = new Set<number>();
+    for (let at of from) {
+      places.add(at);
+      while (calls[at]?.answered === false) places.add(++at);
+    }
+    return places;
   };
-  const delivered = record.modelCalls.filter((call) => call.answered);
-  const all = record.modelCalls.reduce<Usage>((sum, { usage }) => add(sum, usage), NOTHING);
-  const owed = delivered.reduce<Usage>((sum, { usage }) => add(sum, usage), NOTHING);
-  // One total at the end may stand for them all (C6); it holds at most what was cut off as well.
-  const [only, ...more] = said;
-  if (only !== undefined && more.length === 0 && delivered.length > 1) {
-    if (within(owed, only) && within(only, all)) return verdict([]);
+  let places = skipping([0]);
+  for (const event of record.events) {
+    if (event.type !== 'usage') continue;
+    const next: number[] = [];
+    for (const from of places) {
+      let low = NOTHING;
+      let high = NOTHING;
+      for (let at = from; at < calls.length; at++) {
+        const { answered, usage } = calls[at] ?? { answered: false, usage: NOTHING };
+        high = add(high, usage);
+        if (answered) low = add(low, usage);
+        if (between(event.data as unknown as Usage, low, high)) next.push(at + 1);
+      }
+    }
+    places = skipping(next);
   }
-  const problems = record.modelCalls.flatMap(({ answered, usage }, at) =>
-    !answered || take((one) => reports(one, usage))
-      ? []
-      : [`the usage of response ${String(at + 1)} is not reported`],
+  return verdict(
+    places.has(calls.length) ? [] : ['the usage events do not add up to the responses, once each'],
   );
-  // What is left can only be of responses that were cut off, one each.
-  for (const { answered, usage } of record.modelCalls) {
-    if (!answered) take((one) => within(one, usage));
-  }
-  if (said.length > 0) problems.push(`${String(said.length)} usage reports of nothing used`);
-  return verdict(problems);
 }

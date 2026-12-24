@@ -49,6 +49,9 @@ export const test = base.extend<{ watched: undefined }>({
     async ({ context, baseURL }, use, testInfo) => {
       const { foreign, errors } = watch(context, new URL(baseURL ?? '').origin);
       await use(undefined);
+      // A failed assertion on a part of the page carries an accessibility snapshot of it, which
+      // holds a password field's text whatever the markup says. It goes to `error-context.md`.
+      for (const error of testInfo.errors) delete (error as { errorContext?: string }).errorContext;
       if (testInfo.status !== testInfo.expectedStatus) {
         for (const [index, page] of context.pages().entries()) {
           await page.evaluate(() => {
@@ -111,6 +114,12 @@ export function soundnessProblems(page: Page): Promise<string[]> {
 export async function expectSound(page: Page): Promise<void> {
   expect(await soundnessProblems(page)).toEqual([]);
 }
+
+/**
+ * A wider font than this machine's, on any machine: the app takes the fonts of the system, and they
+ * differ in width. About 15 % more, which is past the wide ones (DejaVu Sans, Verdana).
+ */
+export const WIDE_TEXT = '*, *::before, *::after { letter-spacing: 0.08em !important; }';
 
 /**
  * The header keeps its promise: the tenant name is readable, nothing lies over anything else and

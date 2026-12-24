@@ -10,7 +10,8 @@
 import { defineConfig } from '@playwright/test';
 
 // No snapshot of the page at a failure: it is taken from the accessibility tree, which holds the
-// text of a password field whatever the markup says. What this does not stop: globalTeardown.
+// text of a password field whatever the markup says. The snapshot that a failed assertion carries
+// with its error is removed by the fixture of e2e/support.ts.
 process.env['PLAYWRIGHT_NO_COPY_PROMPT'] = '1';
 
 export default defineConfig({
@@ -18,7 +19,6 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   // Not under dist/, which is what the web server serves and what a build caches.
   outputDir: './browser-results',
-  globalTeardown: './e2e/no-page-snapshots.ts',
   // One server with limits per person and per address: the tests run one after another.
   workers: 1,
   forbidOnly: true,

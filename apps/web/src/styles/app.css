@@ -255,6 +255,12 @@ button {
   white-space: nowrap;
 }
 
+.brand-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .brand-mark {
   flex: none;
   width: 1.75rem;
@@ -595,7 +601,9 @@ button {
 
 .topbar-grid {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  /* A wider font takes its room from the product name first: its column may shrink to the mark, and
+     the language and the account keep what they need. */
+  grid-template-columns: minmax(1.75rem, max-content) minmax(0, 1fr) auto auto;
   grid-template-areas:
     'brand . language user'
     'workspace workspace workspace workspace';
@@ -870,6 +878,8 @@ button {
 @container topbar (min-width: 64rem) {
   .topbar-grid {
     grid-template-areas: 'brand workspace language user';
+    /* The tenant's column keeps its room; the person's name is cut before the tenant's is. */
+    grid-template-columns: auto minmax(26rem, 1fr) auto minmax(0, max-content);
     column-gap: var(--space-4);
     min-height: 3.5rem;
   }
@@ -895,8 +905,15 @@ button {
     display: block;
   }
 
+  .user-menu,
+  .user-toggle {
+    min-width: 0;
+    max-width: 100%;
+  }
+
   .user-name {
     overflow: hidden;
+    min-width: 0;
     max-width: 12rem;
     text-overflow: ellipsis;
     white-space: nowrap;

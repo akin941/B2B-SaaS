@@ -19,6 +19,9 @@ case "${COMPOSE_PROJECT_NAME:-}" in
   ;;
 esac
 
+# The data directory of this throwaway database is in memory (infra/compose/compose.ci.yml).
+export AIBOS_DB_IN_MEMORY=1
+
 finish() {
   status=$?
   if [ "$status" -ne 0 ]; then

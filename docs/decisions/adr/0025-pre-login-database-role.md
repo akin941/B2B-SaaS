@@ -24,6 +24,9 @@ A1-01'in güvenlik incelemesi ayrıca şunu gösterdi: sorguyu metin parametresi
    Unutulan bir `WHERE` böylece kimseyi ya da yalnız adlandırılan kişiyi değiştirir. Kimlik (`id`) ve e-posta bu rolle değişmez: **e-posta değişikliği ileride ayrı bir yol gerektirir.** `app.app_user` yetkileri iki rolde de sütun sütundur; sonradan eklenen sütunu, yetkisi ve kapının listesi yazılana kadar kimse okuyamaz.
 2. **Kendi açıcısı `app.open_user_transaction(uuid)`**: `app.user_id`'yi transaction kapsamında bir kez kurar, ikinci çağrıyı reddeder, başka hiçbir şey yapmaz. Yalnız `app_auth` çalıştırabilir; tenant açıcısını (`app.open_tenant_transaction`) çalıştıramaz, `app_runtime` da bunu çalıştıramaz.
 3. **Bu iki açıcı veritabanındaki tek `SECURITY DEFINER` fonksiyonlardır.** Nedeni yalnız yukarıdaki açıktır: rolün kendisinde olmayan `set_config` hakkıyla tek bir ayarı kurarlar. Hiçbir satır okumaz, hiçbir satır yazmazlar; tanımları sızıntı kapısında özetle sabittir.
+
+   > **Not (2026-12-24, H-17):** 3. maddedeki "tek" artık doğru değildir; `SECURITY DEFINER` fonksiyon üçtür. İki açıcıya `app.try_lock_tenant_topic(text)` eklendi (`packages/organization/migrations`, yalnız `app_runtime`). Nedeni: advisory kilit fonksiyonları uygulama rollerinden alındı, çünkü anahtarı kendisi seçen bir deyim başka tenant'ın veya iş kuyruğunun kilidini tutabiliyordu. Fonksiyon anahtarı transaction'ın tenant'ı ile kapalı listedeki konudan üretir, beklemez, hiçbir satır okumaz ve yazmaz; `app_owner`'ın `pg_try_advisory_xact_lock(bigint)` hakkıyla çalışır ve tanımı sızıntı kapısında özetle sabittir. Onay için owner'a ayrıca gösterilecektir.
+
 4. Uygulama tarafında `createAuthDb`, `createDb` ile **aynı kodu** kullanır (açılış denetimleri, süre sınırları, deyim filtresi, geri okuma). İki tür iç içe açılamaz.
 
 ## `app_runtime` bu tablolarda ne yapar

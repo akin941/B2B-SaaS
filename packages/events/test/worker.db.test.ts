@@ -503,10 +503,23 @@ describe('an event that nobody takes', () => {
          SELECT 'dead_letter', now() FROM generate_series(1, $1)`,
         [count],
       );
+    /** When the jobs of the queue were last counted. */
+    const counted = async () =>
+      (
+        await database.admin.query<{ at: number }>(
+          `SELECT coalesce(extract(epoch FROM monitor_on), 0)::float8 AS at
+           FROM pgboss.queue WHERE name = 'dead_letter'`,
+        )
+      ).rows[0]?.at ?? 0;
     await fill(100);
     const worker = await run(effectOnce);
-    // Two rounds of the monitor, and nothing.
-    await new Promise((done) => setTimeout(done, 3_000));
+    // Each round counts the jobs, says what is too many, and only then can the next one count. So at
+    // the third count two rounds have said all they had to say.
+    let seen = await counted();
+    for (let round = 0; round < 3; round += 1) {
+      await until('the monitor counts', async () => (await counted()) > seen);
+      seen = await counted();
+    }
     expect(worker.entries).toEqual([]);
     await fill(1);
     await until('the warning', () => Promise.resolve(worker.entries.length > 0));

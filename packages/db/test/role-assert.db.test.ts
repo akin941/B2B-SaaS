@@ -11,7 +11,9 @@ import {
 import {
   PRE_LOGIN_OPEN_POLICIES,
   QUEUE_CLOCK,
+  RESTRICTED_BUILTINS,
   SQL_TEXT_FUNCTIONS,
+  TENANT_LOCK,
   TENANT_OPENER,
   USER_OPENER,
 } from '../src/role-assert.ts';
@@ -33,12 +35,22 @@ async function connectAdmin(): Promise<pg.Client> {
   return client;
 }
 
-/** Exactly one role holds the opener: a second one is a violation for the first. */
+/**
+ * Exactly one role holds what app_runtime holds: a second one is a violation for the first. The
+ * tenant lock is there where this database was migrated, and then moves with the opener.
+ */
 let holder = 'app_runtime';
 async function giveOpenerTo(role: string): Promise<void> {
   if (role === holder) return;
-  await admin.query(`REVOKE EXECUTE ON FUNCTION ${TENANT_OPENER} FROM ${holder};
-                     GRANT EXECUTE ON FUNCTION ${TENANT_OPENER} TO ${role}`);
+  const { rows } = await admin.query<{ there: boolean }>(
+    'SELECT to_regprocedure($1) IS NOT NULL AS there',
+    [TENANT_LOCK],
+  );
+  const held = rows[0]?.there ? [TENANT_OPENER, TENANT_LOCK] : [TENANT_OPENER];
+  for (const name of held) {
+    await admin.query(`REVOKE EXECUTE ON FUNCTION ${name} FROM ${holder};
+                       GRANT EXECUTE ON FUNCTION ${name} TO ${role}`);
+  }
   holder = role;
 }
 
@@ -251,11 +263,13 @@ describe('assertRuntimeRole fails', () => {
       'create-in-database',
       'create-in-public',
       'function-grant-option',
+      ...Array<string>(RESTRICTED_BUILTINS.length).fill('restricted-function'),
       'server-file-function',
       'set-config-function',
       'settings-update',
       ...Array<string>(6).fill('sql-text-function'),
       'superuser',
+      'temporary-in-database',
     ]);
   });
 
@@ -323,6 +337,7 @@ describe('assertRuntimeRole fails', () => {
     ['create-in-app', 'CREATE ON SCHEMA app'],
     ['create-in-public', 'CREATE ON SCHEMA public'],
     ['create-in-database', 'CREATE ON DATABASE aibos'],
+    ['temporary-in-database', 'TEMPORARY ON DATABASE aibos'],
     ['parameter-privilege', 'SET ON PARAMETER session_replication_role'],
     ['server-file-function', 'EXECUTE ON FUNCTION pg_read_file(text)'],
     ['server-file-function', 'EXECUTE ON FUNCTION pg_read_binary_file(text)'],
@@ -364,6 +379,25 @@ describe('assertRuntimeRole fails', () => {
       }
     }
   });
+
+  // One red case for each: the closed list, whatever group, to the role or to PUBLIC.
+  it.each(RESTRICTED_BUILTINS)(
+    'for a restricted built-in: GRANT EXECUTE ON %s, to the role or to PUBLIC',
+    async (detail) => {
+      const role = await temporaryRole(`builtin${String(cleanups.length)}`);
+      expect(await violationsOfLogin(role)).toEqual([]);
+      for (const grantee of [role, 'PUBLIC']) {
+        await admin.query(`GRANT EXECUTE ON FUNCTION ${detail} TO ${grantee}`);
+        try {
+          expect(await violationsOfLogin(role)).toEqual([
+            { property: 'restricted-function', role, detail },
+          ]);
+        } finally {
+          await admin.query(`REVOKE EXECUTE ON FUNCTION ${detail} FROM ${grantee}`);
+        }
+      }
+    },
+  );
 
   it('for an opener or set_config that another role holds, and for a grant option', async () => {
     const role = await temporaryRole('alone');
@@ -676,6 +710,9 @@ describe('assertRuntimeRole fails', () => {
       const role = 'app_runtime';
       expect(await violationsOf(client)).toEqual([
         { property: 'missing-function', role, detail: TENANT_OPENER },
+        ...[...RESTRICTED_BUILTINS]
+          .sort()
+          .map((detail) => ({ property: 'restricted-function', role, detail })),
         { property: 'schema-missing', role },
         { property: 'set-config-function', role },
         { property: 'settings-update', role },
@@ -683,6 +720,8 @@ describe('assertRuntimeRole fails', () => {
         ...[...SQL_TEXT_FUNCTIONS]
           .sort()
           .map((detail) => ({ property: 'sql-text-function', role, detail })),
+        // PostgreSQL's own default for a new database.
+        { property: 'temporary-in-database', role },
       ]);
     } finally {
       await client.end();

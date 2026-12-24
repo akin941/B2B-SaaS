@@ -255,6 +255,15 @@ describe('a worker that is killed', () => {
           [rows[0]?.id],
         )
       ).rows[0];
+    /** When a worker last went through the queue for jobs past their lease. */
+    const lastLook = async () =>
+      (
+        await admin.query<{ at: number }>(
+          `SELECT coalesce(extract(epoch FROM monitor_on), 0)::float8 AS at
+           FROM pgboss.queue WHERE name = $1`,
+          [NAME],
+        )
+      ).rows[0]?.at ?? 0;
     const script = 'packages/events/test/support/worker-process.ts';
     const killed = start(script, [scratch.name, NAME, where], process.env);
     await killed.said('reached');
@@ -267,9 +276,22 @@ describe('a worker that is killed', () => {
     // Nobody has told the queue: the job is still leased to the dead worker.
     expect(await job()).toEqual({ state: 'active', retry_count: 0 });
 
+    // The dead worker's last look at the queue; every later one is the next worker's.
+    let seen = await lastLook();
     const next = start(script, [scratch.name, NAME, 'nowhere'], process.env);
-    await new Promise((done) => setTimeout(done, 2_500));
-    expect(await job()).toMatchObject({ state: 'active' });
+    // Each look takes back what is past its lease, a second or more after the one before. At the
+    // third, two have run to their end, the later one more than a second after the job was taken.
+    for (let look = 0; look < 3; look += 1) {
+      await vi.waitFor(
+        async () => {
+          const now = await lastLook();
+          expect(now).toBeGreaterThan(seen);
+          seen = now;
+        },
+        { timeout: 30_000 },
+      );
+    }
+    expect(await job()).toEqual({ state: 'active', retry_count: 0 });
     // The lease is over.
     await admin.query(`UPDATE pgboss.job SET started_on = now() - interval '1 hour'
                        WHERE state = 'active'`);

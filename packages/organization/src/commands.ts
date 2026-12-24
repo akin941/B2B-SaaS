@@ -52,12 +52,11 @@ const TREE_WAIT_MS = 1_000;
  *
  * @throws AppError VERSION_CONFLICT where another change still runs after `TREE_WAIT_MS`
  */
-async function lockTree(tx: TenantTx, ctx: TenantContext): Promise<void> {
-  const key = `organization.tree:${ctx.tenantId}`;
+async function lockTree(tx: TenantTx): Promise<void> {
   const until = performance.now() + TREE_WAIT_MS;
   for (let pause = 10; ; pause = Math.min(pause * 2, 100)) {
     const { rows } = await sql<{ locked: boolean }>`
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`.execute(tx);
+      SELECT app.try_lock_tenant_topic('organization.tree') AS locked`.execute(tx);
     if (rows[0]?.locked === true) return;
     const left = until - performance.now();
     if (left <= 0) throw new AppError('VERSION_CONFLICT');
@@ -191,7 +190,7 @@ function command<I extends z.ZodType>(
     execute: async (tx: TenantTx, ctx: TenantContext, given: z.input<I>) => {
       const data = parsedInput(input, given);
       try {
-        await lockTree(tx, ctx);
+        await lockTree(tx);
         const { before, after } = await apply(tx, data, ctx);
         await recordAudit(tx, ctx, {
           actionKey: id,

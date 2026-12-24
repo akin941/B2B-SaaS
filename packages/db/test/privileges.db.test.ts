@@ -255,3 +255,46 @@ describe('app_queue', () => {
     expect(rows).toEqual([{ schema: false, relation: false }]);
   });
 });
+
+describe('built-ins that reach other sessions or outlive their transaction', () => {
+  const clients = { app_runtime: () => runtime, app_auth: () => auth, app_queue: () => queue };
+  /** One statement of each group. A pid of 0 is nobody's: only the privilege is asked about. */
+  const calls = [
+    'pg_advisory_lock(1)',
+    'pg_try_advisory_lock(1, 1)',
+    'pg_advisory_lock_shared(1)',
+    'pg_advisory_xact_lock(1, 1)',
+    'pg_advisory_xact_lock_shared(1)',
+    'pg_try_advisory_xact_lock_shared(1, 1)',
+    'pg_cancel_backend(0)',
+    'pg_terminate_backend(0)',
+    `pg_notify('channel', 'x')`,
+    `pg_logical_emit_message(false, 'x', 'x')`,
+  ];
+
+  it.each(
+    (['app_runtime', 'app_auth', 'app_queue'] as const).flatMap((role) =>
+      calls.map((call) => [role, call] as const),
+    ),
+  )('%s cannot call %s', async (role, call) => {
+    await expect(clients[role]().query(`SELECT ${call}`)).rejects.toMatchObject(DENIED);
+  });
+
+  it.each(['pg_advisory_xact_lock(1)', 'pg_try_advisory_xact_lock(1)'])(
+    'app_queue can call %s, which the other two cannot',
+    async (call) => {
+      await expect(queue.query(`SELECT ${call}`)).resolves.toMatchObject({ rowCount: 1 });
+      for (const client of [runtime, auth]) {
+        await expect(client.query(`SELECT ${call}`)).rejects.toMatchObject(DENIED);
+      }
+    },
+  );
+
+  it('app_owner locks for the session, and ends nobody', async () => {
+    await expect(
+      owner.query('SELECT pg_advisory_lock(1), pg_advisory_unlock(1)'),
+    ).resolves.toBeDefined();
+    await expect(owner.query('SELECT pg_terminate_backend(0)')).rejects.toMatchObject(DENIED);
+    await expect(owner.query('SELECT pg_cancel_backend(0)')).rejects.toMatchObject(DENIED);
+  });
+});

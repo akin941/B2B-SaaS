@@ -222,13 +222,20 @@ describe('known limit: how much there is, and other sessions', () => {
     await expect(asStranger(merge)).rejects.toThrow('target row violates row-level security');
   });
 
-  it("a tenant's session can end the session of another", async () => {
-    const victim = await copy.connect('app_runtime');
-    const { rows } = await victim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-    const pid = String(rows[0]?.pid);
-    expect(await asStranger(`SELECT pg_terminate_backend(${pid}, 5000) AS ended`)).toEqual([
-      { ended: true },
-    ]);
-    await expect(victim.query('SELECT 1')).rejects.toThrow();
-  });
+  // Both sessions are app_runtime's, so PostgreSQL itself would allow it: the bootstrap does not.
+  it.each(['pg_cancel_backend', 'pg_terminate_backend'])(
+    "a tenant's session cannot reach the session of another with %s",
+    async (name) => {
+      const victim = await copy.connect('app_runtime');
+      try {
+        const { rows } = await victim.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        await expect(asStranger(`SELECT ${name}(${String(rows[0]?.pid)})`)).rejects.toMatchObject({
+          code: '42501',
+        });
+        await expect(victim.query('SELECT 1')).resolves.toMatchObject({ rowCount: 1 });
+      } finally {
+        await victim.end();
+      }
+    },
+  );
 });

@@ -38,6 +38,7 @@ export type ExemptibleRule = (typeof EXEMPTIBLE_RULES)[number];
 export type RuleId =
   | ExemptibleRule
   | 'runtime-grants'
+  | 'needed-builtin'
   | 'default-privileges'
   | 'runtime-role'
   | 'role-membership'
@@ -214,6 +215,17 @@ const USER_OPENER: AllowlistEntry = {
     'set_config itself, for the same reason as app_runtime (ADR-0025)',
   privileges: { app_runtime: [], app_auth: ['EXECUTE'], app_queue: [] },
   sha256: '43db91d09c83ce14ea8f1d5aa693a3fc8b41f27ecaa38385e164f8271d4f30b8',
+};
+
+/** packages/organization/migrations; the one advisory lock of app_runtime. */
+const TENANT_LOCK: AllowlistEntry = {
+  object: 'app.try_lock_tenant_topic(text)',
+  exempts: ['definer-function', 'executable-function'],
+  reason:
+    'Locks a topic of the closed list for the tenant of the transaction: app_runtime may not call ' +
+    'the advisory lock functions, with which it could hold any key',
+  privileges: { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] },
+  sha256: '6293db40f2db2cb72ab794fa56877bd8c1d7bdfa966c39eef304ef47ac491f90',
 };
 
 /** As PostgreSQL prints the conditions of the policies below. */
@@ -646,6 +658,7 @@ const AUDIT: readonly AllowlistEntry[] = [
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
+  TENANT_LOCK,
   ...PRE_LOGIN,
   ...ACTIVE_TENANT,
   AUTH_LIBRARY,
@@ -684,4 +697,8 @@ export interface TriedElsewhere {
 export const TRIED_ELSEWHERE: readonly TriedElsewhere[] = [
   { object: TENANT_OPENER.object, test: 'packages/db/test/opener.db.test.ts' },
   { object: USER_OPENER.object, test: 'packages/db/test/auth-db.db.test.ts' },
+  {
+    object: 'app.try_lock_tenant_topic(text)',
+    test: 'packages/organization/test/tenant-lock.db.test.ts',
+  },
 ];

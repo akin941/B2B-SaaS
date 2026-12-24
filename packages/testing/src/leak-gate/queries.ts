@@ -378,6 +378,12 @@ const QUERIES = {
     UNION ALL
     SELECT r.role, p.name, 'database' FROM roles r CROSS JOIN (VALUES ('CREATE'), ('TEMPORARY')) p(name)
       WHERE has_database_privilege(r.oid, current_database(), p.name)`,
+  // Of the built-ins the bootstrap takes from everyone, what it has to give back: without it the
+  // queue's upkeep, a migration or the tree lock fails, and nothing at start-up says so.
+  lostBuiltins: `
+    SELECT w.role, w.name FROM unnest($1::text[], $2::text[]) AS w(role, name)
+    JOIN pg_roles r ON r.rolname = w.role
+    WHERE NOT has_function_privilege(r.oid, ('pg_catalog.' || w.name)::regprocedure, 'EXECUTE')`,
   // What the application roles can actually do, object by object.
   held: `
     WITH roles AS (${APP_ROLE_OIDS}),
@@ -477,6 +483,16 @@ async function canonicalExpressions(
   return { canonical: row.canonical, canonicalDefault: row.canonicalDefault };
 }
 
+/** Each role and the built-in it must be able to execute (infra/compose/initdb). */
+const NEEDED_BUILTINS: readonly (readonly [role: string, name: string])[] = [
+  // The queue library's own locks.
+  ['app_queue', 'pg_advisory_xact_lock(bigint)'],
+  ['app_queue', 'pg_try_advisory_xact_lock(bigint)'],
+  // The migration runner's lock, and the one app.try_lock_tenant_topic takes with these rights.
+  ['app_owner', 'pg_advisory_lock(bigint)'],
+  ['app_owner', 'pg_try_advisory_xact_lock(bigint)'],
+];
+
 async function readCatalog(client: CatalogClient) {
   const read = async <T>(query: string, values?: unknown[]): Promise<T[]> =>
     (await client.query(query, values)).rows as T[];
@@ -505,6 +521,10 @@ async function readCatalog(client: CatalogClient) {
       applicationRoles,
     ),
     held: await read<Held>(QUERIES.held, applicationRoles),
+    lostBuiltins: await read<{ role: string; name: string }>(QUERIES.lostBuiltins, [
+      NEEDED_BUILTINS.map(([role]) => role),
+      NEEDED_BUILTINS.map(([, name]) => name),
+    ]),
     defaults: await read<{ entry: string }>(QUERIES.defaults),
     extensions: await names(QUERIES.extensions),
     extensionFunctions: await read<{ key: string; extension: string; role: string }>(

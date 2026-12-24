@@ -65,6 +65,7 @@ function boundaries(): { status: number | null; output: string } {
     cwd: scratch,
     shell: true,
     encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` },
   });
   return { status: run.status, output: `${run.stdout}${run.stderr}` };

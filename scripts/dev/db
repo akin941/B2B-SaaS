@@ -9,6 +9,19 @@ compose() {
     ${AIBOS_DB_IN_MEMORY:+-f "$root/infra/compose/compose.ci.yml"} "$@"
 }
 
+# Ask Compose which project it would act on, whatever set the name.
+project="$(compose config | sed -n 's/^name: //p')"
+
+if [ -n "${AIBOS_DB_IN_MEMORY:-}" ]; then
+  case "$project" in
+  *-ci) ;;
+  *)
+    echo "refusing AIBOS_DB_IN_MEMORY for project '$project': its data would be lost, only a name ending in -ci may" >&2
+    exit 1
+    ;;
+  esac
+fi
+
 # The health check does not authenticate, and worktrees share a project name but not their
 # passwords. Log in as each application role with this worktree's secret files, over the
 # container's network address: connections to 127.0.0.1 inside it are trusted without a password.
@@ -37,8 +50,6 @@ logs)
   compose logs --no-color
   ;;
 reset)
-  # Ask Compose which project it would act on, whatever set the name.
-  project="$(compose config | sed -n 's/^name: //p')"
   case "$project" in
   *-dev | *-ci) compose down --volumes ;;
   *)

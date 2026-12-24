@@ -83,6 +83,14 @@ describe('the data directory', () => {
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.map(files)).toEqual(calls.map(() => ['compose.dev.yml', 'compose.ci.yml']));
   });
+
+  it.each(['up', 'down', 'reset'])('is never in memory for a developer: "db %s"', (command) => {
+    const result = db(command, 'aibos-dev', '', { AIBOS_DB_IN_MEMORY: '1' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('refusing AIBOS_DB_IN_MEMORY');
+    expect(result.calls).not.toMatch(/ (up|down) /);
+    expect(compose(result)).toHaveLength(1);
+  });
 });
 
 describe('db reset', () => {

@@ -7,6 +7,8 @@ import { root, run } from './helpers.ts';
 export function lintFiles(
   scratch: string,
   files: ReadonlyMap<string, string>,
+  /** Milliseconds ESLint may take. */
+  timeout?: number,
 ): Map<string, string[]> {
   for (const file of ['eslint.config.js', 'tsconfig.base.json', 'package.json']) {
     cpSync(join(root, file), join(scratch, file));
@@ -34,8 +36,11 @@ export function lintFiles(
   const result = run(
     join(root, 'node_modules/.bin/eslint'),
     ['--format', 'json', ...files.keys()],
-    { cwd: scratch },
+    { cwd: scratch, ...(timeout === undefined ? {} : { timeout }) },
   );
+  if (result.status === null) {
+    throw new Error(`ESLint did not finish within ${String(timeout)} ms`);
+  }
   const report = JSON.parse(result.stdout) as {
     filePath: string;
     messages: { ruleId: string | null }[];

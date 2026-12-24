@@ -311,13 +311,19 @@ const noConsole = {
 // scripts/ci/__tests__/tree-writes-lint.test.ts.
 const TREE_WRITE =
   'Only packages/organization writes app.org_node: call its commands (packages/organization/README.md).';
-const TREE_TABLE = String.raw`/^(app\.)?org_node($|\s)/`;
+const TREE_TABLE = String.raw`/^\s*(app\s*\.\s*)?org_node($|\s)/`;
 // Between two words of a statement: space and comments. esquery cannot read a slash in a regex.
-const GAP = String.raw`(\s|\u002F\*[\s\S]*?\*\u002F|--[^\n]*\n)+`;
-const TREE_STATEMENT = String.raw`/\b(INSERT${GAP}INTO|UPDATE|DELETE${GAP}FROM|MERGE${GAP}INTO|TRUNCATE(${GAP}TABLE)?)${GAP}(ONLY${GAP})?("?app"?\.)?"?org_node\b/i`;
+// A block comment never runs past its own end, so a text splits one way only: were there more, the
+// time to fail would double with every comment.
+const GAP = String.raw`(\s|\u002F\*([^*]|\*(?!\u002F))*\*\u002F|--[^\n]*\n)+`;
+const DOT = String.raw`(${GAP})?\.(${GAP})?`;
+const TREE_STATEMENT = String.raw`/\b(INSERT${GAP}INTO|UPDATE|DELETE${GAP}FROM|MERGE${GAP}INTO|TRUNCATE(${GAP}TABLE)?)${GAP}(ONLY${GAP})?("?app"?${DOT})?"?org_node\b/i`;
 const WRITERS = '/^(insertInto|replaceInto|updateTable|deleteFrom|mergeInto)$/';
-// `db.updateTable(…)` and `db['updateTable'](…)`.
-const TREE_CALL = `CallExpression:matches([callee.property.name=${WRITERS}], [callee.property.value=${WRITERS}])`;
+// `db.updateTable(…)`, `db['updateTable'](…)` and db[`updateTable`](…).
+const TREE_METHOD = ['name', 'value', 'quasis.0.value.raw']
+  .map((key) => `[callee.property.${key}=${WRITERS}]`)
+  .join(', ');
+const TREE_CALL = `CallExpression:matches(${TREE_METHOD})`;
 // An argument as it is, or inside a list, `as const` or `satisfies`.
 const WRAPPED =
   ':matches(ArrayExpression, TSAsExpression, TSSatisfiesExpression, TSTypeAssertion, TSNonNullExpression).arguments';

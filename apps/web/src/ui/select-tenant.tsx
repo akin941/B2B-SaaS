@@ -117,7 +117,8 @@ export function SelectTenantScreen() {
       {/* Opened from the shell: the way back and the way out come before a list of any length. */}
       {activeMembershipId === null ? null : (
         <div className="actions actions-spread actions-above">
-          <Link to="/" className="text-link">
+          {/* `from`: this link is still drawn while the router has left its page. */}
+          <Link to="/" from="/" className="text-link">
             {t('tenant.back')}
           </Link>
           {signOut}

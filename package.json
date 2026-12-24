@@ -26,6 +26,7 @@
     "typecheck:root": "tsc -p tsconfig.json",
     "lint:root": "eslint . --max-warnings 0 --ignore-pattern \"apps/**\" --ignore-pattern \"packages/**\" --ignore-pattern \"modules/**\"",
     "test:root": "vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 --exclude '**/*.db.test.ts'",
+    "test:browser": "node scripts/dev/browser-tests.ts",
     "test:unstable": "node scripts/ci/run-tests.ts --runs 3 --db",
     "db:up": "scripts/dev/db up",
     "db:down": "scripts/dev/db down",

@@ -5,6 +5,8 @@ dist/
 /coverage/
 /apps/*/.turbo/
 /apps/*/coverage/
+# What a failed browser test leaves behind.
+/apps/*/browser-results/
 /packages/*/.turbo/
 /packages/*/coverage/
 /modules/*/.turbo/

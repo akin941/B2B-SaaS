@@ -771,3 +771,51 @@ describe('test-tamper: what a run compares', () => {
     expect(status).toBe(0);
   });
 });
+
+describe('test-tamper: the browser suite', () => {
+  const support = 'apps/web/e2e/support.ts';
+  const fixture = (line: string): string =>
+    test_(
+      "import { test as base } from '@playwright/test';",
+      'export const test = base.extend({',
+      '  watched: [async ({ page }, use, info) => {',
+      `    ${line}`,
+      '    await use(page);',
+      '  }, { auto: true }],',
+      '});',
+    );
+  const config = 'apps/web/playwright.config.ts';
+  const runner = 'scripts/dev/browser-tests.ts';
+  const BEFORE: Files = {
+    [support]: fixture(''),
+    [config]: 'export default { testDir: "./e2e" };\n',
+    [runner]: "export const command = 'playwright';\n",
+  };
+
+  it.each([
+    ['testInfo.skip() in a fixture', 'info.skip();'],
+    ['testInfo.fixme()', 'info.fixme();'],
+    ['testInfo.fail()', 'info.fail();'],
+    ['a member by string', "info['skip']();"],
+    ['the running test asked for', 'base.info().skip();'],
+    ['a destructured skip', 'const { skip } = info; skip();'],
+  ])('refuses %s', SLOW, (_, line) => {
+    expect(hardOf({ [support]: fixture(line) }, BEFORE)).toContain(`test-switched-off ${support}`);
+  });
+
+  it.each([
+    ['a configuration that keeps one test', config, 'export default { grep: /sound/ };\n'],
+    ['a runner that starts something else', runner, "export const command = 'true';\n"],
+    ['a helper that checks less', support, fixture('void 0;')],
+  ])('asks the owner about %s', SLOW, (_, file, content) => {
+    expect(ownerOf({ [file]: content }, BEFORE)).toContain(`gate-file ${file}`);
+  });
+
+  it('leaves a new browser test alone', SLOW, () => {
+    const spec = test_(
+      "import { expect, test } from './support.ts';",
+      "test('opens', async ({ page }) => { expect(page).toBeDefined(); });",
+    );
+    expect(ownerOf({ 'apps/web/e2e/new.spec.ts': spec }, BEFORE)).toEqual([]);
+  });
+});

@@ -273,16 +273,49 @@ const fakeServers = {
   ],
   rules: { 'no-restricted-imports': serverRestrictions(['node:http']) },
 };
+// One build serves every installation: what differs is read from /config.json when the app starts
+// (apps/web/src/config.ts), never compiled in. `import.meta` is read for its place alone, so that
+// `import.meta.env` cannot be reached by another name either. Proven by
+// scripts/ci/__tests__/web-lint.test.ts.
+const BUILD_ENV =
+  'Nothing of the build environment goes into the web bundle: read it from /config.json (src/config.ts).';
+const OF_THE_PLACE = new Set(['url', 'dirname', 'filename']);
+const webBuildEnv = {
+  // contracts too: it is compiled into the web bundle.
+  files: ['{apps/web,packages/contracts}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  plugins: {
+    web: {
+      rules: {
+        'no-build-env': {
+          meta: { type: 'problem', schema: [] },
+          create: (context) => ({
+            MetaProperty: (node) => {
+              const { parent } = node;
+              const allowed =
+                parent.type === 'MemberExpression' &&
+                !parent.computed &&
+                OF_THE_PLACE.has(parent.property.name);
+              if (!allowed) context.report({ node, message: BUILD_ENV });
+            },
+          }),
+        },
+      },
+    },
+  },
+  rules: { 'web/no-build-env': 'error' },
+};
 // What the server writes goes through apps/server/src/logging.ts, which drops what must not be
-// written; `console` would write anything. Test files are left out by glob (`test/**` and
+// written; `console` would write anything. The web app writes nothing to the console either. Test files are left out by glob (`test/**` and
 // `*.test.ts`): what they print is for whoever runs them. `no-console` sees a call, the global rule
 // every other use of the name (an alias, destructuring, `globalThis.console`). Not seen: the
 // console taken out of the global object by destructuring or a computed name, `process.stdout` and
 // `process.stderr`, `node:util`. Proven by scripts/ci/__tests__/console-lint.test.ts.
 const noConsole = {
-  files: ['{apps/server,packages/*}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  files: ['{apps/server,apps/web,packages/*}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
   ignores: [
     '{apps/*,packages/*}/test/**',
+    // The browser suite says what it ran; it ships with nothing.
+    'apps/web/e2e/**',
     '**/*.test.ts',
     // Commands that print their result by design, one by one.
     'apps/server/src/list-routes.ts',
@@ -395,6 +428,7 @@ export default defineConfig(
   fakeServers,
   noConsole,
   treeWrites,
+  webBuildEnv,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

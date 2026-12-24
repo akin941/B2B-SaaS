@@ -84,6 +84,8 @@ describe('classify-critical', () => {
     ['modules/crm/vitest.config.ts', '**/vitest.config.*'],
     ['modules/crm/vitest.workspace.ts', '**/vitest.workspace.*'],
     ['apps/web/vite.config.ts', '**/vite.config.*'],
+    ['apps/web/playwright.config.ts', '**/playwright.config.*'],
+    ['apps/web/e2e/support.ts', 'apps/web/e2e/**'],
     ['eslint.config.js', '**/eslint.config.*'],
     ['modules/crm/eslint.config.js', '**/eslint.config.*'],
     ['tsconfig.json', '**/tsconfig*.json'],

@@ -36,7 +36,13 @@ const needsOwner: Finding[] = [];
 const SOURCE = /\.[cm]?[jt]sx?$/;
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 /** Helpers of tests: a test can be switched off from there too. */
-const TEST_SUPPORT = /(^|\/)(__tests__|tests?)\/|(^|\/)vitest\.setup\./;
+const TEST_SUPPORT = /(^|\/)(__tests__|tests?|e2e)\/|(^|\/)vitest\.setup\./;
+/**
+ * Files of the browser suite. A fixture there has the running test as a parameter under a name of
+ * its own choice, so these members count whatever object they are of.
+ */
+const BROWSER_SUITE = /(^|\/)e2e\//;
+const BROWSER_MARKERS = new Set(['only', 'skip', 'fixme', 'fail']);
 const SNAPSHOT = /(^|\/)__snapshots__\/|\.snap$/;
 const GATE_CODE = /^scripts\/ci\//;
 const WORKFLOW = /^\.github\/.*\.ya?ml$/;
@@ -49,13 +55,16 @@ const LEAK_GATE =
 const ALLOWLIST =
   /^(scripts\/ci|packages\/testing\/src\/leak-gate)\/.*(allowlist|allowed|exception)[^/]*$/i;
 const THRESHOLD_FILE = /threshold[^/]*\.(json|ya?ml)$/i;
-const TEST_CONFIG = /(^|\/)(vitest|vite)(\.[\w-]+)*\.config\.[cm]?[jt]s$/;
+const TEST_CONFIG = /(^|\/)(vitest|vite|playwright)(\.[\w-]+)*\.config\.[cm]?[jt]s$/;
 /** A change to one of these can switch a check off. */
 const GATE_FILES = [
   /^\.github\//,
   GATE_CODE,
   LEAK_GATE,
   TEST_CONFIG,
+  // The browser suite: what starts it, and the helpers its checks are made of.
+  /^scripts\/dev\/browser-[^/]*$/,
+  /(^|\/)e2e\/(?!.*\.spec\.)/,
   /(^|\/)vitest\.(workspace|setup)\./,
   /(^|\/)eslint\.config\./,
   /(^|\/)tsconfig[^/]*\.json$/,
@@ -559,7 +568,20 @@ function readTests(path: string, text: string): Tests {
     return member !== undefined && !ROLES.has(member);
   };
 
+  const browser = BROWSER_SUITE.test(path);
   walk(source, (node) => {
+    // `testInfo.skip()`, `info['fixme']()`, `const { skip } = testInfo` in the browser suite.
+    if (browser && ts.isCallExpression(node)) {
+      const name = memberName(node.expression);
+      const of = (node.expression as TS.PropertyAccessExpression).expression;
+      if (name !== undefined && BROWSER_MARKERS.has(name) && !rooted(of)) {
+        mark(name, squeeze(node.getText()).slice(0, 80));
+      }
+    }
+    if (browser && ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      const name = (node.propertyName ?? node.name).getText();
+      if (name === 'skip' || name === 'fixme') mark(name, squeeze(node.parent.getText()));
+    }
     // `const { skip } = it`
     if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name)) {
       if (node.initializer && rooted(node.initializer)) {

@@ -8,9 +8,9 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 
 | Olay | İş akışı | İşler |
 |---|---|---|
-| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (4), `db-leak` (5), `db-check`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
+| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (4), `db-leak` (5), `db-check`, `browser`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
 | görev dalına `push` (`next` ve `main` dışındaki her dal) | `branch-push.yml` | yalnız `secret-scan (branch push)` |
-| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (4), `db-leak` (5), `db-check`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
+| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (4), `db-leak` (5), `db-check`, `browser`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
 | gecelik | `nightly.yml` | `static`, `db-tests` (4), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
 
 - **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
@@ -38,11 +38,21 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test` (paketlerin testleri), `ci-selftest` (kök öz testleri, iki parça; [Testlerin işlere dağılımı](#testlerin-işlere-dağılımı)), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests` ve `db-leak` (her parçaları) ile `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`ci-selftest`, `db-tests`, `db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test` (paketlerin testleri), `ci-selftest` (kök öz testleri, iki parça; [Testlerin işlere dağılımı](#testlerin-işlere-dağılımı)), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests` ve `db-leak` (her parçaları) ile `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)), `browser` ([Tarayıcı işi](#tarayıcı-işi)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`ci-selftest`, `db-tests`, `db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
 
 **Zorunlu kontrol yalnız `gate`'tir** (`main`'de ayrıca `promotion-guard`). İş ve parça adları (`db-leak (mutation-1)` …) zorunlu kontrol yapılmaz: parça sayısı değişir.
 
 `ci.yml`'nin `push` tetikleyicisi yoktur ve yapı testi eklenmesini reddeder. İşin adındaki `gate (push)` kolu yedektir: bir `push` koşumu dalı sınar, birleşme sonucunu değil, ve PR'ın `gate` kontrolünün yerine geçmemelidir.
+
+## Tarayıcı işi
+
+| İş | Koşan | Dosyalar | Sınır |
+|---|---|---|---|
+| `browser` | `scripts/ci/db-integration.sh --no-gate test:browser` | `apps/web/e2e/` altındaki `*.spec.ts` (Playwright) | 15 dk |
+
+`pnpm test:browser` (`scripts/dev/browser-tests.ts`) Compose veritabanını migrate edip sentetik fixture ile doldurur, API'yi ve derlenmiş web uygulamasını loopback'te başlatır ve paketi koşar. Tarayıcı **kurulu olandır**: yolu `AIBOS_BROWSER_PATH`'tedir (GitHub koşucusunda `/usr/bin/google-chrome`), indirme adımı ve yeni action yoktur; yol ve sürüm iş günlüğüne yazılır. Depo ve dolayısıyla iş günlüğü herkese açıktır: trace, video ve otomatik ekran görüntüsü kapalıdır; hata anındaki tek görüntü parola alanı boşaltılarak alınır ve yüklenmez. Ekran görüntüsünü boşaltmak tek başına yetmez, çünkü Playwright başarısız bir doğrulamada öğeyi öznitelikleriyle yazar: uygulama parolayı `value` özniteliğine yazmaz (alan React'e bağlı değildir; `keyboard.spec.ts` bunu denetler), testler parolayı `fill` ile değil klavyeden girer ve alan gerçek parola tutarken üzerinde doğrulama yapmaz. Playwright'ın `error-context.md` dosyasına giren erişilebilirlik görüntüleri parola alanının metnini işaretlemeden bağımsız olarak içerir: sayfa görüntüsü `PLAYWRIGHT_NO_COPY_PROMPT` ile kapalıdır, başarısız doğrulamanın hataya eklediği görüntü (`errorContext`) `e2e/support.ts`'te silinir. Paketin kendi denetimleri (yatay kaydırma, adsız kontrol, Tab ile erişilemeyen kontrol, yabancı adrese istek, sayfa hatası) `apps/web/e2e/checks.spec.ts`'te bilerek bozulmuş girdiyle kırmızı gösterilir.
+
+**Paketin içi boşaltılamasın diye:** listelenen her test koşmazsa koşum kırmızıdır (`e2e/all-ran.ts`); `test:browser` script'inin metni dağılım testinde sabittir; `playwright.config.*`, `scripts/dev/browser-*` ve `e2e/` yardımcılarındaki değişiklik `test-tamper`'da `gate-file` bulgusudur; `apps/web/e2e/**` kritik yoldur.
 
 ## Testlerin işlere dağılımı
 
@@ -72,8 +82,8 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 |---|---|---|---|
 | PR kapısı | `ci.yml` | her PR | tam paket (`gate`), ayrıca gölge `select-targets` |
 | Dal push'u | `branch-push.yml` | `next` ve `main` dışındaki her dala push; iptal edilmez | `secret-scan` |
-| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check` (PR kapısıyla aynı işler), `secret-scan` (bütün geçmiş), `supply-chain` (politika ve SBOM), `test-tamper` (push aralığı), `job-times` |
-| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
+| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check`, `browser` (PR kapısıyla aynı işler), `secret-scan` (bütün geçmiş), `supply-chain` (politika ve SBOM), `test-tamper` (push aralığı), `job-times` |
+| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**, ardından tarayıcı paketi bir kez); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
 
 Dal push'u, merge sonrası ve gecelik katmanlar zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 
@@ -278,7 +288,7 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 
 | Kural | Ne |
 |---|---|
-| `test-switched-off` | test dosyasına veya test yardımcısına (`__tests__/`, `test/`, `tests/`) eklenen `.only`, `.skip`, `.todo`, `.fails`, `.fixme`, `skipIf`/`runIf`, `xit`/`xtest`/`xdescribe`, `fit`/`fdescribe`, `{ skip/only/todo/fails }` seçeneği (aynı dosyada tanımlı nesne dahil), `ctx.skip()`/`context.skip()`, hesaplanan üye (`it[x]`), gövdesiz test. İçe aktarılan yardımcılarda değeri sayı olan seçenek (`{ skip: 10 }` sayfalama) anahtar sayılmaz. `vitest.setup.*` da taranır. Zaten atlanmış bir testin yalnız adını değiştirmek bulgu değildir |
+| `test-switched-off` | test dosyasına veya test yardımcısına (`__tests__/`, `test/`, `tests/`) eklenen `.only`, `.skip`, `.todo`, `.fails`, `.fixme`, `skipIf`/`runIf`, `xit`/`xtest`/`xdescribe`, `fit`/`fdescribe`, `{ skip/only/todo/fails }` seçeneği (aynı dosyada tanımlı nesne dahil), `ctx.skip()`/`context.skip()`, hesaplanan üye (`it[x]`), gövdesiz test. İçe aktarılan yardımcılarda değeri sayı olan seçenek (`{ skip: 10 }` sayfalama) anahtar sayılmaz. `vitest.setup.*` da taranır. `e2e/` altında (tarayıcı paketi) `skip`, `fixme`, `fail` ve `only` hangi nesneye ait olursa olsun sayılır (`testInfo.skip()`, `const { skip } = testInfo` dahil). Zaten atlanmış bir testin yalnız adını değiştirmek bulgu değildir |
 | `test-commented-out` | yorum satırına alınmış test çağrısı |
 | `failure-ignored` | workflow, `scripts/ci/` betiği veya `package.json` script'ine eklenen `\|\| true` (`\|\| :`, `\|\| exit 0`) ya da `continue-on-error` |
 | `pass-with-no-tests` | testi olan bir paketin script'ine eklenen `--passWithNoTests` |
@@ -380,7 +390,7 @@ Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` nerede
 
 **GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 5 dk 55 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
 
-**Parçalar (H-20).** `next`'in 1b3a386 koşumunda (2026-12-24, tek koşum) `other-suites` 8 dk 17 s sürdü: `scripts` komutu 166 s, `poc` komutu 95 s, paketler ve sunucu 203 s, kalanı kurulum. Bu yüzden `scripts` ve `poc` kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testleri (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar.
+**Parçalar (H-20).** `next`'in 1b3a386 koşumunda (2026-12-24, tek koşum) `other-suites` 8 dk 17 s sürdü (o koşucu genel olarak da yavaştı: `check-migrations` 148 s, PR #32 koşumunda 83 s): `scripts` komutu 166 s, `poc` komutu 95 s, paketler ve sunucu 203 s, kalanı kurulum. Bu yüzden `scripts` ve `poc` kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testleri (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar.
 
 ## Yerelde çalıştırma
 

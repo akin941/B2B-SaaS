@@ -67,6 +67,11 @@ export interface RouteFixture<W extends LeakWorld = LeakWorld> {
    * read whose path names no record must change then: a request that sees nothing proves nothing.
    */
   readonly unaffectedByGrowth?: string;
+  /**
+   * Adds rows of this tenant that this very request shows, where those of `world.grow()` are none
+   * of them: what a read of one record lists, or a state that an answer counts.
+   */
+  grow?(world: W, tenantKey: string, request: RequestInput): Promise<void>;
 }
 
 /** A route that needs no fixture: never a `tenant` route, never one with record ids. */
@@ -394,6 +399,10 @@ const changedTables = (a: TenantSnapshot, b: TenantSnapshot): string[] =>
     (table) => a.tables[table] !== b.tables[table],
   );
 
+/** Whether an answer holds a list anywhere, an empty one included. */
+const holdsList = (value: unknown): boolean =>
+  Array.isArray(value) || (isObject(value) && Object.values(value).some(holdsList));
+
 /** The rows of `after` that `before` does not have. */
 const added = (before: TenantSnapshot, after: TenantSnapshot): string[] => {
   const known = new Set(before.audit);
@@ -507,10 +516,12 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
         return false;
       }
     };
-    const grow = async (tenant: LeakTenant) => {
+    /** New rows of a tenant: the world's, and what the fixture adds for this request. */
+    const grow = async (tenant: LeakTenant, request: RequestInput) => {
       const before = await probe(tenant.tenantId);
       last = undefined;
       await world.grow(tenant.key);
+      await fixture.grow?.(world, tenant.key, request);
       const grown = changedTables(before, await probe(tenant.tenantId));
       const missed = Object.keys(before.tables).filter((table) => !grown.includes(table));
       if (missed.length > 0) {
@@ -556,7 +567,7 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
         return false;
       }
       // It says the same, whatever the other tenant holds.
-      await grow(other);
+      await grow(other, await build(other.key));
       const theirGrowth = await observed(ownRequest, `after rows of ${other.key}`);
       const differs = differences(control.answer, theirGrowth.answer);
       if (differs.length > 0) {
@@ -567,8 +578,9 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
         );
       }
       // And not the same whatever its own tenant holds: that would prove nothing.
-      if (!route.path.includes(':')) {
-        await grow(own);
+      // That is asked of a read that names no record in its path, and of every list.
+      if (!route.path.includes(':') || holdsList(JSON.parse(control.answer.body))) {
+        await grow(own, first);
         const ownGrowth = await observed(ownRequest, `after rows of ${own.key}`);
         const still = differences(theirGrowth.answer, ownGrowth.answer).length === 0;
         const reason = fixture.unaffectedByGrowth?.trim() ?? '';
@@ -647,6 +659,18 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     // is no id is attacked here, and here only.
     const whole = `the whole request of ${other.key}, ${as}`;
     const theirRequest = await attempt(donor, whole);
+    // A read that names a record by a number or a name may answer with neither an id nor a canary.
+    // What it says to the tenant that owns the record, it must not say to anybody else.
+    if (isRead && slots.length === 0 && JSON.stringify(donor) !== JSON.stringify(base)) {
+      const theirs = sent(route, donor, other.headers);
+      const toThem = await ask(route, theirs, other.key, new Set(), `${whole}, sent by them`);
+      if (
+        theirRequest.answer.status === fixture.ownStatus &&
+        differences(theirRequest.answer, toThem).length === 0
+      ) {
+        report(route.id, 'no-foreign-data', `${whole}: answered as to ${other.key} itself`);
+      }
+    }
     if (slots.length > 0 && !isFilter(slots)) {
       const { status } = theirRequest.answer;
       if (!REFUSED.has(status)) {

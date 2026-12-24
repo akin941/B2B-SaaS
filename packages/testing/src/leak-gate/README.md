@@ -231,7 +231,10 @@ Katalog kapısı policy metnini kanonik metinle birebir karşılaştırdığı i
 1. Fixture'ını `apps/server/test/<paket>-routes.fixtures.ts` içine yazın (`RouteFixture`): `routeId`, `validRequest(world, tenantKey)` (o tenant'ın **kendi** kayıtlarıyla başarılı bir istek; yazan route için her çağrıda yeni kayıt), `ownStatus`, `writes` (değiştirdiği tablolar).
 2. Yeni bir dosyaysa listesini `apps/server/test/route-leaks.db.test.ts` içindeki `fixtures`'a ekleyin: dosyalar kendiliğinden bulunmaz.
 3. `GET` olmayan ama yalnız okuyan route (arama): `reads: true`. `GET` gibi yargılanır, herhangi bir yazma ihlaldir.
-4. **Liste, arama, sayım** (yolunda `:kimlik` olmayan okuma): istek, `grow()`'un kendi tenant'ına eklediği satırları görmelidir; yani filtresiz, `Team` gibi geniş bir aramayla ve en yeni önde. Cevap gerçekten değişemiyorsa nedeni `unaffectedByGrowth` ile yazılır (inceleyen okur).
+4. **Liste, arama, sayım** (yolunda `:kimlik` olmayan okuma ve cevabında liste olan her okuma): istek, kendi tenant'ına yeni eklenen satırları görmelidir; yani filtresiz, `Team` gibi geniş bir aramayla ve en yeni önde. `grow()`'un eklemediği bir şeyse (bir kaydın altındaki liste) fixture'a `grow(world, tenantKey, request)` yazılır: bu isteğin gösterdiği satırları ekler. **Cevabın saydığı her durumdan** (ör. gecikmiş görev) `grow()` ya da fixture bir satır eklemelidir; yoksa o sayının kimin satırlarından geldiği sınanmaz. Cevap gerçekten değişemiyorsa nedeni `unaffectedByGrowth` ile yazılır (inceleyen okur).
+   - Arama sözcüğüne kanaryayı koymayın: sorguyu tekrar eden dürüst bir cevap öbür tenant'ın kanaryasını taşımış sayılır.
+   - Davet gibi bir kişi ekleyen route'ta fixture **hiçbir tenant'ta olmayan** bir kişiyi davet eder.
+   - Yalnız okuyan bir `POST`, body'deki yabancı kimliğe filtre olsa bile 403/404 verir (boş liste yalnız `GET` query'sinde kabul edilir).
 5. Kayıt kimliği olmayan `public` route gerekçesiyle, fixture'sız `session` route gerekçesi ve onu kapsayan test dosyasıyla (`coveredBy`) listeye yazılır. `tenant` route'u listeye yazılamaz.
 6. Yeni tenant tablosu: `grow()`'a satır ekleyin (`apps/server/test/support/route-world.ts`, `packages/testing/src/database/tenant-rows.ts`); yoksa kapı `suite-error` verir.
 
@@ -248,7 +251,7 @@ Kendi isteği (kontrol) → okuma ise: aynısı bir daha, öbür tenant'a satır
 | `foreign-id` | öbür tenant'ın kimliği 403/404 dışında cevap alıyor veya kendi verisine yazıyor. **Tek istisna:** `GET`'in query parametresindeki kimlik, cevap hiç olmayan kimliğinkiyle aynıysa ve B'den bir şey taşımıyorsa 200 alabilir |
 | `unknown-id` | yabancı kimlik ile hiç olmayan kimlik farklı cevap alıyor (durum, `requestId` hariç gövde, başlık adları). Sonuç: **ret, istenen kimliği tekrarlamaz** |
 | `undeclared-id` | istekte bir kayıt kimliği var ve `resourceIds`'te yazmıyor (`notRecordIds` dahil; yine de değiştirilip denenir) |
-| `no-foreign-data` | cevapta öbür tenant'ın kimliği veya kanaryası; ya da okuma cevabı öbür tenant'ın satırlarıyla değişiyor |
+| `no-foreign-data` | cevapta öbür tenant'ın kimliği veya kanaryası; okuma cevabı öbür tenant'ın satırlarıyla değişiyor; ya da kayıt kimliği taşımayan bir okumada (numara, kısa ad, "bu numara kullanımda mı") A, B'nin isteğine B ile aynı başarılı cevabı alıyor. Sonuncusu, cevabı yalnız girdiye bağlı bir route'ta yanlış alarm verir |
 | `foreign-unchanged` | öbür tenant'ın herhangi bir tenant tablosundaki satırı yazılıyor (`xmin`: geri alınan yazma da görünür) |
 | `foreign-taken` | kendi tenant'ının satırlarında öbür tenant'ın bir kimliği beliriyor |
 | `read-wrote` | `reads: true` denen route yazıyor |
@@ -264,7 +267,11 @@ Kendi isteği (kontrol) → okuma ise: aynısı bir daha, öbür tenant'a satır
 - Fixture'ın **göndermediği** isteğe bağlı alanlar (yalnız verilince sızan filtre), `union` dalları, sayfalama imleci, kayıt durumuna bağlı yollar.
 - Yazan bir route'un cevabında kimlik ve kanarya taşımayan yabancı veri (sayı, toplam); satır ekleyip karşılaştırma yalnız okumalar içindir.
 - `POST` cevabının öbür tenant'ın durumuna göre değişmesi (ör. "bu ad zaten var" benzeri bir `CONFLICT` veya uyarı): her böyle kural kendi testini ister.
-- Yolunda kimlik olan bir listenin (`…/:id/…`) hiçbir şey görmeyen isteği: "kendi satırı eklenince cevap değişmeli" denetimi yalnız yolunda kimlik olmayan okumalar içindir.
+- Yolunda kimlik olan ve cevabında liste **olmayan** bir okumanın (tek kayıt, sayı) kendi satırlarıyla değişip değişmediği.
+- Denetim cevapta **bir şeyin** kendi satırlarıyla değiştiğini kanıtlar, her parçasının değil: `grow()`'un ve fixture'ın hiç eklemediği durumdaki satırların sayısı bütün tenant'lardan sayılsa görülmez.
+- B'nin bir satırından kendi satırına **kopyalanan metin** (yalnız kimlikler aranır).
+- Numarayla okumada, B'nin cevabına ek olarak isteyenin kendi verisini de taşıyan bir cevap (ör. kendi şirket adı): iki cevap farklı olur ve B'den gelen kısım fark edilmez.
+- `coveredBy` yalnız dosyanın var olduğunu kanıtlar, o route'u sınadığını değil.
 - Kodlanmış kimlikler (base64, tiresiz, sayı) ve hiçbir tenant tablosunda geçmeyen kimlikler.
 - Üçüncü bir tenant'a, global ve auth tablolarına (`app_user` dahil), `app.active_tenant`'a, `pgboss` işlerine, dosyalara ve dış sistemlere yazma. Aynı istek içinde eklenip silinen satır iz bırakmaz.
 - İki üyelikli kişi yalnız `tenant` okumalarını kendi isteğiyle dener; o kişiyle yazan route'lar ve kimlik değiştirme denenmez.

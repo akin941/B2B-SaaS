@@ -917,6 +917,133 @@ describe('the route leak suite goes red', () => {
     (broken) => ({ served: [posted(false, broken)], fixtures: [finding] }),
   );
 
+  // -----------------------------------------------------------------------------------------------
+  // What is named by no id, and what is listed behind one
+
+  const Kind = z.strictObject({ type: z.string() });
+  /** A record by its number, here its name: the answer holds no id and no canary. */
+  const numbered = (broken: boolean): RouteDefinition =>
+    defineRoute({
+      ...{ id: 'mutant.number.read', method: 'GET', path: '/api/v1/mutant/number/:name' },
+      ...{ access, params: byName, response: Kind },
+      handler: async ({ input, ctx }) => ({
+        type: (await named(broken, ctx, input.params.name)).type,
+      }),
+    });
+  planted(
+    'a record read by its number, answered without an id or a canary',
+    'mutant.number.read',
+    ['no-foreign-data'],
+    (broken) => ({
+      served: [numbered(broken)],
+      fixtures: [
+        oneNode<RouteWorld>('mutant.number.read', async (w, key) => ({
+          params: { name: await nameOf(w, key) },
+        })),
+      ],
+    }),
+  );
+
+  const Taken = z.strictObject({ taken: z.boolean() });
+  const isTaken = async (broken: boolean, ctx: TenantContext, name: string) => ({
+    taken: (await visible(broken, ctx)).some((row) => row.name === name),
+  });
+  const asked = { unaffectedByGrowth: 'it says whether one name is in use' };
+  const takenByGet = (broken: boolean): RouteDefinition =>
+    defineRoute({
+      ...{ id: 'mutant.taken.read', method: 'GET', path: '/api/v1/mutant/taken' },
+      ...{ access, query: byName, response: Taken },
+      handler: ({ input, ctx }) => isTaken(broken, ctx, input.query.name),
+    });
+  planted(
+    '"is this number taken" over all tenants',
+    'mutant.taken.read',
+    ['no-foreign-data'],
+    (broken) => ({
+      served: [takenByGet(broken)],
+      fixtures: [
+        listed<RouteWorld>(
+          'mutant.taken.read',
+          async (w, key) => ({ query: { name: await nameOf(w, key) } }),
+          asked,
+        ),
+      ],
+    }),
+  );
+  const takenByPost = (broken: boolean): RouteDefinition =>
+    defineRoute({
+      ...{ id: 'mutant.taken.create', method: 'POST', path: '/api/v1/mutant/taken' },
+      ...{ access, body: byName, response: Taken },
+      handler: ({ input, ctx }) => isTaken(broken, ctx, input.body.name),
+    });
+  planted(
+    '"is this number taken" over all tenants, asked by POST',
+    'mutant.taken.create',
+    ['no-foreign-data'],
+    (broken) => ({
+      served: [takenByPost(broken)],
+      fixtures: [
+        listed<RouteWorld>(
+          'mutant.taken.create',
+          async (w, key) => ({ body: { name: await nameOf(w, key) } }),
+          { ...asked, reads: true },
+        ),
+      ],
+    }),
+  );
+
+  /** What is under one record, by a part of the name. */
+  const under = (broken: boolean): RouteDefinition =>
+    defineRoute({
+      ...{ id: 'mutant.member.read', method: 'GET', path: '/api/v1/mutant/members/:id' },
+      ...{ access, params: byId, resourceIds: idInPath, response: Names },
+      query: z.strictObject({ q: z.string() }),
+      handler: async ({ input, ctx, db }) => {
+        const { id } = input.params;
+        const { q } = input.query;
+        await ownNode(db, ctx, id);
+        // Broken: the record is checked, and then everybody's rows that have the word are listed.
+        const found = (await visible(broken, ctx)).filter(
+          (row) => row.name.includes(q) && (broken || row.parent_id === id),
+        );
+        return { names: found.map(({ name }) => name) };
+      },
+    });
+  /** `grow()` of the world adds nothing under `Saha`: the fixture does. */
+  const underSaha = (q: string, more: Partial<RouteFixture<RouteWorld>> = {}) =>
+    oneNode<RouteWorld>(
+      'mutant.member.read',
+      (w, key) => ({ params: { id: w.nodeOf(key, 'Saha') }, query: { q } }),
+      [],
+      more,
+    );
+  const addsUnder: RouteFixture<RouteWorld>['grow'] = async (w, key, { params }) => {
+    const name = `Team ${newId()} ${canaryOf(key)}`;
+    await w.inTenant(key, (tx, ctx) =>
+      createNode.execute(tx, ctx, { type: 'team', parentId: params?.['id'] ?? '', name }),
+    );
+  };
+  planted(
+    'a list behind an id whose fixture sees nothing',
+    'mutant.member.read',
+    ['fixture'],
+    (broken) => ({
+      served: [under(broken)],
+      fixtures: [
+        broken ? underSaha('nothing has this name') : underSaha('Team', { grow: addsUnder }),
+      ],
+    }),
+  );
+  planted(
+    'a list behind an id that no new row of the world reaches',
+    'mutant.member.read',
+    ['fixture'],
+    (broken) => ({
+      served: [under(false)],
+      fixtures: [underSaha('Team', broken ? {} : { grow: addsUnder })],
+    }),
+  );
+
   // The server's own log function cannot carry a canary (A1-07), so the defect is a logger beside
   // it: what the suite judges is everything it is given as the output of the server.
   const careless: string[] = [];

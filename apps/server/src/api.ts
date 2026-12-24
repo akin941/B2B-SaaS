@@ -60,6 +60,8 @@ export function sessionParts(given: {
 
 export interface Api {
   readonly port: number;
+  /** The routes that were handed to the server: what it mounts, and nothing else. */
+  readonly routes: readonly RouteDefinition[];
   /** What a handler has, from the same transaction limit that the gate was given. */
   readonly handlerTimeoutMs: number;
   /** For how long `close` may take at most. */
@@ -120,14 +122,15 @@ export async function startApi(
       ...{ db, authDb: preLogin, log },
       auth: await createBetterAuthPort(preLogin, auth),
     });
-    const server = buildServer({
+    const routes = routesOf({
       // Ready once both pools answer: without either nobody gets in.
-      routes: routesOf({
-        ping: async () => {
-          await Promise.all([db.ping(), preLogin.ping()]);
-        },
-        ...{ sessions, log },
-      }),
+      ping: async () => {
+        await Promise.all([db.ping(), preLogin.ping()]);
+      },
+      ...{ sessions, log },
+    });
+    const server = buildServer({
+      routes,
       ports: {
         ...ports,
         policy,
@@ -140,6 +143,7 @@ export async function startApi(
     const port = await server.listen({ host: config.HTTP_HOST, port: config.HTTP_PORT });
     return {
       port,
+      routes,
       handlerTimeoutMs: handlerTimeoutMs(http),
       closeLimitMs: shutdownLimitMs(http),
       close: async () => {

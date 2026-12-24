@@ -84,7 +84,13 @@ describe('aggregate-gate on a ci.yml that drops self-tests', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'aggregate-'));
   mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
   mkdirSync(join(scratch, '.github/workflows'), { recursive: true });
-  for (const file of ['aggregate-gate.ts', 'gate-contract.ts', 'suite-shards.ts', 'shards.ts']) {
+  for (const file of [
+    'aggregate-gate.ts',
+    'gate-contract.ts',
+    'output.ts',
+    'shards.ts',
+    'suite-shards.ts',
+  ]) {
     cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
   }
   writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }');

@@ -2,7 +2,6 @@
  * Turborepo silently skips a package that lacks a script, so every workspace package must
  * declare the ones the root commands rely on.
  */
-import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -17,6 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { outputOf } from './output.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 
@@ -122,9 +122,8 @@ const narrowedScripts = (scripts: Record<string, string>): string[] =>
  */
 function plannedTasks(cwd: string): Task[] {
   return TASKS.flatMap((script) => {
-    const output = execFileSync('pnpm', ['run', script, '--dry=json'], {
+    const output = outputOf('pnpm', ['run', script, '--dry=json'], {
       cwd,
-      encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
       env: {
         ...process.env,
@@ -247,10 +246,12 @@ describe('workspace layout', () => {
   });
 
   it('has no Turborepo configuration outside the root', () => {
-    const files = execFileSync(
+    const files = outputOf(
       'git',
       ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-      { cwd: root, encoding: 'utf8' },
+      {
+        cwd: root,
+      },
     ).split('\0');
     expect(files).toContain('turbo.json');
     expect(packageTurboConfigs(files)).toEqual([]);
@@ -294,12 +295,11 @@ describe('workspace layout', () => {
     expect(withoutDatabaseTests(chain, manifests)).toEqual([]);
     expect(manifests.filter(({ scripts }) => scripts?.['test:db']).length).toBeGreaterThan(2);
     // Every package with a database test has the script.
-    const files = execFileSync(
+    const files = outputOf(
       'git',
       ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
       {
         cwd: root,
-        encoding: 'utf8',
       },
     ).split('\0');
     const tested = directories.filter((dir) =>

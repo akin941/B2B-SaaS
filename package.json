@@ -16,7 +16,7 @@
     "format:check": "prettier --check .",
     "test": "turbo run test //#test:root",
     "test:packages": "turbo run test",
-    "boundaries": "depcruise --config .dependency-cruiser.cjs --output-type err-long .",
+    "boundaries": "node scripts/ci/boundaries.ts",
     "boundaries:generated": "node scripts/ci/tracked-generated.ts",
     "gitleaks:install": "node scripts/ci/gitleaks.ts install",
     "test-tamper": "node scripts/ci/test-tamper.ts --json dist/test-tamper.json",

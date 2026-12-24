@@ -94,7 +94,7 @@ describe('leak-shards.ts', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'shards-'));
   mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
   mkdirSync(join(scratch, 'bin'));
-  for (const file of ['leak-shards.ts', 'shards.ts']) {
+  for (const file of ['leak-shards.ts', 'shards.ts', 'output.ts']) {
     cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
   }
   writeFileSync(join(scratch, 'package.json'), '{ "type": "module" }');

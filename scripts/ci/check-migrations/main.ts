@@ -26,6 +26,7 @@ import {
 import { differences, forbiddenViews, incompatibilities, type Finding } from './compare.ts';
 import { readBase, type Base } from './git.ts';
 import { takeSnapshot, type Snapshot } from './snapshot.ts';
+import { withUnseenRows } from './unseen-rows.ts';
 
 /** A header line of a file that changes something on purpose. */
 const ANNOTATION = /^-- (contract|isolation): (\S+\.sql) covers (.+?) -- (\S.*?)\r?$/;
@@ -107,6 +108,52 @@ function staticProblems(base: Base, head: Map<string, Buffer>, superseded: Set<s
 const sourceKey = ({ rule, object }: Finding) => `${rule} ${object}`;
 
 /**
+ * The new files one at a time, on a database at the previous version. `step` is called for each
+ * with the function that applies it. Returns the files the runner leaves out on such a database.
+ */
+async function oneByOne(
+  database: ScratchDb,
+  directory: string,
+  base: Base,
+  added: NewFile[],
+  step: (next: NewFile, run: () => Promise<void>) => Promise<void>,
+): Promise<Set<NewFile>> {
+  const latest = [...base.previous.keys()].map(stamp).sort().at(-1) ?? '';
+  const superseded = new Set(added.flatMap((next) => next.file.supersedes ?? []));
+  const content = (next: NewFile): [string, Buffer] => [next.path, Buffer.from(next.file.sql)];
+  await apply(database, await stage(directory, base.previous));
+  const left = new Set<NewFile>();
+  for (const next of added) {
+    // The runner leaves this one out; it is staged with the file that supersedes it.
+    if (superseded.has(next.file.name) && stamp(next.path) <= latest) {
+      left.add(next);
+      continue;
+    }
+    const staged = added.filter(
+      (other) => other === next || other.file.name === next.file.supersedes,
+    );
+    await step(next, async () => apply(database, await stage(directory, staged.map(content))));
+  }
+  return left;
+}
+
+/** New files that read or write rows their role cannot see. The first failure ends the walk. */
+async function unseenRows(directory: string, base: Base, added: NewFile[]): Promise<string[]> {
+  const problems: string[] = [];
+  let running = '';
+  await withScratch((database) =>
+    oneByOne(database, directory, base, added, async (next, run) => {
+      running = next.path;
+      const wrong = await withUnseenRows(database, run, next.file.sql);
+      problems.push(...wrong.map((text) => `${running}: ${text}`));
+    }),
+  ).catch((error: unknown) => {
+    problems.push(`${running}: ${finding(error)}`);
+  });
+  return problems;
+}
+
+/**
  * For each object, the new files that changed it in a way that matters: applied one at a time on
  * top of the previous version, each step is judged against that version and against the step
  * before it, so doing the same thing again counts again.
@@ -116,26 +163,15 @@ async function sourcesOf(
   base: Base,
   added: NewFile[],
 ): Promise<{ sources: Map<string, Set<NewFile>>; left: Set<NewFile> }> {
-  const latest = [...base.previous.keys()].map(stamp).sort().at(-1) ?? '';
-  const superseded = new Set(added.flatMap((next) => next.file.supersedes ?? []));
-  const content = (next: NewFile): [string, Buffer] => [next.path, Buffer.from(next.file.sql)];
   return withScratch(async (database) => {
-    await apply(database, await stage(directory, base.previous));
-    const previous = await snapshotOf(database);
     const sources = new Map<string, Set<NewFile>>();
-    let before = previous;
+    let previous: Snapshot | undefined;
+    let before: Snapshot | undefined;
     let seen = new Set<string>();
-    const left = new Set<NewFile>();
-    for (const next of added) {
-      // The runner leaves this one out; it is staged with the file that supersedes it.
-      if (superseded.has(next.file.name) && stamp(next.path) <= latest) {
-        left.add(next);
-        continue;
-      }
-      const staged = added.filter(
-        (other) => other === next || other.file.name === next.file.supersedes,
-      );
-      await apply(database, await stage(directory, staged.map(content)));
+    const left = await oneByOne(database, directory, base, added, async (next, run) => {
+      previous ??= await snapshotOf(database);
+      before ??= previous;
+      await run();
       const after = await snapshotOf(database);
       const total = incompatibilities(previous, after);
       const changed = [
@@ -148,7 +184,7 @@ async function sourcesOf(
       }
       seen = new Set(total.map((f) => f.text));
       before = after;
-    }
+    });
     return { sources, left };
   });
 }
@@ -326,6 +362,9 @@ async function check(repository: string, ref: string, temporary: string): Promis
     problems.push(`from zero: ${finding(error)}`);
     return undefined;
   });
+
+  // Only where the files apply at all: otherwise the failure is reported above already.
+  if (fromZero) problems.push(...(await unseenRows(join(temporary, 'unseen'), base, added)));
 
   const previousRoots = await stage(join(temporary, 'previous'), base.previous);
   await withScratch(async (database) => {

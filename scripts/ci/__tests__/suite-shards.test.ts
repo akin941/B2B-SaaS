@@ -88,7 +88,7 @@ describe('suite-shards.ts', () => {
   const scratch = mkdtempSync(join(tmpdir(), 'suite-shards-'));
   mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
   mkdirSync(join(scratch, 'bin'));
-  for (const file of ['suite-shards.ts', 'shards.ts', 'gate-contract.ts']) {
+  for (const file of ['suite-shards.ts', 'shards.ts', 'output.ts', 'gate-contract.ts']) {
     cpSync(join(ci, file), join(scratch, 'scripts/ci', file));
   }
   writeFileSync(

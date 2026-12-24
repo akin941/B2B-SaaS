@@ -2,8 +2,8 @@
  * What every split of a test suite into CI jobs needs (leak-shards.ts, suite-shards.ts): the proof
  * that the shards together are the unsharded set, and Vitest's own word on which files it runs.
  */
-import { spawnSync } from 'node:child_process';
 import { relative } from 'node:path';
+import { outputOf } from './output.ts';
 
 /** What is wrong with `shards` as a split of `all`; `scope` names what `all` is the whole of. */
 export function splitProblems(
@@ -29,12 +29,9 @@ export function splitProblems(
 
 /** The files, relative to `root`, that `vitest list` collects with these arguments. */
 export function vitestFiles(root: string, args: readonly string[]): string[] {
-  const { status, stdout, stderr } = spawnSync(
-    'pnpm',
-    ['exec', 'vitest', 'list', '--filesOnly', '--json', ...args],
-    { cwd: root, encoding: 'utf8' },
-  );
-  if (status !== 0) throw new Error(`vitest list failed (exit ${String(status)}): ${stderr}`);
+  const stdout = outputOf('pnpm', ['exec', 'vitest', 'list', '--filesOnly', '--json', ...args], {
+    cwd: root,
+  });
   const list = JSON.parse(stdout) as { file: string }[];
   return list.map(({ file }) => relative(root, file)).sort();
 }

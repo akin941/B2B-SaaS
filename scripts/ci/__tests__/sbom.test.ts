@@ -15,6 +15,7 @@ afterAll(() => {
 
 made.write('apps/server/package.json', '{ "dependencies": { "@x/mod": "workspace:*" } }');
 made.write('apps/web/package.json', '{ "dependencies": { "direct": "1.0.0" } }');
+made.write('poc/runtime-x/package.json', '{ "name": "@aibos/poc-runtime-x" }');
 made.write(
   'pnpm-lock.yaml',
   `---
@@ -39,6 +40,10 @@ importers:
   modules/mod:
     dependencies:
       '@scope/viamodule': { specifier: 2.0.0, version: 2.0.0(peer@1.0.0) }
+  poc/runtime-x:
+    dependencies:
+      agent: { specifier: 7.0.0, version: 7.0.0 }
+      direct: { specifier: 1.0.0, version: 1.0.0 }
 packages:
   extra@5.0.0: {}
   'foreign@6.0.0': { os: [aix] }
@@ -54,6 +59,11 @@ snapshots:
     dependencies:
       deep: 3.0.0
   deep@3.0.0: {}
+  agent@7.0.0:
+    dependencies:
+      agent-core: 8.0.0
+      deep: 3.0.0
+  agent-core@8.0.0: {}
 `,
 );
 
@@ -64,6 +74,12 @@ const components = [
   { name: 'maybe', version: '4.0.0' },
   { name: 'extra', version: '5.0.0' },
   { name: 'devtool', version: '1.0.0', scope: 'excluded' },
+];
+/** What only the PoC brings, as `pnpm sbom` lists it: like anything that runs. */
+const pocOnly = [
+  { name: 'agent', version: '7.0.0' },
+  { name: 'agent-core', version: '8.0.0' },
+  { group: '@aibos', name: 'poc-runtime-x', version: '0.0.0' },
 ];
 const bom = (list: object[]): string =>
   JSON.stringify({ bomFormat: 'CycloneDX', components: list });
@@ -89,6 +105,18 @@ describe('sbom', () => {
     expect(output).toContain('sbom: PASSED');
     expect(output).toContain('5 production dependencies of apps/* checked');
     expect(status).toBe(0);
+  });
+
+  it('marks what only poc/ needs as not shipped, and nothing else', () => {
+    const unknown = { name: 'other', version: '9.0.0' };
+    expect(sbom(bom([...components, ...pocOnly, unknown])).status).toBe(0);
+    const written = JSON.parse(readFileSync(join(made.dir, OUT), 'utf8')) as {
+      components: { name: string; scope?: string }[];
+    };
+    const excluded = written.components.filter((c) => c.scope === 'excluded').map((c) => c.name);
+    // `direct` and `deep` are used by the PoC too, and by the product.
+    expect(excluded).toEqual(['devtool', 'agent', 'agent-core', 'poc-runtime-x']);
+    expect(written.components).toHaveLength(components.length + pocOnly.length + 1);
   });
 
   it.each(['direct', 'viamodule', 'deep', 'maybe', 'extra'])('fails when %s is missing', (name) => {
@@ -130,5 +158,10 @@ describe('sbom', () => {
     // The authentication library names it as a peer; it must not bring it along.
     expect(shipped).toContain('better-auth');
     expect(shipped).not.toContain('vitest');
+    // Only the adapter of the PoC uses it; the product's own zod stays.
+    expect(written.components.map((c) => c.name)).toContain('ai');
+    expect(shipped).not.toContain('ai');
+    expect(shipped).not.toContain('poc-common');
+    expect(shipped).toContain('zod');
   });
 });

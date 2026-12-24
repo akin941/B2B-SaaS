@@ -462,6 +462,201 @@ describe('a foreign key on a generated state', () => {
     }
   });
 
+  it('is not held by a plain key that a NULL beside the id switches off', async () => {
+    const other = await openCopy(template);
+    try {
+      await other.owner.query(
+        tenantTable(
+          'kind_parent',
+          `status text NOT NULL DEFAULT 'active', kind text NOT NULL DEFAULT 'a',
+           is_active boolean GENERATED ALWAYS AS (status = 'active') STORED,
+           UNIQUE (tenant_id, id, kind), UNIQUE (tenant_id, id, is_active)`,
+        ),
+      );
+      await other.owner.query(
+        tenantTable(
+          'kind_child',
+          `parent_id uuid, parent_kind text, note text,
+           CONSTRAINT kind_key FOREIGN KEY (tenant_id, parent_id, parent_kind)
+             REFERENCES app.kind_parent (tenant_id, id, kind)`,
+        ),
+      );
+      const factories = new Map([
+        ...rowFactories,
+        [
+          'app.kind_parent',
+          // The gate takes the new values of the referred columns from here.
+          always(() => ({
+            values: { id: randomUUID(), kind: 'a' },
+            change: { column: 'status', value: 'archived' },
+          })),
+        ],
+        [
+          'app.kind_child',
+          {
+            row: async (tx, tenantId) => {
+              const id = randomUUID();
+              await tx.query('INSERT INTO app.kind_parent (tenant_id, id) VALUES ($1, $2)', [
+                tenantId,
+                id,
+              ]);
+              return {
+                values: { id: randomUUID(), parent_id: id, parent_kind: 'a', note: 'before' },
+                change: { column: 'note', value: 'after' },
+              };
+            },
+          } satisfies RowFactory,
+        ],
+      ]);
+      const run = async () => {
+        const options = await other.options('app.kind_child', factories);
+        const { findings } = await runPolicyBehaviour(options);
+        return [...new Set(findings.map((finding) => `${finding.check}: ${finding.detail}`))];
+      };
+      const loose = expect.stringMatching(
+        /^foreign-reference: kind_key: a NULL in parent_kind switches the key off/,
+      ) as string;
+
+      // What the finding is about: a row of B that points at a row of A is stored.
+      const [a, b] = other.tenants;
+      const theirs = randomUUID();
+      const { runAs } = await other.options();
+      await runAs(a, (tx) =>
+        tx.query('INSERT INTO app.kind_parent (tenant_id, id) VALUES ($1, $2)', [a, theirs]),
+      );
+      const crossing = () =>
+        runAs(b, (tx) =>
+          tx.query('INSERT INTO app.kind_child (tenant_id, id, parent_id) VALUES ($1, $2, $3)', [
+            b,
+            randomUUID(),
+            theirs,
+          ]),
+        );
+      await expect(crossing()).resolves.toBeDefined();
+      expect(await run()).toEqual([loose]);
+      await other.owner.query('DELETE FROM app.kind_child');
+
+      // Beside a state key it is no plain key either.
+      await other.owner.query(
+        `ALTER TABLE app.kind_child ADD COLUMN status text NOT NULL DEFAULT 'active',
+           ADD COLUMN must_be_active boolean
+             GENERATED ALWAYS AS (CASE WHEN status = 'active' THEN true END) STORED,
+           ADD CONSTRAINT state_key FOREIGN KEY (tenant_id, parent_id, must_be_active)
+             REFERENCES app.kind_parent (tenant_id, id, is_active)`,
+      );
+      expect((await run()).sort()).toEqual([
+        loose,
+        expect.stringMatching(/^foreign-reference: state_key: a row in another state/),
+      ]);
+      await other.owner.query('ALTER TABLE app.kind_child DROP CONSTRAINT state_key');
+
+      // A CHECK that does not tie the two, and one that does.
+      await other.owner.query(
+        `ALTER TABLE app.kind_child ADD CONSTRAINT some_check
+           CHECK (parent_kind IS NULL OR parent_id IS NOT NULL)`,
+      );
+      expect(await run()).toEqual([loose]);
+      await other.owner.query(
+        `ALTER TABLE app.kind_child ADD CONSTRAINT pair_check
+           CHECK ((parent_kind IS NULL) = (parent_id IS NULL))`,
+      );
+      await expect(crossing()).rejects.toMatchObject({ code: '23514' });
+      expect(await run()).toEqual([]);
+
+      // Beside a key on the id alone, the loose one is harmless.
+      await other.owner.query(
+        `ALTER TABLE app.kind_child DROP CONSTRAINT pair_check, DROP CONSTRAINT some_check,
+           ADD CONSTRAINT id_key FOREIGN KEY (tenant_id, parent_id)
+             REFERENCES app.kind_parent (tenant_id, id)`,
+      );
+      await expect(crossing()).rejects.toMatchObject({ code: '23503' });
+      expect(await run()).toEqual([]);
+
+      // NOT NULL holds it as well.
+      await other.owner.query(
+        `ALTER TABLE app.kind_child DROP CONSTRAINT id_key,
+           ALTER COLUMN parent_kind SET NOT NULL`,
+      );
+      expect(await run()).toEqual([]);
+    } finally {
+      await other.dispose();
+    }
+  });
+
+  it('lets a key without a target id be optional, alone or with its columns tied', async () => {
+    const other = await openCopy(template);
+    try {
+      await other.owner.query(
+        tenantTable(
+          'code_parent',
+          `code text NOT NULL DEFAULT gen_random_uuid()::text, kind text NOT NULL DEFAULT 'a',
+           UNIQUE (tenant_id, code), UNIQUE (tenant_id, code, kind)`,
+        ),
+      );
+      await other.owner.query(
+        tenantTable(
+          'code_child',
+          `parent_code text, parent_kind text, note text,
+           CONSTRAINT code_key FOREIGN KEY (tenant_id, parent_code)
+             REFERENCES app.code_parent (tenant_id, code)`,
+        ),
+      );
+      const factories = new Map([
+        ...rowFactories,
+        [
+          'app.code_parent',
+          always(() => ({
+            values: { id: randomUUID(), code: randomUUID(), kind: 'a' },
+            change: { column: 'kind', value: 'b' },
+          })),
+        ],
+        [
+          'app.code_child',
+          {
+            row: async (tx, tenantId) => {
+              const code = randomUUID();
+              await tx.query(
+                'INSERT INTO app.code_parent (tenant_id, id, code) VALUES ($1, $2, $3)',
+                [tenantId, randomUUID(), code],
+              );
+              return {
+                values: {
+                  id: randomUUID(),
+                  parent_code: code,
+                  parent_kind: 'a',
+                  note: 'before',
+                },
+                change: { column: 'note', value: 'after' },
+              };
+            },
+          } satisfies RowFactory,
+        ],
+      ]);
+      const run = async () => {
+        const options = await other.options('app.code_child', factories);
+        const { findings } = await runPolicyBehaviour(options);
+        return [...new Set(findings.map((finding) => finding.detail.split(':')[1]?.trim()))];
+      };
+      expect(await run()).toEqual([]);
+
+      await other.owner.query(
+        `ALTER TABLE app.code_child DROP CONSTRAINT code_key,
+           ADD CONSTRAINT code_key FOREIGN KEY (tenant_id, parent_code, parent_kind)
+             REFERENCES app.code_parent (tenant_id, code, kind)`,
+      );
+      expect(await run()).toEqual([
+        expect.stringMatching(/^a NULL in (parent_code, parent_kind|parent_kind, parent_code) /),
+      ]);
+      await other.owner.query(
+        `ALTER TABLE app.code_child ADD CONSTRAINT pair_check
+           CHECK ((parent_code IS NULL) = (parent_kind IS NULL))`,
+      );
+      expect(await run()).toEqual([]);
+    } finally {
+      await other.dispose();
+    }
+  });
+
   it.each(['app.org_node', 'app.membership'])('is green on %s', async (table) => {
     const { findings } = await runPolicyBehaviour(await copy.options(table));
     expect(findings).toEqual([]);

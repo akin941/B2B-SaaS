@@ -137,6 +137,8 @@ Kapı bunları yargılamaz:
 
 Saldırı **iki yönde** denenir (A→B ve B→A; kimliklerden biri küçük, biri büyüktür: `<=`/`>=` ile yazılmış policy bir yönde açılır). İki tenant'ın da her tabloda satırı vardır, çünkü bir policy başka tablodaki satırlara bağlı olabilir. Her deyimden önce ve sonra öteki tenant'ın tablodaki **bütün** satırları karşılaştırılır. Foreign key denetimi bu deyimler sırasında geçici veritabanında kapalıdır, çünkü hatası koşulsuz deyimin nereye ulaştığını gizler; ardından açılır ve her FK ayrıca denenir (`foreign-reference`).
 
+**Key'de `NULL`** (`MATCH SIMPLE`): key'in bir kolonu `NULL` ise key hiç denetlenmez. Hedefin `id`'siyle eşleşen kolon `NULL` olabilir (satır hiçbir şeye bağlı değildir); yanındaki her kolon ya `NOT NULL` olmalı ya da `CHECK ((id IS NULL) = (kolon IS NULL))` ile `id`'ye bağlanmalıdır. Aksi halde o key, aynı referansı tutan başka bir key yoksa `foreign-reference` bulgusudur; durum (state) key'inin yanında da "düz key" sayılmaz. `id` hedefi olmayan key'de ilk kolon `id` yerine geçer ve o da aynı sıkılıkta olmalıdır.
+
 "Reddedildi" yalnız beklenen SQLSTATE **ve** mesajdır (RLS ihlali ile eksik yetki aynı `42501` kodunu taşır); başka her hata `unexpected-error` bulgusudur.
 
 Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan tenant olarak denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler. Koşulsuz deyim **tam olarak** tenant'ın kendi satır sayısına ulaşmalıdır.

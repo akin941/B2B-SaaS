@@ -37,6 +37,19 @@ const WRITES: Readonly<Record<string, string>> = {
   'a block comment': 'sql`UPDATE /* all of them */ app.org_node SET name = 1`',
   'a line comment': 'sql`DELETE FROM -- every row\n app.org_node`',
   'comments between the words': 'sql`INSERT/**/INTO/* t */app.org_node (id) VALUES (1)`',
+  'a comment of several lines with stars':
+    'sql`UPDATE /**\n * all * of / them\n **/ app.org_node SET a = 1`',
+  'a comment inside a comment': 'sql`UPDATE /* a /* b */ c */ app.org_node SET name = 1`',
+  'comments inside comments between all words':
+    'sql`DELETE /* /* */ */ FROM /* x /* y */ -- z\n */ app.org_node`',
+  'a comment mark inside a line comment': 'sql`UPDATE -- /* \n app.org_node SET a = 1`',
+  'an opening mark before the statement': "'/* a UPDATE app.org_node'",
+  'a line comment as the only space, beside a nested one':
+    'sql`UPDATE--\nONLY/*/**/*/app.org_node SET a = 1`',
+  'spaces around the dot': 'sql`UPDATE app . org_node SET name = 1`',
+  'a comment before the dot': 'sql`DELETE FROM app /* s */ .\n org_node`',
+  'a leading space in the name': "db.updateTable?.(' app.org_node')",
+  'a computed member in a template': "db[`updateTable`]?.('app.org_node')",
 };
 const READS: Readonly<Record<string, string>> = {
   select: "db.selectFrom?.('app.org_node')",
@@ -46,6 +59,8 @@ const READS: Readonly<Record<string, string>> = {
   'another table as text': 'sql`UPDATE app.membership SET home_node_id = 1`',
   'a commented read': 'sql`SELECT 1 /* before an UPDATE */ FROM app.org_node`',
   'a computed read': "db['selectFrom']?.(['app.org_node'] as const)",
+  'a computed read in a template': "db[`selectFrom`]?.('app.org_node')",
+  'the table only inside a comment': 'sql`UPDATE /* app.org_node */ app.membership SET a = 1`',
 };
 
 const REFUSING = [
@@ -86,5 +101,27 @@ describe('a write of app.org_node', () => {
   it.each([...green, ...allowed].map(([file]) => file))('is not reported in %s', (file) => {
     expect(messages.get(file)).not.toContain('tree/no-write');
     expect(messages.get(file)).not.toContain('fatal');
+  });
+});
+
+/** A pattern that can split a row of comments in several ways takes twice as long per comment. */
+describe('a long commented statement', () => {
+  const comments = '/* c */ '.repeat(400);
+  const lines = '-- c\n'.repeat(400);
+
+  it('is judged in linear time', { timeout: 100_000 }, () => {
+    const directory = mkdtempSync(join(tmpdir(), 'eslint-long-'));
+    const file = 'modules/sample/src/long.ts';
+    const source =
+      of(`sql\`UPDATE ${comments}app.membership SET a = 1\``) +
+      `export const other = 'DELETE ${comments}${comments}x';\n` +
+      `export const third = \`INSERT ${lines}${comments}y\`;\n`;
+    try {
+      const found = lintFiles(directory, new Map([[file, source]]), 90_000);
+      expect(found.get(file)).not.toContain('tree/no-write');
+      expect(found.get(file)).not.toContain('fatal');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });

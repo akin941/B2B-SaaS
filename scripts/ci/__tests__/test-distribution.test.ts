@@ -4,12 +4,12 @@
  * collects; no database. The nightly `stability` job repeats every suite on purpose, so there it
  * runs every file and the rule holds for the jobs beside it.
  */
-import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { collected, LEAK_SHARDS } from '../leak-shards.ts';
+import { outputOf } from '../output.ts';
 import { vitestFiles } from '../shards.ts';
 import { splitOf, type Suite, unsharded, vitestArguments } from '../suite-shards.ts';
 import { root } from './helpers.ts';
@@ -73,10 +73,7 @@ function browserFiles(): string[] {
   if (browserListing) return browserListing;
   const app = join(root, 'apps/web');
   const listed = JSON.parse(
-    execFileSync('node_modules/.bin/playwright', ['test', '--list', '--reporter=json'], {
-      cwd: app,
-      encoding: 'utf8',
-    }),
+    outputOf('node_modules/.bin/playwright', ['test', '--list', '--reporter=json'], { cwd: app }),
   ) as { config: { rootDir: string }; suites: { file: string }[] };
   browserListing = listed.suites.map(({ file }) =>
     relative(root, join(listed.config.rootDir, file)),
@@ -133,10 +130,12 @@ function filesOf(run: string, shard: string): string[] {
   return [];
 }
 
-const testFiles = execFileSync(
+const testFiles = outputOf(
   'git',
   ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-  { cwd: root, encoding: 'utf8' },
+  {
+    cwd: root,
+  },
 )
   .split('\0')
   .filter((file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) && existsSync(join(root, file)));

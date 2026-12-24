@@ -16,6 +16,17 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import {
+  discoverMigrations,
+  findMigrationRoots,
+  migrateToLatest,
+} from '../../../packages/db/src/migrate/index.ts';
+import {
+  createScratchDatabase,
+  localConnection,
+} from '../../../packages/db/src/test-support/index.ts';
+import { unplanned } from './bodies.ts';
+import { withUnseenRows } from './unseen-rows.ts';
 
 const script = resolve(import.meta.dirname, 'main.ts');
 const fixtures = resolve(import.meta.dirname, '../../../packages/db/test/fixtures/check');
@@ -642,5 +653,392 @@ describe('db:check repair that also removes something', () => {
     expect(problems(output), output).toEqual([]);
     expect(output).toContain('accepted: dropped or renamed column app.item.note');
     expect(status).toBe(0);
+  });
+});
+
+describe('db:check rows that a migration cannot see', () => {
+  const TREE = `${MIGRATIONS}/20260115000000_forced.sql`;
+  /** Two tables forced on their owner, and one with a policy that shows the owner every row. */
+  const forced = ['node', 'child', 'open']
+    .map(
+      (name) => `CREATE TABLE app.${name} (id int PRIMARY KEY, node_id int);
+ALTER TABLE app.${name} ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
+    )
+    .concat(
+      'CREATE POLICY everything ON app.open USING (true) WITH CHECK (true);',
+      'CREATE TABLE app.pair (node_id int, link int, UNIQUE (node_id, link));',
+      'ALTER TABLE app.pair ENABLE ROW LEVEL SECURITY;',
+      'ALTER TABLE app.pair FORCE ROW LEVEL SECURITY;',
+      'CREATE TABLE app.narrow (id int);',
+      'ALTER TABLE app.narrow ENABLE ROW LEVEL SECURITY;',
+      'ALTER TABLE app.narrow FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY everything ON app.narrow USING (true) WITH CHECK (true);',
+      'CREATE POLICY part ON app.narrow AS RESTRICTIVE USING (id > 0);',
+      'CREATE FUNCTION app.reset() RETURNS void LANGUAGE sql',
+      '  AS $f$ UPDATE app.child SET node_id = 0 $f$;',
+    )
+    .join('\n');
+
+  function change(sql: string): string {
+    const directory = repository();
+    git(directory, 'switch', '--quiet', 'target');
+    write(directory, TREE, forced);
+    commit(directory);
+    git(directory, 'switch', '--quiet', '--create', 'rows');
+    write(directory, NEW, sql);
+    commit(directory);
+    return directory;
+  }
+
+  const lifted = (tables: string[], statement: string) =>
+    [
+      ...tables.map((table) => `ALTER TABLE ${table} NO FORCE ROW LEVEL SECURITY;`),
+      statement,
+      ...tables.map((table) => `ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;`),
+    ].join('\n');
+
+  const key = (table: string, target: string) =>
+    `ALTER TABLE ${table} ADD CONSTRAINT link_fkey FOREIGN KEY (node_id) REFERENCES ${target};`;
+
+  it.each<[string, string, string]>([
+    ['a foreign key on a forced table', key('app.child', 'app.category'), 'app.child'],
+    ['a foreign key to a forced table only', key('app.open', 'app.node'), 'app.node'],
+    [
+      'a key with only one side lifted',
+      lifted(['app.child'], key('app.child', 'app.node')),
+      'app.node',
+    ],
+    ['an UPDATE', 'UPDATE app.node SET node_id = 1;', 'app.node'],
+    ['a DELETE', 'DELETE FROM app.node;', 'app.node'],
+    [
+      'an INSERT … SELECT that reads one',
+      'INSERT INTO app.open SELECT * FROM app.node;',
+      'app.node',
+    ],
+    [
+      'an INSERT … SELECT that fills one',
+      'INSERT INTO app.node SELECT * FROM app.open;',
+      'app.node',
+    ],
+    [
+      'a fill inside a DO block',
+      "DO $$ BEGIN EXECUTE 'UPDATE app.node SET id = id'; END $$;",
+      'app.node',
+    ],
+    [
+      'a fill before the lift',
+      `UPDATE app.node SET id = id;\n${lifted(['app.node'], '')}`,
+      'app.node',
+    ],
+  ])('%s is red', async (_name, sql, table) => {
+    const { status, output } = await check(change(sql));
+    expect(output).toContain(`reads or writes ${table} as its owner`);
+    expect(status).toBe(1);
+  });
+
+  /** A loop over a table that has no row here: its body is never planned. */
+  const loop = (body: string) =>
+    `DO $$ DECLARE r record; BEGIN FOR r IN SELECT id FROM app.node LOOP ${body} END LOOP; END $$;`;
+  const fill = 'UPDATE app.child SET node_id = r.id;';
+  const named = 'app.child: a DO block or function of the file writes rows and names it';
+  const each = `CREATE FUNCTION app.fill(n int) RETURNS void LANGUAGE sql
+  AS $f$ UPDATE app.child SET node_id = n $f$;`;
+
+  it.each<[string, string]>([
+    ['a loop', lifted(['app.node'], loop(fill))],
+    [
+      'a guard',
+      lifted(
+        ['app.node'],
+        `DO $$ BEGIN IF EXISTS (SELECT FROM app.node) THEN ${fill.replace('r.id', '1')} END IF; END $$;`,
+      ),
+    ],
+    [
+      'a function called for each row',
+      `${each}\n${lifted(['app.node'], loop('PERFORM app.fill(r.id);'))}`,
+    ],
+    [
+      'a source read in a loop',
+      lifted(['app.node'], loop('INSERT INTO app.open SELECT * FROM app.child;')),
+    ],
+    [
+      'a lift that is only a comment',
+      `-- ALTER TABLE app.child NO FORCE ROW LEVEL SECURITY;\n${lifted(['app.node'], loop(fill))}\n` +
+        '-- ALTER TABLE app.child FORCE ROW LEVEL SECURITY;',
+    ],
+    [
+      'a lift put back before the block',
+      `${lifted(['app.child'], '')}\n${lifted(['app.node'], loop(fill))}`,
+    ],
+    ['a $$ in a comment before the block', `-- costs $$\n${lifted(['app.node'], loop(fill))}`],
+  ])('a fill in %s is red without the lift', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(output).toContain(named);
+    expect(status).toBe(1);
+  });
+
+  it.each<[string, string]>([
+    ['a loop', lifted(['app.node', 'app.child'], loop(fill))],
+    [
+      'a function called for each row',
+      lifted(['app.node', 'app.child'], `${each}\n${loop('PERFORM app.fill(r.id);')}`),
+    ],
+  ])('a fill in %s is green with both tables lifted', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  // `app.reset` is of the previous version and writes a forced table.
+  it.each([
+    'REVOKE ALL ON FUNCTION app.reset() FROM PUBLIC;',
+    'GRANT EXECUTE ON FUNCTION app.reset() TO app_runtime;',
+    'DROP FUNCTION IF EXISTS app.reset();',
+    'REVOKE ALL ON FUNCTION app.other(int, text), app.reset() FROM PUBLIC;',
+  ])('does not take %s for a call', (sql) => {
+    const routines = [{ name: 'reset', body: 'UPDATE app.child SET node_id = 0' }];
+    const hidden = [{ schema: 'app', name: 'child' }];
+    expect(unplanned(sql, hidden, routines)).toEqual([]);
+    expect(unplanned(`${sql}\nSELECT app.reset();`, hidden, routines)).toHaveLength(1);
+    const trigger = 'CREATE TRIGGER t AFTER INSERT ON app.open EXECUTE FUNCTION app.reset();';
+    expect(unplanned(`${sql}\n${trigger}`, hidden, routines)).toHaveLength(1);
+  });
+
+  it('is red on a real call of such a function, and green with its table lifted', async () => {
+    expect((await check(change('SELECT app.reset();'))).status).toBe(1);
+    const { status, output } = await check(change(lifted(['app.child'], 'SELECT app.reset();')));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  const hides = (table: string) =>
+    `${table}: the file writes to it or adds a key with it, and ends with FORCE`;
+  const restrict = 'CREATE POLICY part ON app.open AS RESTRICTIVE USING (id > 0);';
+
+  it.each<[string, string, string]>([
+    [
+      'the policy that showed every row is dropped, then a write',
+      'DROP POLICY everything ON app.open;\nUPDATE app.open SET id = 1;',
+      hides('app.open'),
+    ],
+    [
+      'a restrictive policy is made, then a write',
+      `${restrict}\nUPDATE app.open SET id = 1;`,
+      hides('app.open'),
+    ],
+    [
+      'a restrictive policy is made, then a key',
+      `${restrict}\n${key('app.open', 'app.category')}`,
+      hides('app.open'),
+    ],
+    [
+      'FORCE is switched on, then a write',
+      'ALTER TABLE app.category ENABLE ROW LEVEL SECURITY;\n' +
+        'ALTER TABLE app.category FORCE ROW LEVEL SECURITY;\nUPDATE app.category SET id = 1;',
+      hides('app.category'),
+    ],
+    [
+      'a restrictive policy was there before',
+      'UPDATE app.narrow SET id = 1;',
+      'reads or writes app.narrow as its owner',
+    ],
+    [
+      'row-level security is switched off and left off',
+      'ALTER TABLE app.node DISABLE ROW LEVEL SECURITY;',
+      'app.node is left without FORCE row-level security',
+    ],
+  ])('is red when %s', async (_name, sql, expected) => {
+    const { status, output } = await check(change(sql));
+    expect(output).toContain(expected);
+    if (expected.startsWith('app.open:')) {
+      expect(output).toContain('put the write in one file and the FORCE or policy change in the');
+    }
+    expect(status).toBe(1);
+  });
+
+  it('is red when FORCE is not put back, on a table of the same change too', async () => {
+    const directory = change('ALTER TABLE app.later NO FORCE ROW LEVEL SECURITY;');
+    write(
+      directory,
+      `${MIGRATIONS}/20260120000000_later.sql`,
+      'CREATE TABLE app.later (id int);\n' +
+        'ALTER TABLE app.later ENABLE ROW LEVEL SECURITY;\n' +
+        'ALTER TABLE app.later FORCE ROW LEVEL SECURITY;',
+    );
+    commit(directory);
+    const { status, output } = await check(directory);
+    expect(problems(output), output).toContain(
+      `${NEW}: app.later is left without FORCE row-level security`,
+    );
+    expect(status).toBe(1);
+  });
+
+  it.each<[string, string]>([
+    [
+      'data filled with FORCE lifted and put back',
+      lifted(
+        ['app.node', 'app.child'],
+        'UPDATE app.node SET id = id; INSERT INTO app.child SELECT * FROM app.node;\n' +
+          'DELETE FROM app.child;',
+      ),
+    ],
+    [
+      'data filled in a table whose policy shows the owner every row',
+      'UPDATE app.open SET id = 1;',
+    ],
+    [
+      'a table of the same file, filled, with a key in its definition',
+      'CREATE TABLE app.fresh (id int PRIMARY KEY, node_id int REFERENCES app.node);\n' +
+        'INSERT INTO app.fresh SELECT g, NULL FROM generate_series(1, 2) AS g;\n' +
+        'UPDATE app.fresh SET id = id + 10;',
+    ],
+  ])('%s is green', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  it('a foreign key added with both sides lifted is green', async () => {
+    const header =
+      '-- contract: 20260115000000_forced.sql covers constraint app.child.link_fkey -- test\n';
+    const directory = change(
+      header + lifted(['app.child', 'app.node'], key('app.child', 'app.node')),
+    );
+    const { status, output } = await check(directory);
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  /** A new column and a key on it: `app.child` and `app.node` are forced, nothing is lifted. */
+  const column = (definition = 'int') => `ALTER TABLE app.child ADD COLUMN link ${definition};`;
+  const link = (match = '', columns = 'link', target = 'app.node') =>
+    `ALTER TABLE app.child ADD CONSTRAINT link_fkey FOREIGN KEY (${columns}) ` +
+    `REFERENCES ${target} ${match};`;
+  const filled = 'UPDATE app.child SET link = id;';
+  const also = (extra: string) => [column(), link(), extra].join('\n');
+  const before = (extra: string) => [column(), extra, link()].join('\n');
+  const refused = 'reads or writes app.child as its owner';
+
+  it.each<[string, string, string]>([
+    ['a column added and filled before the key', before(filled), refused],
+    [
+      'a column filled with FORCE lifted and put back, the key outside',
+      before(lifted(['app.child'], filled)),
+      'writes to it',
+    ],
+    ['the same without a write, only the lift', before(lifted(['app.child'], '')), 'lifts FORCE'],
+    [
+      'a write after the key, with FORCE lifted',
+      also(lifted(['app.child'], filled)),
+      'writes to it',
+    ],
+    [
+      'an INSERT inside a DO block, lifted',
+      before(lifted(['app.child'], 'DO $$ BEGIN INSERT INTO app.child VALUES (1); END $$;')),
+      'writes to it',
+    ],
+    [
+      'a DELETE by a function that is called, lifted',
+      before(
+        'CREATE FUNCTION app.clear() RETURNS void LANGUAGE sql AS $$ DELETE FROM app.child $$;\n' +
+          lifted(['app.child'], 'SELECT app.clear();'),
+      ),
+      'writes to it',
+    ],
+    [
+      'a MERGE, lifted',
+      before(
+        lifted(
+          ['app.child'],
+          'MERGE INTO app.child USING (SELECT 1) AS one ON true WHEN MATCHED THEN UPDATE SET link = 1;',
+        ),
+      ),
+      'writes to it',
+    ],
+    [
+      'a column filled by a rewrite',
+      before('ALTER TABLE app.child ALTER COLUMN link TYPE bigint USING id;'),
+      'rewrites it',
+    ],
+    ['a generated column', `${column('int GENERATED ALWAYS AS (id) STORED')}\n${link()}`, refused],
+    ['a column with a default', `${column('int DEFAULT 1')}\n${link()}`, refused],
+    [
+      'a column whose default is dropped again',
+      `${column('int DEFAULT 1')}\nALTER TABLE app.child ALTER COLUMN link DROP DEFAULT;\n${link()}`,
+      refused,
+    ],
+    ['a column that was there before', link('', 'node_id'), refused],
+    [
+      'MATCH FULL',
+      `${column()}\n${link('MATCH FULL', 'node_id, link', 'app.pair (node_id, link)')}`,
+      refused,
+    ],
+  ])('a key on %s is red', async (_name, sql, expected) => {
+    const directory = change(sql);
+    const { status, output } = await check(directory);
+    expect(output).toContain(expected);
+    expect(status).toBe(1);
+  });
+
+  it.each<[string, string]>([
+    ['a new, empty column', also('')],
+    [
+      'a new column beside one that was there',
+      // Such a key binds a column that was there, so it is a contract change of its own.
+      '-- contract: 20260115000000_forced.sql covers constraint app.child.link_fkey -- test\n' +
+        `${column()}\n${link('', 'node_id, link', 'app.pair (node_id, link)')}`,
+    ],
+  ])('a key on %s is green without a lift', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  /** The repository's migrations applied one at a time, each watched; `extra` comes last. */
+  async function watched(extra?: string): Promise<string[]> {
+    const root = resolve(import.meta.dirname, '../../..');
+    const files = await discoverMigrations(await findMigrationRoots(root));
+    const database = await createScratchDatabase();
+    const directory = join(temporary, String(count++));
+    mkdirSync(directory);
+    const connection = localConnection({ role: 'app_owner', database: database.name });
+    const run = async (name: string, sql: string) => {
+      writeFileSync(join(directory, name), sql);
+      await migrateToLatest({
+        connection,
+        roots: [directory],
+        log: () => undefined,
+        verbose: true,
+      });
+    };
+    try {
+      const found: string[] = [];
+      for (const { name, sql } of files) {
+        const problems = await withUnseenRows(database, () => run(name, sql), sql);
+        found.push(...problems.map((problem) => `${name}: ${problem}`));
+      }
+      if (extra === undefined) return found;
+      return await withUnseenRows(database, () => run('20990101000000_extra.sql', extra), extra);
+    } finally {
+      await database.drop();
+    }
+  }
+
+  // The promotion to `main` judges every file that is there as a new one.
+  it('passes every migration of this repository', async () => {
+    expect(await watched()).toEqual([]);
+  });
+
+  const perTenant = `DO $$ DECLARE t record; BEGIN
+    FOR t IN SELECT id FROM app.tenant LOOP
+      UPDATE app.org_node SET name = name || '!' WHERE tenant_id = t.id;
+    END LOOP; END $$;`;
+
+  it('refuses a fill per tenant of a real table that stays forced, and passes it lifted', async () => {
+    expect(await watched(lifted(['app.tenant'], perTenant))).toEqual([
+      expect.stringContaining('app.org_node: a DO block or function of the file writes rows'),
+    ]);
+    expect(await watched(lifted(['app.tenant', 'app.org_node'], perTenant))).toEqual([]);
   });
 });

@@ -224,32 +224,49 @@ Katalog kapısı policy metnini kanonik metinle birebir karşılaştırdığı i
 
 ## Route kapısı (T3, T6, T8)
 
-`routes.ts`: her route, bir tenant'ın kullanıcısıyla öbür tenant'ın kimliklerine karşı, sonra ikisi yer değiştirerek. `pnpm test:leak:routes` (önce `pnpm db:up`) kapıyı ve bilerek bozulmuş sunucularla kanıtını koşar; iki dosya da `apps/server`'ın veritabanı testidir (`pnpm test:db` içinde de koşar), `pnpm test:leak` içinde değil.
+`routes.ts`: her route, bir tenant'ın kullanıcısıyla öbür tenant'ın kimliklerine ve kayıtlarına karşı, sonra ikisi yer değiştirerek. Route listesi **çalışan sunucunun bağladığı listedir** (`Api.routes`). `pnpm test:leak:routes` (önce `pnpm db:up`) kapıyı ve bilerek bozulmuş sunucularla kanıtını koşar; iki dosya da `apps/server`'ın veritabanı testidir (`pnpm test:db` içinde de koşar), `pnpm test:leak` içinde değil.
 
-**Yeni route eklerken** fixture'ını route testlerinin yanına yazın (`apps/server/test/*.fixtures.ts`): o tenant'ın kendi kayıtlarıyla başarılı bir istek, başarı durumu ve yazdığı tablolar. Fixture'ı olmayan `tenant` route'u ve kayıt kimliği taşıyan route kırmızıdır. Kayıt kimliği olmayan `session`/`public` route'u gerekçeli listeye yazılır. `GET` cevabı, öbür tenant'a satır eklenince değişmemelidir; yeni tenant tablosu `grow()`'a eklenmezse kapı kırmızıdır.
+### Yeni route eklerken
+
+1. Fixture'ını `apps/server/test/<paket>-routes.fixtures.ts` içine yazın (`RouteFixture`): `routeId`, `validRequest(world, tenantKey)` (o tenant'ın **kendi** kayıtlarıyla başarılı bir istek; yazan route için her çağrıda yeni kayıt), `ownStatus`, `writes` (değiştirdiği tablolar).
+2. Yeni bir dosyaysa listesini `apps/server/test/route-leaks.db.test.ts` içindeki `fixtures`'a ekleyin: dosyalar kendiliğinden bulunmaz.
+3. `GET` olmayan ama yalnız okuyan route (arama): `reads: true`. `GET` gibi yargılanır, herhangi bir yazma ihlaldir.
+4. **Liste, arama, sayım** (yolunda `:kimlik` olmayan okuma): istek, `grow()`'un kendi tenant'ına eklediği satırları görmelidir; yani filtresiz, `Team` gibi geniş bir aramayla ve en yeni önde. Cevap gerçekten değişemiyorsa nedeni `unaffectedByGrowth` ile yazılır (inceleyen okur).
+5. Kayıt kimliği olmayan `public` route gerekçesiyle, fixture'sız `session` route gerekçesi ve onu kapsayan test dosyasıyla (`coveredBy`) listeye yazılır. `tenant` route'u listeye yazılamaz.
+6. Yeni tenant tablosu: `grow()`'a satır ekleyin (`apps/server/test/support/route-world.ts`, `packages/testing/src/database/tenant-rows.ts`); yoksa kapı `suite-error` verir.
+
+### Ne denenir
+
+Kendi isteği (kontrol) → okuma ise: aynısı bir daha, öbür tenant'a satır eklenip bir daha, kendi tenant'ına satır eklenip bir daha, iki tenant'ta da üye bir kişiyle bir daha → **öbür tenant'ın geçerli isteğinin tamamı** kendi oturumuyla (slug, numara, ad gibi kimlik olmayan anahtarlar burada denenir) → her kayıt kimliği tek tek, hepsi birden ve her dizi düzeyinde kendininkiyle karışık, yanında hiç olmayan kimlikle → tenant kimliği header, query ve body'de → cookie'siz, bozuk cookie'li, çıkılmış oturumla.
 
 | Kural | İhlal |
 |---|---|
-| `coverage` | fixture yok, fazla veya bayat; kontrol edilen route sayısı manifest'teki `tenant` route'larından az |
-| `fixture` | `resourceIds` girdisi dolmuyor; dolan kimlik kendi kaydı değil; yazdığını söylediği tablo değişmiyor |
+| `coverage` | fixture yok, fazla veya bayat; gerekçe veya `coveredBy` yok; kontrol edilen route sayısı sunucudaki `tenant` route'larından az |
+| `fixture` | `resourceIds` girdisi dolmuyor; dolan kimlik kendi kaydı değil; yazdığını söylediği tablo değişmiyor; okuma, kendi tenant'ına satır eklenince değişmiyor |
 | `own-ok` | kendi isteği başarılı değil veya cevap şemaya uymuyor (bu yön başka hiçbir şey kanıtlamaz) |
-| `foreign-id` | öbür tenant'ın kimliği (tek tek, hepsi birden, dizide kendininkiyle karışık) 403/404 dışında cevap alıyor veya kendi verisine yazıyor |
-| `unknown-id` | yabancı kimlik ile hiç olmayan kimlik farklı cevap alıyor (durum, `requestId` hariç gövde, başlık adları) |
+| `unstable-answer` | aynı okuma isteği iki kez farklı cevap alıyor (saat, rastgele sıra): hiçbir karşılaştırma yapılamaz |
+| `foreign-id` | öbür tenant'ın kimliği 403/404 dışında cevap alıyor veya kendi verisine yazıyor. **Tek istisna:** `GET`'in query parametresindeki kimlik, cevap hiç olmayan kimliğinkiyle aynıysa ve B'den bir şey taşımıyorsa 200 alabilir |
+| `unknown-id` | yabancı kimlik ile hiç olmayan kimlik farklı cevap alıyor (durum, `requestId` hariç gövde, başlık adları). Sonuç: **ret, istenen kimliği tekrarlamaz** |
 | `undeclared-id` | istekte bir kayıt kimliği var ve `resourceIds`'te yazmıyor (`notRecordIds` dahil; yine de değiştirilip denenir) |
-| `no-foreign-data` | cevapta öbür tenant'ın kimliği veya kanaryası; ya da `GET` cevabı öbür tenant'ın satırlarıyla değişiyor |
-| `foreign-unchanged` | öbür tenant'ın herhangi bir tenant tablosundaki satırı değişiyor |
+| `no-foreign-data` | cevapta öbür tenant'ın kimliği veya kanaryası; ya da okuma cevabı öbür tenant'ın satırlarıyla değişiyor |
+| `foreign-unchanged` | öbür tenant'ın herhangi bir tenant tablosundaki satırı yazılıyor (`xmin`: geri alınan yazma da görünür) |
+| `foreign-taken` | kendi tenant'ının satırlarında öbür tenant'ın bir kimliği beliriyor |
+| `read-wrote` | `reads: true` denen route yazıyor |
 | `trail` | kendi audit izine öbür tenant'ın kimliği yazılıyor veya yabancı ret, bilinmeyen retten farklı kayıt bırakıyor |
 | `injected-tenant` | header, query veya body'deki yabancı tenant kimliği cevabı değiştiriyor |
 | `no-session` | cookie yokken, bozukken veya oturum kapanmışken 401 dışında cevap ya da satır değişikliği |
 | `server-status`, `log`, `suite-error` | 429 veya 5xx; sunucu çıktısında kanarya ya da boş çıktı; kapının kendi hatası |
 
-**Hangi savunma hattını sınar:** M1'de RLS'ten başka uygulama düzeyi tenant filtresi yoktur (`scopeFilter`, A2-03). Güvenlik mimarisi §5'in "RLS kapalı, uygulama filtresi açık" yarısı A2-04 ile sınanabilir hale gelir.
+**Hangi savunma hattını sınar:** M1'de RLS'ten başka uygulama düzeyi tenant filtresi yoktur (`scopeFilter`). Güvenlik mimarisi §5'in "RLS kapalı, uygulama filtresi açık" yarısı yetki artımında sınanabilir hale gelir.
 
-**Görmedikleri:**
+### Görmedikleri
 
-- Yazan bir route'un cevabında, kimlik ve kanarya taşımayan yabancı veri (sayı, toplam, ad): satır ekleyip karşılaştırma yalnız `GET` içindir.
-- Fixture'ın göndermediği isteğe bağlı alanlar, `union` dalları, kayıt durumuna bağlı yollar. Kayıt kimliği taşımayan bir adla gizlenen bir kimlik, ancak fixture onu gönderirse bulunur.
+- Fixture'ın **göndermediği** isteğe bağlı alanlar (yalnız verilince sızan filtre), `union` dalları, sayfalama imleci, kayıt durumuna bağlı yollar.
+- Yazan bir route'un cevabında kimlik ve kanarya taşımayan yabancı veri (sayı, toplam); satır ekleyip karşılaştırma yalnız okumalar içindir.
+- `POST` cevabının öbür tenant'ın durumuna göre değişmesi (ör. "bu ad zaten var" benzeri bir `CONFLICT` veya uyarı): her böyle kural kendi testini ister.
 - Kodlanmış kimlikler (base64, tiresiz, sayı) ve hiçbir tenant tablosunda geçmeyen kimlikler.
-- Tenant tabloları dışındaki yan etkiler: `app.active_tenant`, global ve auth tabloları, `pgboss` işleri, dosyalar, dış sistemler.
-- Zamanlama kanalı, eşzamanlılık, aynı tenant içindeki rol ve kapsam (A2-04).
+- Üçüncü bir tenant'a, global ve auth tablolarına (`app_user` dahil), `app.active_tenant`'a, `pgboss` işlerine, dosyalara ve dış sistemlere yazma. Aynı istek içinde eklenip silinen satır iz bırakmaz.
+- İki üyelikli kişi yalnız `tenant` okumalarını kendi isteğiyle dener; o kişiyle yazan route'lar ve kimlik değiştirme denenmez.
+- Sayım filtresi `grow()`'un satırlarına uymayan bir okuma, `unaffectedByGrowth` gerekçesiyle susturulursa hiçbir şey kanıtlamaz.
+- Zamanlama kanalı, eşzamanlılık, aynı tenant içindeki rol ve kapsam.
 - `public` route'lara saldırılmaz. Sunucu çıktısı yalnız tek günlük fonksiyonundan yakalanır; o fonksiyon kanaryayı zaten hiçbir alanda taşıyamaz, `log` kuralı yalnız bunun dışında verilen çıktıda kırmızı olabilir.

@@ -59,3 +59,5 @@ defineRoute({
 ## Route'u sunucuya eklemek
 
 Route dizisi `apps/server/src/routes.ts` içindeki `routePackages` listesine paket olarak eklenir (A3-01'e kadar). `pnpm routes:list` sonucu gösterir. Geçici politika (A2-03'e kadar) üye iznini kullanan `GET` dışı bir route ile açılmaz. Başlık veya çerez gibi yeni ihtiyaçlar route sözleşmesine eklenir; sunucuya hook eklenemez.
+
+Her yeni route, iki-tenant sızıntı kapısı için bir **fixture** ister; yoksa `pnpm test:leak:routes` kırmızıdır. Nasıl yazılacağı: [sızıntı kapısı README, "Route kapısı"](../testing/src/leak-gate/README.md#route-kapısı-t3-t6-t8).

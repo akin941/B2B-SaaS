@@ -2,10 +2,10 @@
  * The route leak gate over every route of the server (security T3, T6): signed in as a person of
  * one tenant, with the ids of the other, and again with the two exchanged.
  *
- * Which line of defence this proves: M1 has no tenant filter of the application beside row-level
- * security until `scopeFilter` (A2-03), so what stays green here is row-level security with the
+ * Which line of defence this proves: there is no tenant filter of the application beside row-level
+ * security until `scopeFilter` exists, so what stays green here is row-level security with the
  * context that the guard sets. The other half of security architecture §5, "row-level security
- * off, application filter on", becomes testable with A2-04.
+ * off, application filter on", becomes testable once scopes are enforced.
  *
  * route-mutation.db.test.ts proves that each rule can fail.
  */

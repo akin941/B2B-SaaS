@@ -16,6 +16,12 @@ export function safeRedirect(value: unknown): string | undefined {
     return undefined;
   }
   if (/[\\\p{Cc}]/u.test(value)) return undefined;
+  // The router decodes the path, and draws an empty page where it cannot: `/%zz`.
+  try {
+    decodeURI(value);
+  } catch {
+    return undefined;
+  }
   const url = new URL(value, NOWHERE);
   // Dot segments are resolved by now: what is left may still begin with two slashes.
   if (url.origin !== NOWHERE || url.pathname.startsWith('//')) return undefined;

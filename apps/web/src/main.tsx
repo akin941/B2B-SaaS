@@ -1,4 +1,6 @@
 /** Reads the configuration, then starts the application: nothing is rendered before it is known. */
+// First: it has to run before any module builds a schema.
+import './zod-without-eval.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createApiClient } from './api/client.ts';

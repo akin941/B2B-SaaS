@@ -37,3 +37,7 @@ The browser suite uses a Chromium or Chrome that is already installed and needs 
 AIBOS_BROWSER_PATH=/usr/bin/google-chrome pnpm test:browser
 ```
 
+For the deployment: the built app was tried under `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'` without a violation (`apps/web/e2e/policy.spec.ts`). Nothing sets these headers yet.
+
+Before the first screen that changes data: the active tenant lives in the server session, so a tab that has not heard of a switch in another one still shows the old tenant. Every changing request must carry the tenant it was made for, and the server must refuse one that does not match.
+

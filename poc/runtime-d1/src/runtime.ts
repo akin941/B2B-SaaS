@@ -8,7 +8,12 @@
 // that has begun (after `message_start`, also before any text), where a real overload is likely to
 // arrive, is not repeated: the run ends with an `error` that says it may be retried. The
 // `x-should-retry` header is not read. The SDK waits what `retry-after` or `retry-after-ms` says if
-// that is under a minute, and otherwise 2 s, then 4 s. No tool call is ever repeated.
+// that is under a minute, and otherwise 2 s, then 4 s. A repeated request repeats no tool call.
+//
+// Tool calls: within one run a handle is invoked at most once for a call id. This file guarantees
+// it, not the SDK: `ai` 7.1.9 executes the calls of a response again when the response ends twice
+// (fixed in 7.1.16, which the trust policy of the repository refuses). Two calls under one id end
+// the run in an error. Across runs, after a crash say, it is for the executor's idempotency key.
 //
 // Cost: counted from the usage of each response, and checked after it. No money is reserved: a run
 // ends `limit` after the response that crosses `maxCostUsd`, so the overrun is at most that one.
@@ -232,7 +237,13 @@ async function* run(
 
   /** Calls the SDK has announced and whose result has not been passed on. */
   const open = new Map<string, Call>();
+  /** By call id: what was invoked for it, so that nothing is invoked for it again. */
   const executions = new Map<string, Promise<ToolOutcome>>();
+  /** By call id: the step whose response made the call. */
+  const madeIn = new Map<string, number>();
+  /** Calls that have been passed on to the caller. */
+  const announced = new Set<string>();
+  let stepNow = 0;
   /** Calls, in the order the model made them, that are over the limit. */
   const overLimit = new Set<string>();
   let toolCalls = 0;
@@ -241,7 +252,7 @@ async function* run(
   let calls: Call[] = [];
   let results: Result[] = [];
   /** Set from the callbacks of the SDK. */
-  const reached = { toolCalls: false, stop: false };
+  const reached = { toolCalls: false, stop: false, sameId: false };
   let finishReason: string | undefined;
   let failed: RunEvent | undefined;
   let finalText = '';
@@ -374,6 +385,9 @@ async function* run(
             // No validator: the arguments go to the handle as the model wrote them.
             inputSchema: jsonSchema(handle.inputSchema),
             execute: (args: unknown, { toolCallId }) => {
+              // The first result stands, whatever the arguments are now.
+              const held = executions.get(toolCallId);
+              if (held !== undefined) return held;
               const execution = invoke(handle, { callId: toolCallId, args });
               executions.set(toolCallId, execution);
               return execution;
@@ -388,13 +402,24 @@ async function* run(
       // Runs before any of the calls is executed, and sees them in the model's order.
       onLanguageModelCallEnd: ({ content, usage, finishReason: reason }) => {
         if (reason !== 'error' && reason !== 'other') ended = usage;
+        const here = new Set<string>();
         for (const part of content) {
-          if (part.type !== 'tool-call' || ++toolCalls <= maxToolCalls) continue;
-          overLimit.add(part.toolCallId);
+          if (part.type !== 'tool-call') continue;
+          const id = part.toolCallId;
+          const step = madeIn.get(id);
+          // Twice in one response, or again in a later one. The end of a response may come twice
+          // and calls this again for the same response, which is neither.
+          if (here.has(id) || (step !== undefined && step !== stepNow)) reached.sameId = true;
+          here.add(id);
+          if (step !== undefined) continue;
+          madeIn.set(id, stepNow);
+          if (++toolCalls <= maxToolCalls) continue;
+          overLimit.add(id);
           reached.toolCalls = true;
         }
       },
       prepareStep: async ({ stepNumber, steps, messages }) => {
+        stepNow = stepNumber;
         // Holds the next request until the caller has taken the step before it.
         while (stepNumber > taken && !stop.aborted) await waiting.promise;
         const refused = new Map(
@@ -410,7 +435,8 @@ async function* run(
       },
       stopWhen: ({ steps }) => {
         const cost = steps.reduce((sum, step) => sum + costOf(step.usage), 0);
-        reached.stop = steps.length >= maxSteps || reached.toolCalls || cost > maxCostUsd;
+        reached.stop =
+          steps.length >= maxSteps || reached.toolCalls || reached.sameId || cost > maxCostUsd;
         return reached.stop;
       },
       abortSignal: stop,
@@ -433,6 +459,8 @@ async function* run(
         text += part.text;
         yield { type: 'text', text: part.text };
       } else if (part.type === 'tool-call') {
+        if (announced.has(part.toolCallId)) continue;
+        announced.add(part.toolCallId);
         const name = names.get(part.toolName)?.name ?? part.toolName;
         const call = { callId: part.toolCallId, name, args: part.input };
         open.set(call.callId, call);
@@ -486,6 +514,10 @@ async function* run(
   else if (request.open) yield { type: 'usage', ...heard };
   // A step that did not end is stored for its calls; a piece of an answer alone is not.
   yield* checkpoint(false);
+
+  if (reached.sameId) {
+    failed ??= { type: 'error', message: 'the model used a call id twice', retryable: false };
+  }
 
   let last: RunEvent;
   if (cancelled()) last = { type: 'done', reason: 'cancelled' };

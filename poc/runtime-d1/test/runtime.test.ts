@@ -24,11 +24,19 @@ import { createD1Runtime, MAX_RETRIES, type D1Options } from '../src/index.ts';
 
 let model: FakeModel;
 let egress: EgressGuard;
+/** The SDK's own hosted service, which the guard does not know as a model provider. */
+const GATEWAY_HOSTS = ['ai-gateway.vercel.sh', 'api.vercel.com', 'vercel.com'];
+/** The fake model and the servers of these tests listen here, and nowhere else is contacted. */
+const otherThanTheEndpoint = (hosts: readonly string[]) =>
+  hosts.filter((host) => host !== '127.0.0.1');
 beforeAll(() => {
-  egress = assertNoProviderEgress();
+  egress = assertNoProviderEgress({ extraHosts: GATEWAY_HOSTS });
 });
 afterAll(() => {
+  const connections = egress.connections();
   egress.release();
+  expect(connections.length).toBeGreaterThan(0);
+  expect(otherThanTheEndpoint(connections)).toEqual([]);
 });
 beforeEach(async () => {
   model = await startFakeModel();
@@ -492,6 +500,94 @@ describe('how a run ends', () => {
   });
 });
 
+/** A response with these tool calls that ends `stops` times. */
+const response = (calls: { id: string; args: object }[], stops = 1): typeof fetch => {
+  const blocks = calls.flatMap(({ id, args }, index) => [
+    {
+      type: 'content_block_start',
+      index,
+      content_block: { type: 'tool_use', id, name: 'thing__read', input: {} },
+    },
+    {
+      type: 'content_block_delta',
+      index,
+      delta: { type: 'input_json_delta', partial_json: JSON.stringify(args) },
+    },
+    { type: 'content_block_stop', index },
+  ]);
+  const [delta, stop] = ending('tool_use') as [{ type: string }, { type: string }];
+  return sse(started, ...blocks, delta, ...Array.from({ length: stops }, () => stop));
+};
+
+describe('a call id is run at most once', () => {
+  const once = { id: 'toolu_1', args: { id: 'a' } };
+  const answeringOnceThen = (first: typeof fetch) => {
+    let requests = 0;
+    const then = endsWith('end_turn');
+    return vi.fn<typeof fetch>((input, init) => (requests++ === 0 ? first : then)(input, init));
+  };
+
+  it.each([1, 2, 3])('also when the response ends %d times', async (stops) => {
+    const tool = handle();
+    const fetch = answeringOnceThen(response([once], stops));
+    const events = await run(createD1Runtime(options({ fetch })), [tool]);
+    expect(tool.invoke).toHaveBeenCalledTimes(1);
+    expect(ofType(events, 'toolCallRequested')).toHaveLength(1);
+    expect(ofType(events, 'toolResult')).toHaveLength(1);
+    expect(ofType(events, 'checkpoint')[0]?.messages).toHaveLength(2);
+  });
+
+  it('counts such a call once towards the limit', async () => {
+    const tool = handle();
+    const fetch = answeringOnceThen(response([once], 2));
+    const events = await run(
+      createD1Runtime(options({ fetch })),
+      [tool],
+      spec({}, { maxToolCalls: 1 }),
+    );
+    expect(ofType(events, 'toolResult').map((e) => e.outcome.status)).toEqual(['ok']);
+  });
+
+  it('runs two calls with equal arguments, each once', async () => {
+    const tool = handle();
+    const fetch = answeringOnceThen(response([once, { ...once, id: 'toolu_2' }]));
+    const events = await run(createD1Runtime(options({ fetch })), [tool]);
+    expect(tool.invoke).toHaveBeenCalledTimes(2);
+    expect(ofType(events, 'toolResult')).toHaveLength(2);
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'completed' });
+  });
+
+  it.each([
+    ['equal arguments', { id: 'a' }],
+    ['other arguments', { id: 'b' }],
+  ])('ends in error when the model names two calls alike, with %s', async (_name, args) => {
+    const tool = handle();
+    const fetch = answeringOnceThen(response([once, { ...once, args }]));
+    const events = await run(createD1Runtime(options({ fetch })), [tool]);
+    expect(tool.invoke).toHaveBeenCalledTimes(1);
+    expect(tool.invoke.mock.calls[0]?.[0].args).toEqual({ id: 'a' });
+    expect(ofType(events, 'toolCallRequested')).toHaveLength(1);
+    expect(ofType(events, 'toolResult')).toHaveLength(1);
+    expect(events.at(-1)).toEqual({
+      type: 'error',
+      message: 'the model used a call id twice',
+      retryable: false,
+    });
+    // Nothing is asked of a model whose record would hold the id twice.
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends in error when a later response takes the id of an earlier call', async () => {
+    const tool = handle();
+    const events = await run(
+      createD1Runtime(options({ fetch: vi.fn<typeof fetch>(response([once])) })),
+      [tool],
+    );
+    expect(tool.invoke).toHaveBeenCalledTimes(1);
+    expect(events.at(-1)).toMatchObject({ message: 'the model used a call id twice' });
+  });
+});
+
 describe('the record', () => {
   it('is enough to continue a run that stopped, with a new runtime', async () => {
     model.load('run', [calls('a'), says('Done.')]);
@@ -544,6 +640,11 @@ describe('the record', () => {
 });
 
 describe('what leaves the process', () => {
+  it('counts any host but the endpoint as one too many', () => {
+    const hosts = ['127.0.0.1', 'ai-gateway.vercel.sh', 'localhost', '10.0.0.1'];
+    expect(otherThanTheEndpoint(hosts)).toEqual(['ai-gateway.vercel.sh', 'localhost', '10.0.0.1']);
+  });
+
   it('goes to the base URL with the given key, whatever the environment says', async () => {
     vi.stubEnv('ANTHROPIC_API_KEY', 'key-of-the-environment');
     vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'token-of-the-environment');

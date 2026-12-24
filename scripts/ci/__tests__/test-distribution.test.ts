@@ -73,10 +73,7 @@ function browserFiles(): string[] {
   if (browserListing) return browserListing;
   const app = join(root, 'apps/web');
   const listed = JSON.parse(
-    execFileSync('node_modules/.bin/playwright', ['test', '--list', '--reporter=json'], {
-      cwd: app,
-      encoding: 'utf8',
-    }),
+    outputOf('node_modules/.bin/playwright', ['test', '--list', '--reporter=json'], { cwd: app }),
   ) as { config: { rootDir: string }; suites: { file: string }[] };
   browserListing = listed.suites.map(({ file }) =>
     relative(root, join(listed.config.rootDir, file)),

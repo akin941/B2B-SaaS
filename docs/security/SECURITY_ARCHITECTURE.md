@@ -198,6 +198,8 @@ Realtime/SSE ve bildirimler (öneri): kanal yetkisi sunucuda; iptalde bağlantı
 | T8 | Mutation (kapıyı test eden test) | Bir tabloda RLS kapatılır, bir route guard'ı kaldırılır, redaction devre dışı bırakılır; ilgili suite **kırmızı** olmalı | Suite yeşil kalırsa CI başarısız | Mutation geri alınınca yeşil |
 | T9 | Dış paydaş leak testi (aynı tenant, iki müşteri firma; §3.7) | F1 kullanıcısı her route'ta F2, ilişkili firma ve diğer tenant kimliklerini dener; dosya ve ön imzalı URL dahil | Firma filtresi kaldırılır | F1 kendi belge taleplerini görür ve yükler |
 
+> **Not (2026-12-24, T3):** kimlik path'te veya body'deyse beklenen cevap 404/403'tür. Bir `GET`'in **query** parametresindeki yabancı kimlik (liste filtresi) 200 de alabilir; koşulu, cevabın hiç olmayan bir kimliğin cevabıyla aynı olması ve B'ye ait hiçbir şey taşımamasıdır. Ayrıntı: [sızıntı kapısı README](../../packages/testing/src/leak-gate/README.md#route-kapısı-t3-t6-t8).
+
 Kurallar: fixture'ı olmayan route veya tool CI'ı kırar; yeni tablo export/purge registry'sine eklenmezse CI kırılır; yetki, tenant izolasyonu ve yinelenen işlem eval'lerinde eşik %100 (D-056). Production'da sentetik canary tenant ve periyodik probe (öneri).
 
 > **Not:** export/purge registry'si ve onun CI kontrolü export işiyle birlikte gelir (C6). O zamana kadar katalog sızıntı kapısı (T1) bunu denetlemez.

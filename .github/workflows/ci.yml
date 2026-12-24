@@ -158,7 +158,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [db-package, other-suites]
+        shard: [db-package, scripts, poc, other-suites]
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
       DB_SHARD: ${{ matrix.shard }}

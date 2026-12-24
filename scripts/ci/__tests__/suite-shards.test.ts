@@ -54,6 +54,23 @@ describe('the split of a suite', { timeout: 120_000 }, () => {
     expect(splitProblems(splitOf(suite, twice), twice, suite).join()).toContain('listed twice');
   });
 
+  it('refuses a command of the database chain that two shards take', () => {
+    const all = unsharded('db-tests');
+    const shards = splitOf('db-tests', all);
+    const [command = ''] = shards['scripts'] ?? [];
+    const overlapping = { ...shards, poc: [...(shards['poc'] ?? []), command] };
+    expect(splitProblems(overlapping, all, 'test:db')).toEqual([`listed twice: ${command}`]);
+  });
+
+  it('gives each command of the database chain that is no package a shard of its own', () => {
+    const shards = splitOf('db-tests', unsharded('db-tests'));
+    expect(shards['scripts']).toEqual([expect.stringContaining('vitest run --dir scripts ')]);
+    expect(shards['poc']).toEqual([expect.stringContaining('vitest run --dir poc ')]);
+    expect(shards['other-suites']).toEqual(
+      shards['other-suites']?.filter((command) => command.startsWith('pnpm --filter ')),
+    );
+  });
+
   it('refuses an empty last shard', () => {
     const named = Object.values(SPLITS.selftest.named).flat();
     expect(splitProblems(splitOf('selftest', named), named, 'test:root')).toEqual([
@@ -104,7 +121,8 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
 
   const named = Object.values(SPLITS.selftest.named).flat();
   const files = [...named, 'scripts/new.test.ts'];
-  const chain = 'pnpm --filter @aibos/db test:db && pnpm --filter @aibos/new test:db';
+  const takenCommands = Object.values(SPLITS['db-tests'].named).flat();
+  const chain = [...takenCommands, 'pnpm --filter @aibos/new test:db'].join(' && ');
 
   function shard(args: string[], env: Record<string, string> = {}, testDb = chain) {
     writeFileSync(
@@ -151,6 +169,11 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
     expect(other.calls).toEqual([
       { args: ['exec', 'sh', '-c', 'pnpm --filter @aibos/new test:db'], inherited: [] },
     ]);
+    for (const name of ['scripts', 'poc'] as const) {
+      expect(shard(['db-tests', name]).calls).toEqual([
+        { args: ['exec', 'sh', '-c', SPLITS['db-tests'].named[name].join()], inherited: [] },
+      ]);
+    }
   });
 
   const step = 'run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"';
@@ -190,13 +213,14 @@ process.exit(Number(process.env.RUN_EXIT ?? 0));
     ['a named file that is gone', ['selftest', 'gates'], { LIST: JSON.stringify(files.slice(1)) }],
     ['a shard left empty', ['selftest', 'gates'], { LIST: JSON.stringify(named) }],
     ['a list that fails', ['selftest', 'scans'], { LIST_EXIT: '1' }],
-    [
-      'a chain with nothing else',
-      ['db-tests', 'db-package'],
-      {},
-      'pnpm --filter @aibos/db test:db',
-    ],
+    ['a chain with nothing else', ['db-tests', 'db-package'], {}, takenCommands.join(' && ')],
     ['a chain without the named command', ['db-tests', 'other-suites'], {}, 'vitest run --dir poc'],
+    [
+      'a chain where a named command changed',
+      ['db-tests', 'other-suites'],
+      {},
+      chain.replace('--dir scripts', '--dir scripts --bail=1'),
+    ],
   ])('runs nothing and is red for %s', (_, args, env, testDb) => {
     const result = shard(args, env, testDb);
     expect(result.status).toBe(2);

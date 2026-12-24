@@ -245,16 +245,30 @@ describe('the distribution of the test files over the jobs', { timeout: 600_000 
     [
       'a database shard that is gone',
       'ci',
-      'shard: [db-package, other-suites]',
-      'shard: [other-suites]',
+      'shard: [db-package, scripts, poc, other-suites]',
+      'shard: [scripts, poc, other-suites]',
       'no job runs packages/db/test/migrate.db.test.ts',
+    ],
+    [
+      'the database shard of the scripts that is gone',
+      'ci',
+      'shard: [db-package, scripts, poc, other-suites]',
+      'shard: [db-package, poc, other-suites]',
+      'no job runs scripts/ci/check-migrations/check-migrations.db.test.ts',
+    ],
+    [
+      'the database shard of the prototypes that is gone',
+      'post-merge',
+      'shard: [db-package, scripts, poc, other-suites]',
+      'shard: [db-package, scripts, other-suites]',
+      'no job runs poc/common/test/proposals.db.test.ts',
     ],
     [
       'a database shard gone after a merge',
       'post-merge',
-      'shard: [db-package, other-suites]',
-      'shard: [db-package]',
-      'no job runs poc/common/test/world.db.test.ts',
+      'shard: [db-package, scripts, poc, other-suites]',
+      'shard: [db-package, scripts, poc]',
+      'no job runs packages/audit/test/audit.db.test.ts',
     ],
   ])('notices %s', (_, workflow, from, to, message) => {
     expect(problems(workflow, broken(workflow, from, to)).join('\n')).toContain(message);

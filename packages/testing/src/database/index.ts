@@ -7,3 +7,5 @@ export {
 export { seedDatabase } from '../fixture/seed-database.ts';
 export { runSeed, type SeededPeople } from '../seed-command.ts';
 export { withSeededDatabase, type SeededDatabase } from './seeded.ts';
+export { tenantProbe } from './tenant-probe.ts';
+export { growPlatformRows, markTenantName } from './tenant-rows.ts';

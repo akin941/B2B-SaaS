@@ -67,6 +67,11 @@ packages/testing/**
 # What a log line may hold; named so that it stays critical if the server's line below changes.
 apps/server/src/logging.ts
 apps/server/**
+# The route leak gate: its suite, its fixtures' runner and its proof; named so that they stay
+# critical if the line above changes.
+apps/server/test/route-*.test.ts
+apps/server/test/support/**
+apps/server/test/*.fixtures.ts
 
 # Product-sensitive: AI and the query path
 packages/ai-core/**

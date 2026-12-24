@@ -8,10 +8,10 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 
 | Olay | İş akışı | İşler |
 |---|---|---|
-| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (2), `db-leak` (5), `db-check`, `browser`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
+| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (4), `db-leak` (5), `db-check`, `browser`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
 | görev dalına `push` (`next` ve `main` dışındaki her dal) | `branch-push.yml` | yalnız `secret-scan (branch push)` |
-| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (2), `db-leak` (5), `db-check`, `browser`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
-| gecelik | `nightly.yml` | `static`, `db-tests` (2), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
+| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (4), `db-leak` (5), `db-check`, `browser`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
+| gecelik | `nightly.yml` | `static`, `db-tests` (4), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
 
 - **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
 - **Görev dalında yalnız sır taraması:** depo herkese açıktır; sızan değer PR açılınca değil **push anında** yayımlanmıştır. Tarama aralığı eskisiyle aynıdır (`next` ile ortak atadan itibaren; force-push'un değiştirdiği commit'ler `github.event.before` klonda varsa onunla). İş adı bilerek farklıdır ve hiçbir koşu `gate` adını taşımaz; kendi eşzamanlılık grubu vardır, PR koşumunu iptal edemez ve yerine geçemez.
@@ -64,6 +64,8 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 | `ci-selftest (scans)` | `suite-shards.ts selftest scans` | `pnpm test:root`'un `suite-shards.ts`'te adı yazılı ağır dosyaları: `dependency-policy`, `promotion-guard`, `secret-scan`, `test-tamper` |
 | `ci-selftest (gates)` | `suite-shards.ts selftest gates` | `pnpm test:root`'un **geri kalan her dosyası** (yeni dosya buraya kendiliğinden düşer) |
 | `db-tests (db-package)` | `suite-shards.ts db-tests db-package` | `test:db` zincirinin `@aibos/db` komutu |
+| `db-tests (scripts)` | `suite-shards.ts db-tests scripts` | zincirin `scripts/` komutu |
+| `db-tests (poc)` | `suite-shards.ts db-tests poc` | zincirin `poc/` komutu |
 | `db-tests (other-suites)` | `suite-shards.ts db-tests other-suites` | `test:db` zincirinin **geri kalan her komutu** (yeni paket buraya düşer) |
 | `db-leak (…)` | `leak-shards.ts <parça>` | `packages/testing/test/leak-gate/` ([parçalar](#sızıntı-kapısının-parçaları)) |
 
@@ -130,7 +132,9 @@ Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo
 | İş | Koştuğu | Kapsadığı dosyalar | Zaman sınırı |
 |---|---|---|---|
 | `db-tests (db-package)` | `pnpm test:db` zincirinin `@aibos/db` komutu | `packages/db` altındaki `*.db.test.ts` | 20 dk |
-| `db-tests (other-suites)` | zincirin diğer komutları | diğer paketlerin, `scripts/` ve `poc/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (scripts)` | zincirin `vitest run --dir scripts` komutu | `scripts/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (poc)` | zincirin `vitest run --dir poc` komutu | `poc/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (other-suites)` | zincirin diğer komutları | diğer paketlerin `*.db.test.ts` dosyaları | 20 dk |
 | `db-leak (mutation-1)` … `(mutation-4)` | `pnpm test:leak` yalnız `mutation.db.test.ts`, `LEAK_MUTATION_SHARD=1/4` … `4/4` | o dosyanın durumlarının dörtte biri | 25 dk |
 | `db-leak (catalog-and-behaviour)` | `pnpm test:leak`, mutation dışındaki dosyalar | `test/leak-gate/` altındaki diğer bütün `*.test.ts` | 25 dk |
 | `db-check` | `pnpm db:check --base <taban>` | migration'lar | 10 dk |
@@ -385,6 +389,8 @@ Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` nerede
 **`check-migrations.db.test.ts`** süresi depodaki migration sayısıyla **büyümez**: her durum kendi sentetik deposunu ve fixture migration'larını kullanır; süre durum sayısıyla büyür. Durumları eşzamanlı koşmak denendi ve alınmadı: iş toplamda kısalmadı, yanında koşan `event-worker.db.test.ts` ise artan yük altında bilerek eklenen bir hatayı 16 koşumun 5'inde kaçırdı.
 
 **GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 5 dk 55 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
+
+**Parçalar (H-20).** `next`'in 1b3a386 koşumunda (2026-12-24, tek koşum) `other-suites` 8 dk 17 s sürdü (o koşucu genel olarak da yavaştı: `check-migrations` 148 s, PR #32 koşumunda 83 s): `scripts` komutu 166 s, `poc` komutu 95 s, paketler ve sunucu 203 s, kalanı kurulum. Bu yüzden `scripts` ve `poc` kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testleri (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar.
 
 ## Yerelde çalıştırma
 

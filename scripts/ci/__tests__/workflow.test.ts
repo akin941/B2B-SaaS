@@ -1220,6 +1220,20 @@ describe('workflow structure', () => {
     ],
     ['a database shard removed', CI, 'db-package, ', '', 'ci.yml db-tests: database job shape'],
     [
+      'the database shard of the scripts removed',
+      CI,
+      'scripts, poc, ',
+      'poc, ',
+      'ci.yml db-tests: database job shape',
+    ],
+    [
+      'the database shard of the prototypes removed',
+      CI,
+      'scripts, poc, ',
+      'scripts, ',
+      'ci.yml db-tests: database job shape',
+    ],
+    [
       'a database shard removed after a merge',
       POST_MERGE,
       ', other-suites]',

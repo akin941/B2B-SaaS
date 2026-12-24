@@ -86,7 +86,11 @@ Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır;
 - **Süreç başına 10 veritabanı bağlantısı.** Çalışan her tüketici birini tutar. Bir süreçte 8'den çok tüketici olmadan önce havuz büyütülmeli veya tüketiciler süreçlere bölünmelidir; yoksa işler bağlantı bekler ve `database-unavailable` ile denemelerini tüketir.
 - **Yığılma uyarısı 100 işte** (`warningQueueSize`, `src/worker/library.ts`): bir kuyrukta 100'den çok iş beklerse dakikada bir `queue-warning` (`code: queue_backlog`, `queue`, `count`) yazılır; `dead_letter` da sayılır. Tek tek çalışan bir tüketici saniyede onlarca iş bitirir: 100 iş birkaç saniyelik gecikmedir ve tüketicinin yetişemediğini ya da hiç olmadığını gösterir. Kütüphanenin varsayılanı olan 10.000, az olaylı bir kuyrukta günler sonra uyarırdı.
 
-- **16 KiB sınırı yalnız `app_runtime`'ı bağlar.** `app_queue` ve `app_owner` (migration, elle bakım) daha uzun iş yazabilir. Kütüphane işi okurken hata alırsa onu ayıklamaz, hep aynı işe döner: metin olarak yaklaşık 1 GB'ı aşan bir iş kuyruğu durdurur, 512 MB'ı aşan worker sürecini düşürür. Belirtisi, art arda `queue-error` satırları (`54000`) veya `ERR_STRING_TOO_LONG` ile kapanan süreçtir; çözüm o satırı silmektir. Elle yalnız `data`'sı değişmemiş işler taşınmalıdır.
+- **16 KiB sınırı yalnız `app_runtime`'ı bağlar.** `app_queue` ve `app_owner` (migration, elle bakım) daha uzun iş yazabilir. Kütüphane işi okurken hata alırsa onu ayıklamaz, hep aynı işe döner: metin olarak yaklaşık 1 GB'ı aşan bir iş kuyruğu durdurur, 512 MB'ı aşan worker sürecini düşürür. Belirtisi, art arda `queue-error` satırları veya `ERR_STRING_TOO_LONG` ile kapanan süreçtir; çözüm o satırı silmektir. Elle yalnız `data`'sı değişmemiş işler taşınmalıdır. `queue-error` satırı şöyledir (kütüphane `Error` değil düz bir nesne verir, bu yüzden `error` alanı `object` yazar; `sqlstate` yalnız sunucu hatasında, `queue` yalnız kuyruk belliyse bulunur):
+
+  ```text
+  {"time":"…","level":"error","event":"queue-error","error":"object","sqlstate":"54000","queue":"work.notify_owner"}
+  ```
 
 ## Dead letter kuyruğunu elle boşaltmak
 

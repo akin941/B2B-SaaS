@@ -72,6 +72,22 @@ const queueName = (value: unknown): string | undefined =>
   typeof value === 'string' && /^[a-z0-9_.]{1,100}$/.test(value) ? value : undefined;
 
 /**
+ * What the library says of a failed fetch or of its upkeep. A fetch hands over a plain copy of the
+ * error, not an `Error`, so `describeError` finds no code in it: the server's SQLSTATE and the
+ * queue are taken here, each only in its own form. A Node code such as EPIPE has five letters too;
+ * only the server's errors have a severity.
+ */
+function fromLibrary(error: unknown): Record<string, string> {
+  const { code, severity, queue } = (error ?? {}) as Record<string, unknown>;
+  const sqlstate =
+    typeof severity === 'string' && typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)
+      ? code
+      : undefined;
+  const name = queueName(queue);
+  return { ...(sqlstate && { sqlstate }), ...(name && { queue: name }) };
+}
+
+/**
  * An event that is published to a queue nobody works on waits there for a year and is then deleted.
  * Another process may have its consumer; whoever reads the log can tell.
  */
@@ -136,7 +152,7 @@ export async function startWorker(options: WorkerOptions): Promise<EventWorker> 
   });
   // Unheard, either would end the process. The library tries again by itself.
   boss.on('error', (error) => {
-    log({ event: 'queue-error', ...describeError(error) });
+    log({ event: 'queue-error', ...describeError(error), ...fromLibrary(error) });
   });
   // Of a backlog the queue and the number. The rest of a warning can quote a statement with values.
   boss.on('warning', (warning) => {

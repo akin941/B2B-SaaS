@@ -358,8 +358,11 @@ const uncommented = (text) => {
   let line = false;
   let left = '';
   for (const token of text.split(/(\/\*|\*\/|--|\n)/)) {
-    if (line) line = token !== '\n';
-    else if (token === '/*') depth += 1;
+    if (line) {
+      // The line end still parts the words around the comment.
+      line = token !== '\n';
+      if (!line) left += ' ';
+    } else if (token === '/*') depth += 1;
     else if (depth > 0) depth -= token === '*/' ? 1 : 0;
     else if (token === '--') line = true;
     else left += token;

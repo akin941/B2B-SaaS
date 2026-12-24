@@ -31,6 +31,13 @@ const COMMENT = /--[^\n]*|\/\*[\s\S]*?\*\//g;
 const QUOTED = [/(\$(?:[A-Za-z_]\w*)?\$)([\s\S]*?)\1/g, /\b(?:DO|AS)\s+(')((?:[^']|'')*)'/gi];
 const DEFINES = /\b(?:function|procedure)\s+([\w."]+)\s*\((?:(?!\bcreate\b|;)[\s\S])*$/i;
 
+/**
+ * What stands before a name in a definition, GRANT, REVOKE or DROP, also in a list of them. EXECUTE
+ * FUNCTION is a trigger's, and counts as a call.
+ */
+const NAMED_ONLY =
+  /(?<!\bexecute\s+)\b(?:function|procedure)\s+(?:if\s+exists\s+)?(?:[\w."]+\s*\([^()]*\)\s*,\s*)*(?:"?\w+"?\s*\.\s*)?$/i;
+
 const plain = (name: string) => name.replaceAll('"', '').toLowerCase();
 const escaped = (text: string) => text.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const word = (name: string) => `(?<![\\w$])"?${escaped(name)}"?(?![\\w$])`;
@@ -92,7 +99,7 @@ export function unplanned(
   /** Where the file itself calls the routine, not where it defines, grants or drops it. */
   const callsOf = (name: string) =>
     [...sql.matchAll(calls(name))]
-      .filter((m) => !inBody(m.index) && !/\b(function|procedure)\s+$/i.test(sql.slice(0, m.index)))
+      .filter((m) => !inBody(m.index) && !NAMED_ONLY.test(sql.slice(0, m.index)))
       .map((m) => ({ start: m.index, end: m.index + m[0].length }));
   const everyRoutine = [
     ...routines,

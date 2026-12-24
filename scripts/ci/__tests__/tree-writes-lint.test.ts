@@ -44,6 +44,8 @@ const WRITES: Readonly<Record<string, string>> = {
     'sql`DELETE /* /* */ */ FROM /* x /* y */ -- z\n */ app.org_node`',
   'a comment mark inside a line comment': 'sql`UPDATE -- /* \n app.org_node SET a = 1`',
   'an opening mark before the statement': "'/* a UPDATE app.org_node'",
+  'a line comment as the only space, beside a nested one':
+    'sql`UPDATE--\nONLY/*/**/*/app.org_node SET a = 1`',
   'spaces around the dot': 'sql`UPDATE app . org_node SET name = 1`',
   'a comment before the dot': 'sql`DELETE FROM app /* s */ .\n org_node`',
   'a leading space in the name': "db.updateTable?.(' app.org_node')",

@@ -14,10 +14,17 @@
  *
  * The limit: nothing here runs a statement on a row. A fill is proven by a test with rows, not by
  * this check. A statement that runs only where a row exists is looked for in the text (bodies.ts),
- * which misses a table name put together at run time and the body of a trigger that was there
- * before. Also not seen under a key that was let through: rows filled by the default of a domain,
- * or through table inheritance (which the leak gate refuses). And a migration that means to
- * deceive can drop what watches it: the tables are its own.
+ * which does not see:
+ * - a function that only reads a forced table, called for each row by a write whose own table is
+ *   lifted: it stores what it reads of no row;
+ * - CREATE TABLE AS or ADD FOREIGN KEY behind a guard on rows (the key ends valid and unchecked);
+ * - a write through a view, or to a table that the same file renames afterwards;
+ * - a body after a `$$` inside an ordinary string, or written as DO E'…' or DO LANGUAGE … '…';
+ * - a verb or a table name put together at run time;
+ * - the body of a trigger that was there before the file.
+ * Also not seen under a key that was let through: rows filled by the default of a domain, or
+ * through table inheritance (which the leak gate refuses). And a migration that means to deceive
+ * can drop what watches it: the tables are its own.
  */
 import type { ScratchDb } from '../../../packages/db/src/test-support/index.ts';
 import { unplanned, type Routine, type Table } from './bodies.ts';
@@ -160,7 +167,8 @@ WHERE t.forced AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
 UNION ALL
 -- Not watched, because it hid nothing before the file.
 SELECT t.name || ': the file writes to it or adds a key with it, and ends with FORCE row-level '
-  'security that hides rows from its owner'
+  'security that hides rows from its owner; put the write in one file and the FORCE or policy '
+  'change in the next'
 FROM ${SCHEMA}.tables t
 WHERE NOT t.armed AND ${SCHEMA}.hidden(t.oid) AND (
   EXISTS (SELECT FROM ${SCHEMA}.done d WHERE d.oid = t.oid AND d.what LIKE 'writes%')

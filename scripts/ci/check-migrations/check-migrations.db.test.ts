@@ -25,6 +25,7 @@ import {
   createScratchDatabase,
   localConnection,
 } from '../../../packages/db/src/test-support/index.ts';
+import { unplanned } from './bodies.ts';
 import { withUnseenRows } from './unseen-rows.ts';
 
 const script = resolve(import.meta.dirname, 'main.ts');
@@ -674,6 +675,8 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
       'ALTER TABLE app.narrow FORCE ROW LEVEL SECURITY;',
       'CREATE POLICY everything ON app.narrow USING (true) WITH CHECK (true);',
       'CREATE POLICY part ON app.narrow AS RESTRICTIVE USING (id > 0);',
+      'CREATE FUNCTION app.reset() RETURNS void LANGUAGE sql',
+      '  AS $f$ UPDATE app.child SET node_id = 0 $f$;',
     )
     .join('\n');
 
@@ -787,6 +790,28 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
     expect(status).toBe(0);
   });
 
+  // `app.reset` is of the previous version and writes a forced table.
+  it.each([
+    'REVOKE ALL ON FUNCTION app.reset() FROM PUBLIC;',
+    'GRANT EXECUTE ON FUNCTION app.reset() TO app_runtime;',
+    'DROP FUNCTION IF EXISTS app.reset();',
+    'REVOKE ALL ON FUNCTION app.other(int, text), app.reset() FROM PUBLIC;',
+  ])('does not take %s for a call', (sql) => {
+    const routines = [{ name: 'reset', body: 'UPDATE app.child SET node_id = 0' }];
+    const hidden = [{ schema: 'app', name: 'child' }];
+    expect(unplanned(sql, hidden, routines)).toEqual([]);
+    expect(unplanned(`${sql}\nSELECT app.reset();`, hidden, routines)).toHaveLength(1);
+    const trigger = 'CREATE TRIGGER t AFTER INSERT ON app.open EXECUTE FUNCTION app.reset();';
+    expect(unplanned(`${sql}\n${trigger}`, hidden, routines)).toHaveLength(1);
+  });
+
+  it('is red on a real call of such a function, and green with its table lifted', async () => {
+    expect((await check(change('SELECT app.reset();'))).status).toBe(1);
+    const { status, output } = await check(change(lifted(['app.child'], 'SELECT app.reset();')));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
   const hides = (table: string) =>
     `${table}: the file writes to it or adds a key with it, and ends with FORCE`;
   const restrict = 'CREATE POLICY part ON app.open AS RESTRICTIVE USING (id > 0);';
@@ -826,6 +851,9 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
   ])('is red when %s', async (_name, sql, expected) => {
     const { status, output } = await check(change(sql));
     expect(output).toContain(expected);
+    if (expected.startsWith('app.open:')) {
+      expect(output).toContain('put the write in one file and the FORCE or policy change in the');
+    }
     expect(status).toBe(1);
   });
 

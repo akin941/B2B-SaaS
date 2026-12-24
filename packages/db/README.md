@@ -174,6 +174,15 @@ Biçim: aynı dosyada, ifadenin **okuduğu veya yazdığı her tabloda** (foreig
 
 **Sınır:** `db:check` hiçbir ifadeyi satır üzerinde koşturmaz; veri dolduran bir migration satırlı bir testle kanıtlanır (örnek: `packages/testing/test/database/active-keys-migration.db.test.ts`). Yalnız satır varken çalışan ifadeler (döngü, `IF EXISTS`, satır başına fonksiyon) planlanmaz; bunlar için `DO` blokları ve fonksiyon gövdeleri metin olarak taranır, bu tarama da çalışma anında kurulan tablo adlarını görmez. Döngünün, koşulun ve fonksiyonun dokunduğu her tabloda `FORCE` kaldırılır.
 
+Metin taramasının da görmedikleri:
+
+- `FORCE`'lu tabloyu yalnız okuyan ve `FORCE`'u kaldırılmış bir yazmanın satır başına çağırdığı fonksiyon: hiçbir satır okuyamadan bulduğunu yazdırır;
+- satır koşulunun arkasındaki `CREATE TABLE AS` veya `ADD FOREIGN KEY` (key denetlenmeden geçerli kalır);
+- view üzerinden yazma, ya da aynı dosyanın sonradan yeniden adlandırdığı tabloya yazma;
+- sıradan bir string içindeki `$$`'dan sonraki gövde, `DO E'…'` ve `DO LANGUAGE … '…'` biçimleri;
+- çalışma anında birleştirilen fiil veya tablo adı;
+- dosyadan önce var olan trigger'ın gövdesi.
+
 **PostgreSQL'in ana sürümü yükseltilirken** policy okuma testleri yeniden koşulur (`test/limits.db.test.ts`, "the policies the role check reads"; `test/drift.db.test.ts`): denetim, ifadelerin katalogda nasıl saklandığına dayanır.
 
 ### Tablo sapması

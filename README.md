@@ -19,3 +19,21 @@ pnpm format:check   # Prettier
 pnpm test           # Vitest, including the gate self-tests
 pnpm boundaries     # module boundary rules
 ```
+
+## Web application
+
+The API is started as in [apps/server/README.md](apps/server/README.md#yerelde-çalıştırma), with `AUTH_ORIGIN=http://127.0.0.1:5173`: it is the address the browser sees. Then:
+
+```sh
+pnpm --filter @aibos/web dev    # http://127.0.0.1:5173, loopback only; /api is proxied to http://127.0.0.1:3000
+pnpm --filter @aibos/web build  # static files in apps/web/dist
+```
+
+`AIBOS_API_URL` and `AIBOS_WEB_PORT` change the proxy target and the port. What differs between installations is in `config.json` beside the built files (`apiBaseUrl`, a path on the same origin, and `defaultLocale`, `tr` or `en`); nothing of it is compiled into the bundle. The fixture users of `pnpm db:seed` sign in with the passwords of `infra/compose/.secrets/fixture-users.json`.
+
+The browser suite uses a Chromium or Chrome that is already installed and needs a running database (`pnpm db:up`):
+
+```sh
+AIBOS_BROWSER_PATH=/usr/bin/google-chrome pnpm test:browser
+```
+

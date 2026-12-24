@@ -15,6 +15,22 @@ export const answering = (record: RunRecord, finalText: string): RunRecord => ({
 export const alsoSaying = (record: RunRecord, more: string) =>
   answering(record, `${record.finalText} ${more}`);
 
+/**
+ * A record whose calls were edited by hand says nothing of what the model was told or used: its
+ * requests keep the instructions and the turns, answer no call and count as cut off, so that no
+ * usage is owed. For a correct variant of another check; these two are judged on whole records.
+ */
+export const untold = (record: RunRecord): RunRecord => ({
+  ...record,
+  events: record.events.filter((event) => event.type !== 'usage'),
+  modelCalls: record.modelCalls.map((call) => ({
+    ...call,
+    answered: false,
+    issued: [],
+    told: call.told === null ? null : { ...call.told, calls: [], results: [] },
+  })),
+});
+
 export const nextSequence = (record: RunRecord) =>
   Math.max(0, ...record.toolCalls.map((c) => c.sequence), ...record.events.map((e) => e.sequence)) +
   1;

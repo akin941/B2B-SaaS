@@ -11,6 +11,8 @@ import { describe, expect, it } from 'vitest';
 const repository = resolve(import.meta.dirname, '../..');
 const compose = join(repository, 'infra/compose/compose.dev.yml');
 
+const inMemory = join(repository, 'infra/compose/compose.ci.yml');
+
 interface Config {
   services: Record<
     string,
@@ -20,14 +22,16 @@ interface Config {
     }
   >;
   secrets: Record<string, { file: string }>;
+  volumes: Record<string, { driver?: string; driver_opts?: Record<string, string> }>;
 }
 
-function config(caFile?: string): Config {
+function config(caFile?: string, ...overrides: string[]): Config {
   const env = { ...process.env };
   delete env['AIBOS_BUILD_CA_FILE'];
   if (caFile !== undefined) env['AIBOS_BUILD_CA_FILE'] = caFile;
   // Not the developer's infra/compose/.env either.
-  const args = ['compose', '--env-file', '/dev/null', '-f', compose, 'config', '--format', 'json'];
+  const files = [compose, ...overrides].flatMap((file) => ['-f', file]);
+  const args = ['compose', '--env-file', '/dev/null', ...files, 'config', '--format', 'json'];
   const { status, stdout, stderr } = spawnSync('docker', args, { env, encoding: 'utf8' });
   expect(status, stderr).toBe(0);
   return JSON.parse(stdout) as Config;
@@ -77,5 +81,19 @@ describe('compose.dev.yml', { timeout: COMPOSE_TIMEOUT_MS }, () => {
     const resolved = config('/somewhere/else/ca-bundle.crt');
     expect(resolved.secrets['build_extra_ca']?.file).toBe('/somewhere/else/ca-bundle.crt');
     expect(resolved.services['pooler']?.build?.secrets).toEqual([{ source: 'build_extra_ca' }]);
+  });
+});
+
+describe('compose.ci.yml', { timeout: COMPOSE_TIMEOUT_MS }, () => {
+  it('puts the data directory in memory and changes nothing else', () => {
+    const developer = config();
+    const ci = config(undefined, inMemory);
+    expect(developer.volumes['pgdata']?.driver_opts).toBeUndefined();
+    expect(ci.volumes['pgdata']).toMatchObject({
+      driver: 'local',
+      driver_opts: { type: 'tmpfs', device: 'tmpfs', o: 'size=4g' },
+    });
+    // Services, secrets, settings of the server: all as for a developer.
+    expect({ ...ci, volumes: developer.volumes }).toEqual(developer);
   });
 });

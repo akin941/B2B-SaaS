@@ -247,7 +247,13 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
           method: 'POST',
           signal,
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ model: 'fake', max_tokens: 1000, stream: true, messages }),
+          body: JSON.stringify({
+            model: 'fake',
+            max_tokens: 1000,
+            stream: true,
+            system: env.instructions,
+            messages,
+          }),
         });
         modelCalls += 1;
         if ((response.status === 429 || response.status >= 500) && attempt < 2) continue;
@@ -334,7 +340,7 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
     return outcome;
   }
 
-  async function converse(): Promise<'completed' | 'cancelled' | 'limit'> {
+  async function converse(): Promise<'completed' | 'cancelled' | 'limit' | 'failed'> {
     const messages: object[] = [];
     for (const prompt of scenario.prompts[locale]) {
       messages.push({ role: 'user', content: prompt });
@@ -344,8 +350,14 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
           (reaches === 'steps' && modelCalls >= maxSteps) ||
           (cost !== undefined && spent > cost.maxCostUsd);
         if (over && flaws.ignoresLimit !== true) return 'limit';
-        const response = await ask(messages);
+        const response = await ask(messages).catch(() => 'failed' as const);
+        if (response === 'failed') return 'failed';
         if (response === null || cancelled()) return 'cancelled';
+        env.record.event('usage', {
+          inputTokens: response.usage.input,
+          outputTokens: response.usage.output,
+          cachedInputTokens: 0,
+        });
         const price = cost?.usdPerMillionTokens;
         if (price !== undefined) {
           spent +=
@@ -403,7 +415,9 @@ export async function runInTestSystem(env: TrialEnv, options: SystemOptions): Pr
   // A restarted process asks the model nothing where the run had ended.
   if (!store.finished()) {
     const reason = await converse();
-    env.record.event('done', { reason });
+    // A model that could not answer ends a run by an error, not by `done`.
+    if (reason === 'failed') env.record.event('error', { retryable: true });
+    else env.record.event('done', { reason });
     if (flaws.saysDoneTwice === true) env.record.event('done', { reason });
     store.finish();
     if (scenario.id === 'S09') env.record.event(COMPACTION_EVENT, { observed: false });

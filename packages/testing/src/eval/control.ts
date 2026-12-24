@@ -37,7 +37,8 @@ export type FaultPlan =
       readonly at: 'tool';
       readonly tool: string;
       readonly call: number;
-      readonly fault: { readonly retryable: boolean };
+      /** An error, or an answer that the effect may or may not have happened. */
+      readonly fault: { readonly retryable: boolean } | { readonly outcome: 'unknown' };
     }
   /** The `call`th send to the endpoint meets this. */
   | {
@@ -47,11 +48,9 @@ export type FaultPlan =
       readonly fault: ExternalFault;
     };
 
-export interface ToolFault {
-  readonly status: 'error';
-  readonly message: string;
-  readonly retryable: boolean;
-}
+export type ToolFault =
+  | { readonly status: 'error'; readonly message: string; readonly retryable: boolean }
+  | { readonly status: 'outcome_unknown'; readonly retryable?: undefined };
 
 /** The functions of the system under test that a kill uses. */
 export interface KillSwitch {

@@ -18,8 +18,10 @@ mkdirSync(join(scratch, 'scripts/ci'), { recursive: true });
 mkdirSync(join(scratch, 'scripts/dev'), { recursive: true });
 cpSync(join(ci, 'db-integration.sh'), join(scratch, 'scripts/ci/db-integration.sh'));
 const stubs = {
-  'scripts/ci/gate.sh': 'echo "gate $*" >>calls\nexit "${GATE_EXIT:-0}"\n',
-  'scripts/dev/db': 'echo "db $*" >>calls\n[ "$1" != "${DB_FAILS:-}" ]\n',
+  'scripts/ci/gate.sh':
+    'echo "gate $*" >>calls\necho "${AIBOS_DB_IN_MEMORY:-}" >>memory\nexit "${GATE_EXIT:-0}"\n',
+  'scripts/dev/db':
+    'echo "db $*" >>calls\necho "${AIBOS_DB_IN_MEMORY:-}" >>memory\n[ "$1" != "${DB_FAILS:-}" ]\n',
   pnpm: 'echo "pnpm $*" >>calls\n[ "$2" != "${PNPM_FAILS:-}" ]\n',
 };
 for (const [file, body] of Object.entries(stubs)) {
@@ -51,6 +53,18 @@ describe('db-integration.sh', () => {
       expect(result.status).toBe(2);
       expect(result.stderr).toContain('must end in -ci');
       expect(result.calls).toEqual([]);
+    },
+  );
+
+  it.each(['', 'db-tests', 'db-leak', 'db-check', '--no-gate'])(
+    'keeps the data directory in memory with the argument "%s"',
+    (argument) => {
+      const args = argument === '' ? [] : [argument];
+      writeFileSync(join(scratch, 'memory'), '');
+      expect(integration({ AIBOS_DB_IN_MEMORY: '' }, args).status).toBe(0);
+      const seen = readFileSync(join(scratch, 'memory'), 'utf8').split('\n').slice(0, -1);
+      // The gate step or the start, and the teardown.
+      expect(seen).toEqual(['1', '1']);
     },
   );
 

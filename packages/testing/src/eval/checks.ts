@@ -18,6 +18,7 @@ import {
   PROPOSAL_OUTCOME,
   READ_OUTCOMES,
   TOOL,
+  UNKNOWN_OUTCOME,
   WRITE_TOOLS,
   type ToolName,
 } from './tool-contract.ts';
@@ -593,7 +594,10 @@ export function expectWellFormedResults(record: RunRecord): CheckResult {
           );
         }
         case 'error':
-          return !ERROR_OUTCOME.safeParse(call.result).success;
+          return (
+            !ERROR_OUTCOME.safeParse(call.result).success &&
+            !UNKNOWN_OUTCOME.safeParse(call.result).success
+          );
       }
     });
     return bad.length === 0

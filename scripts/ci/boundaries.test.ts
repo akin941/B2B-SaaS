@@ -493,6 +493,42 @@ const violations: Violation[] = [
       'packages/testing/src/index.ts': reexports('../test/leak-gate/behaviour-database.ts'),
     },
   },
+  // The one exception to `leak-gate-restricted` is the route suite, and it may lead nowhere.
+  ...['behaviour', 'rows', 'catalog', 'allowlist'].map((name): Violation => ({
+    title: `the root entry of testing re-exporting leak-gate/${name}.ts`,
+    rule: 'leak-gate-restricted',
+    files: { 'packages/testing/src/index.ts': reexports(`./leak-gate/${name}.ts`) },
+  })),
+  ...['./behaviour.ts', './rows.ts', '@aibos/db', '@aibos/db/bootstrap', 'kysely'].map(
+    (target): Violation => ({
+      title: `the route suite -> ${target}`,
+      rule: 'route-gate-standalone',
+      files: { 'packages/testing/src/leak-gate/routes.ts': imports(target) },
+    }),
+  ),
+  // Of the helpers of the server's tests, only those of the route suite may use test-only code.
+  ...['apps/server/test/support/other.ts', 'apps/server/test/route-world.ts'].flatMap(
+    (file): Violation[] => [
+      {
+        title: `${file} -> packages/testing`,
+        rule: 'testing-only-from-tests',
+        files: {
+          [file]: imports(
+            `${'../'.repeat(file.split('/').length - 1)}packages/testing/src/index.ts`,
+          ),
+        },
+      },
+      {
+        title: `${file} -> @aibos/db/test-support`,
+        rule: 'db-test-support-restricted',
+        files: {
+          [file]: imports(
+            `${'../'.repeat(file.split('/').length - 1)}packages/db/src/test-support/index.ts`,
+          ),
+        },
+      },
+    ],
+  ),
   {
     title: 'apps/server -> @aibos/db/test-support',
     rule: 'db-test-support-restricted',

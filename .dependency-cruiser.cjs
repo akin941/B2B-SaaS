@@ -40,6 +40,11 @@ const SUBPATH_ENTRIES = [
 // The migration check is test tooling that lives with the other CI scripts.
 const MIGRATION_CHECK = '^scripts/ci/check-migrations/';
 const LEAK_GATE = '^packages/testing/(src|test)/leak-gate/';
+// The part of the gate that sets no tenant context: the route suite, which other tests run.
+const ROUTE_GATE = '^packages/testing/src/leak-gate/routes\\.ts$';
+// What the route leak suite runs in: helpers of the server's tests, by name. No production file may
+// import them (`no-test-from-production`).
+const ROUTE_GATE_HELPERS = '^apps/server/test/(support/route-world|[a-z-]+\\.fixtures)\\.ts$';
 // The one file of poc/ that runs the catalog audit, and what of the gate it may import for that.
 // The audit only reads; the parts that set a tenant context stay out of its reach.
 const POC_AUDIT = '^poc/common/test/catalog-audit\\.db\\.test\\.ts$';
@@ -224,7 +229,7 @@ module.exports = {
     rule(
       'testing-only-from-tests',
       'packages/testing is a test-only dependency.',
-      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED] },
+      { pathNot: [TEST_FILE, '^packages/testing/', '^poc/', SEED, ROUTE_GATE_HELPERS] },
       { path: TESTING },
     ),
     rule(
@@ -290,7 +295,13 @@ module.exports = {
       'The leak gate sets any tenant context it likes: nothing else may use it, tests included.',
       // What POC_AUDIT may reach is said by `poc-catalog-audit-only`.
       { pathNot: [LEAK_GATE, POC_AUDIT] },
-      { path: [LEAK_GATE, '^@aibos/testing/.*leak-gate'] },
+      { path: [LEAK_GATE, '^@aibos/testing/.*leak-gate'], pathNot: ROUTE_GATE },
+    ),
+    rule(
+      'route-gate-standalone',
+      'Tests may use the route suite, so it reaches no other part of the gate and no database.',
+      { path: ROUTE_GATE },
+      { path: [LEAK_GATE, '^packages/db/', '^@aibos/db($|/)', '(^|/)node_modules/(pg|kysely)/'] },
     ),
     rule(
       'db-migrate-restricted',
@@ -318,6 +329,7 @@ module.exports = {
           '^packages/db/(src/test-support|test)/',
           // The helpers its tests share; no production file may import them.
           '^packages/(identity|events)/test/support/',
+          ROUTE_GATE_HELPERS,
         ],
       },
       { path: entry('test-support') },

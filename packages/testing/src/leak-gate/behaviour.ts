@@ -272,8 +272,8 @@ interface Reference {
  * A key is not checked at all while one of its columns is NULL (MATCH SIMPLE). The column paired
  * with the target's `id` may be, a row without it refers to nothing. Any other column is `loose`,
  * and no key holds the reference through it, unless it is NOT NULL or a CHECK ties it to the id:
- * `(id IS NULL) = (column IS NULL)`. In a key without a target `id` the first column stands for it
- * and has to be as tight as the rest.
+ * `(id IS NULL) = (column IS NULL)`. In a key without a target `id` the first column stands for it:
+ * it may be NULL only where no other column is left set beside it, so alone or with all tied to it.
  */
 const REFERENCES = `
 WITH pairs AS (
@@ -298,15 +298,23 @@ anchored AS (
 ),
 judged AS (
   SELECT a.*, a.nullable AND a.source <> 'tenant_id' AND NOT a.state
-           AND (a.source <> a.anchor OR NOT a.by_id AND bool_or(a.source <> a.anchor) OVER key)
-           AND NOT EXISTS (
-             SELECT FROM pg_catalog.pg_constraint c
-             WHERE c.conrelid = a.conrelid AND c.contype = 'c' AND c.convalidated
-               AND pg_catalog.pg_get_expr(c.conbin, c.conrelid) IN (
-                 pg_catalog.format('((%I IS NULL) = (%I IS NULL))', a.anchor, a.source),
-                 pg_catalog.format('((%I IS NULL) = (%I IS NULL))', a.source, a.anchor))
-           ) AS loose
-  FROM anchored a
+           AND CASE
+             WHEN a.source <> a.anchor THEN NOT a.tied
+             -- Without an id, a NULL here leaves the other columns unchecked unless they go with it.
+             ELSE NOT a.by_id AND bool_or(
+               a.source <> a.anchor AND a.source <> 'tenant_id' AND NOT a.state AND NOT a.tied
+             ) OVER key
+           END AS loose
+  FROM (
+    SELECT p.*, EXISTS (
+      SELECT FROM pg_catalog.pg_constraint c
+      WHERE c.conrelid = p.conrelid AND c.contype = 'c' AND c.convalidated
+        AND pg_catalog.pg_get_expr(c.conbin, c.conrelid) IN (
+          pg_catalog.format('((%I IS NULL) = (%I IS NULL))', p.anchor, p.source),
+          pg_catalog.format('((%I IS NULL) = (%I IS NULL))', p.source, p.anchor))
+    ) AS tied
+    FROM anchored p
+  ) a
   WINDOW key AS (PARTITION BY a.oid)
 ),
 keys AS (

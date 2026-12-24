@@ -39,6 +39,11 @@ const WRITES: Readonly<Record<string, string>> = {
   'comments between the words': 'sql`INSERT/**/INTO/* t */app.org_node (id) VALUES (1)`',
   'a comment of several lines with stars':
     'sql`UPDATE /**\n * all * of / them\n **/ app.org_node SET a = 1`',
+  'a comment inside a comment': 'sql`UPDATE /* a /* b */ c */ app.org_node SET name = 1`',
+  'comments inside comments between all words':
+    'sql`DELETE /* /* */ */ FROM /* x /* y */ -- z\n */ app.org_node`',
+  'a comment mark inside a line comment': 'sql`UPDATE -- /* \n app.org_node SET a = 1`',
+  'an opening mark before the statement': "'/* a UPDATE app.org_node'",
   'spaces around the dot': 'sql`UPDATE app . org_node SET name = 1`',
   'a comment before the dot': 'sql`DELETE FROM app /* s */ .\n org_node`',
   'a leading space in the name': "db.updateTable?.(' app.org_node')",

@@ -232,6 +232,17 @@ En uzun iş 312 s iken koşumun 7 dakikayı aşması kuyruktandır: aynı commit
 
 **Kırmızı olanlar (önceki sürüme göre):** silinen veya yeniden adlandırılan nesne; değişen tip; yeni zorunluluk veya kısıt; adı aynı kalıp tanımı değişen ya da silinen unique/primary key/exclusion; kaybolan varsayılan değer (nullable sütunda da); değişen fonksiyon argümanları veya sonuç tipi; policy, `CHECK` veya varsayılan değerin kullandığı fonksiyonun tanımı; mevcut tabloda yeni, değişen ya da silinen trigger veya rule; geri alınan yetki; açılan, zorlanan veya daraltılan RLS; her şemada `security_invoker = true` olmayan veya `scripts/ci/check-migrations/allowed-views.txt` içinde listelenmeyen view ve her materialized view.
 
+**Sahibinin göremediği satırlar (yeni her dosya, tek tek uygulanırken).** Migration'lar tabloların sahibi olarak koşar; `FORCE` altındaki ve sahibine her satırı gösteren policy'si olmayan tabloda sahibi hiç satır görmez. Kırmızıdır (`unseen-rows.ts`, `bodies.ts`):
+
+- böyle bir tabloyu `NO FORCE` kaldırmadan okuyan veya yazan, planlanan her ifade (foreign key denetiminin iki tarafı dahil);
+- `INSERT`, `UPDATE`, `DELETE` veya `MERGE` içeren ve böyle bir tablonun adını anan `DO` bloğu ya da fonksiyon gövdesi, dosyanın onu çalıştırdığı yerin çevresinde o tablonun `FORCE`'u kaldırılmamışsa (metin taraması, gerekenden sıkıdır);
+- `FORCE` veya row-level security'nin geri konmaması;
+- dosya başında gizlemeyen ama sonunda gizleyen tabloya yazılması veya onunla key eklenmesi (policy silme, restrictive policy, `FORCE` açma).
+
+İstisna: kolonlarından en az biri aynı dosyada nullable, default'suz ve generated olmadan eklenen `MATCH SIMPLE` key'in denetimi; o dosya tabloya yazmıyor, `FORCE`'u kaldırmıyor ve tabloyu yeniden yazdırmıyorsa.
+
+**Sınırı:** bu denetim hiçbir ifadeyi satır üzerinde koşturmaz; bir veri doldurma satırlı bir testle kanıtlanır. Görmedikleri: çalışma anında birleştirilen tablo adı; dosyadan önce var olan trigger'ın gövdesi; istisna edilen key'in altında domain default'u veya tablo kalıtımıyla dolan satırlar; kendisini izleyeni silen (aldatmak için yazılmış) migration.
+
 **Ek açıklamalar** dosyanın başındaki satırlardır (ilk başka satırdan sonrası okunmaz): `-- contract: …`, `-- isolation: …`, `-- supersedes: …`. Bir dosyada `contract` veya `isolation`'dan yalnız biri bulunur; ikisi de gerekiyorsa iki dosyaya bölünür. `supersedes` ikisinden biriyle birlikte yazılabilir.
 
 **İzolasyon kuralı (RLS'li mevcut tabloda; yeniden adlandırılsa da).**
@@ -258,7 +269,7 @@ En uzun iş 312 s iken koşumun 7 dakikayı aşması kuyruktandır: aynı commit
 
 **Taban ve ilk koşum:** taban, denetlenen commit'in kendisiyse hiçbir şey karşılaştırılmayacağı için `db:check` hata verir (çıkış 2); istisna: commit edilmemiş migration değişikliği, tabanda hiç migration olmaması ya da `next`/`main` dışında, kendi commit'i olmayan bir dalın `push` koşumu ("nothing to check" yazılır; bugün hiçbir iş akışı görev dalı push'unda `db:check` koşmaz). Kendi commit'i olmayan bir kopyada `DB_CHECK_BASE=HEAD~1 GATE_DB=1 pnpm gate`. Çıkış kodu: 1 bulgu, 2 denetlenemedi.
 
-**Sınırlar.** `db:check` yalnız kataloğa bakar; şunları görmez: değişen view sorgusu; policy, `CHECK` ve varsayılan değerin kullanmadığı fonksiyonların gövdesi (trigger fonksiyonları dahil); değişen (kaldırılmayan) varsayılan değer; silinen unique olmayan index; mevcut veriye veya kilitlere bağlı hatalar. Bootstrap dosyası `initdb/per-database/database.sql` önceki sürümle karşılaştırılmaz. `app_owner` her korumayı kaldırabilir: denetimi aldatmak için yazılmış bir migration'ı yalnız inceleme yakalar.
+**Sınırlar.** Uyumluluk karşılaştırması yalnız kataloğa bakar; şunları görmez (satır denetiminin sınırları yukarıdadır): değişen view sorgusu; policy, `CHECK` ve varsayılan değerin kullanmadığı fonksiyonların gövdesi (trigger fonksiyonları dahil); değişen (kaldırılmayan) varsayılan değer; silinen unique olmayan index; mevcut veriye veya kilitlere bağlı hatalar. Bootstrap dosyası `initdb/per-database/database.sql` önceki sürümle karşılaştırılmaz. `app_owner` her korumayı kaldırabilir: denetimi aldatmak için yazılmış bir migration'ı yalnız inceleme yakalar.
 
 **Kural:** katalog sızıntı kapısı (H-09) birleşmeden hiçbir ürün tablosu eklenmez.
 

@@ -144,8 +144,8 @@ async function unseenRows(directory: string, base: Base, added: NewFile[]): Prom
   await withScratch((database) =>
     oneByOne(database, directory, base, added, async (next, run) => {
       running = next.path;
-      const unforced = await withUnseenRows(database, run);
-      problems.push(...unforced.map((text) => `${running}: ${text}`));
+      const wrong = await withUnseenRows(database, run, next.file.sql);
+      problems.push(...wrong.map((text) => `${running}: ${text}`));
     }),
   ).catch((error: unknown) => {
     problems.push(`${running}: ${finding(error)}`);

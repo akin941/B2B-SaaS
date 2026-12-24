@@ -11,8 +11,16 @@
  * FULL) with a column which the same file adds, nullable, without a default and not generated. A
  * NULL there switches the key off for that row. It holds only while every row still has that NULL,
  * so the file must then not write to the table, lift FORCE on it or rewrite it.
+ *
+ * The limit: nothing here runs a statement on a row. A fill is proven by a test with rows, not by
+ * this check. A statement that runs only where a row exists is looked for in the text (bodies.ts),
+ * which misses a table name put together at run time and the body of a trigger that was there
+ * before. Also not seen under a key that was let through: rows filled by the default of a domain,
+ * or through table inheritance (which the leak gate refuses). And a migration that means to
+ * deceive can drop what watches it: the tables are its own.
  */
 import type { ScratchDb } from '../../../packages/db/src/test-support/index.ts';
+import { unplanned, type Routine, type Table } from './bodies.ts';
 
 const SCHEMA = 'db_check_unseen';
 
@@ -31,19 +39,29 @@ WHERE c.relkind IN ('r', 'p')
 const SETUP = `
 CREATE SCHEMA ${SCHEMA};
 CREATE TABLE ${SCHEMA}.tables AS ${TABLES};
--- A table of which a policy shows the owner every row is not armed.
+-- FORCE hides rows from the owner unless a policy of its own shows it every one, and no
+-- restrictive policy takes some away again.
+CREATE FUNCTION ${SCHEMA}.hidden(relation oid) RETURNS boolean LANGUAGE sql STABLE AS $$
+  SELECT c.relrowsecurity AND c.relforcerowsecurity AND (
+    NOT EXISTS (
+      SELECT FROM pg_catalog.pg_policy p
+      WHERE p.polrelid = c.oid AND p.polpermissive AND p.polcmd = '*'
+        AND p.polroles && ARRAY[0, c.relowner]::oid[]
+        AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
+        AND coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), 'true') = 'true')
+    OR EXISTS (
+      SELECT FROM pg_catalog.pg_policy p
+      WHERE p.polrelid = c.oid AND NOT p.polpermissive AND p.polname <> '${SCHEMA}_narrow'
+        AND p.polroles && ARRAY[0, c.relowner]::oid[]))
+  FROM pg_catalog.pg_class c WHERE c.oid = relation
+$$;
 ALTER TABLE ${SCHEMA}.tables ADD COLUMN armed boolean;
-UPDATE ${SCHEMA}.tables t SET armed = t.forced AND NOT EXISTS (
-  SELECT FROM pg_catalog.pg_policy p
-  WHERE p.polrelid = t.oid AND p.polpermissive AND p.polcmd = '*'
-    AND p.polroles && ARRAY[0, t.relowner]::oid[]
-    AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
-    AND coalesce(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), 'true') = 'true');
+UPDATE ${SCHEMA}.tables SET armed = ${SCHEMA}.hidden(oid);
 CREATE TABLE ${SCHEMA}.columns AS
   SELECT attrelid, attnum FROM pg_catalog.pg_attribute
   WHERE attrelid IN (SELECT oid FROM ${SCHEMA}.tables) AND attnum > 0;
 CREATE TABLE ${SCHEMA}.keys AS
-  SELECT oid, conrelid, false AS excused FROM pg_catalog.pg_constraint
+  SELECT oid, conrelid, confrelid, false AS excused, false AS fresh FROM pg_catalog.pg_constraint
   WHERE contype = 'f' AND convalidated;
 CREATE TABLE ${SCHEMA}.done (oid oid, what text);
 
@@ -101,10 +119,10 @@ BEGIN
   WHERE g.tgname LIKE '${SCHEMA}%' AND g.tgenabled = 'D';
   -- Each key once, when it is first seen validated: forced again later, it was not let through.
   INSERT INTO ${SCHEMA}.keys
-  SELECT k.oid, k.conrelid, EXISTS (
+  SELECT k.oid, k.conrelid, k.confrelid, EXISTS (
     SELECT FROM ${SCHEMA}.tables t JOIN pg_catalog.pg_class c USING (oid)
     WHERE t.oid IN (k.conrelid, k.confrelid) AND t.armed
-      AND c.relrowsecurity AND c.relforcerowsecurity)
+      AND c.relrowsecurity AND c.relforcerowsecurity), true
   FROM pg_catalog.pg_constraint k
   WHERE k.contype = 'f' AND k.convalidated AND k.conrelid IN (SELECT oid FROM ${SCHEMA}.tables)
     AND k.oid NOT IN (SELECT oid FROM ${SCHEMA}.keys);
@@ -121,9 +139,14 @@ BEGIN
       'CREATE TRIGGER ${SCHEMA} BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON %s '
       'FOR EACH STATEMENT EXECUTE FUNCTION ${SCHEMA}.wrote()', t.name);
     IF t.armed THEN
+      -- Both kinds: beside a policy that is simply true the planner drops the permissive one, and
+      -- with no other permissive policy it does not ask the restrictive one.
       EXECUTE pg_catalog.format(
         'CREATE POLICY ${SCHEMA} ON %s TO app_owner USING (${SCHEMA}.read(%L)) '
         'WITH CHECK (${SCHEMA}.read(%L))', t.name, t.name, t.name);
+      EXECUTE pg_catalog.format(
+        'CREATE POLICY ${SCHEMA}_narrow ON %s AS RESTRICTIVE TO app_owner '
+        'USING (${SCHEMA}.read(%L)) WITH CHECK (${SCHEMA}.read(%L))', t.name, t.name, t.name);
     END IF;
   END LOOP;
 END $$;
@@ -133,7 +156,15 @@ GRANT SELECT ON ${SCHEMA}.tables, ${SCHEMA}.columns TO app_owner;`;
 const WRONG = `
 SELECT t.name || ' is left without FORCE row-level security' AS problem
 FROM ${SCHEMA}.tables t JOIN pg_catalog.pg_class c USING (oid)
-WHERE t.forced AND NOT c.relforcerowsecurity
+WHERE t.forced AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
+UNION ALL
+-- Not watched, because it hid nothing before the file.
+SELECT t.name || ': the file writes to it or adds a key with it, and ends with FORCE row-level '
+  'security that hides rows from its owner'
+FROM ${SCHEMA}.tables t
+WHERE NOT t.armed AND ${SCHEMA}.hidden(t.oid) AND (
+  EXISTS (SELECT FROM ${SCHEMA}.done d WHERE d.oid = t.oid AND d.what LIKE 'writes%')
+  OR EXISTS (SELECT FROM ${SCHEMA}.keys k WHERE k.fresh AND t.oid IN (k.conrelid, k.confrelid)))
 UNION ALL
 SELECT DISTINCT t.name || ': a key was let through as checking nothing, but the file also ' || d.what
 FROM ${SCHEMA}.keys k JOIN ${SCHEMA}.tables t ON t.oid = k.conrelid
@@ -147,20 +178,39 @@ JOIN (
 WHERE k.excused
 ORDER BY 1`;
 
+/** Those the owner does not see all of, before the file or after it. */
+const HIDDEN = `
+SELECT n.nspname AS schema, c.relname AS name
+FROM ${SCHEMA}.tables t JOIN pg_catalog.pg_class c USING (oid)
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE t.armed OR ${SCHEMA}.hidden(t.oid) ORDER BY 1, 2`;
+
+const ROUTINES = `
+SELECT p.proname AS name, coalesce(pg_catalog.pg_get_function_sqlbody(p.oid), p.prosrc) AS body
+FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', '${SCHEMA}')`;
+
 /**
- * Sets the watch, runs `apply`, takes it away again. Returns what `apply` left wrong. As the
- * superuser: an event trigger needs one, and the watch is not the migration's to change.
+ * Sets the watch, runs `apply`, takes it away again. Returns what the file, whose text is `sql`,
+ * left wrong. As the superuser: an event trigger needs one, and the watch is not the migration's to
+ * change.
  */
 export async function withUnseenRows(
   database: ScratchDb,
   apply: () => Promise<void>,
+  sql: string,
 ): Promise<string[]> {
   const client = await database.connect('superuser');
   try {
     await client.query(SETUP);
+    // Before as well: the file may drop what it calls.
+    const before = (await client.query<Routine>(ROUTINES)).rows;
     await apply();
     const { rows } = await client.query<{ problem: string }>(WRONG);
-    return rows.map((row) => row.problem);
+    const hidden = (await client.query<Table>(HIDDEN)).rows;
+    const after = (await client.query<Routine>(ROUTINES)).rows;
+    const routines = new Map([...before, ...after].map((r) => [`${r.name}\n${r.body}`, r]));
+    return [...rows.map((row) => row.problem), ...unplanned(sql, hidden, [...routines.values()])];
   } finally {
     // A failed apply leaves them too, and the scratch database is dropped either way.
     await client.query(`DROP EVENT TRIGGER IF EXISTS ${SCHEMA};

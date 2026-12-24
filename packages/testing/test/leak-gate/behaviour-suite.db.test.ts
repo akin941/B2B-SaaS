@@ -583,6 +583,80 @@ describe('a foreign key on a generated state', () => {
     }
   });
 
+  it('lets a key without a target id be optional, alone or with its columns tied', async () => {
+    const other = await openCopy(template);
+    try {
+      await other.owner.query(
+        tenantTable(
+          'code_parent',
+          `code text NOT NULL DEFAULT gen_random_uuid()::text, kind text NOT NULL DEFAULT 'a',
+           UNIQUE (tenant_id, code), UNIQUE (tenant_id, code, kind)`,
+        ),
+      );
+      await other.owner.query(
+        tenantTable(
+          'code_child',
+          `parent_code text, parent_kind text, note text,
+           CONSTRAINT code_key FOREIGN KEY (tenant_id, parent_code)
+             REFERENCES app.code_parent (tenant_id, code)`,
+        ),
+      );
+      const factories = new Map([
+        ...rowFactories,
+        [
+          'app.code_parent',
+          always(() => ({
+            values: { id: randomUUID(), code: randomUUID(), kind: 'a' },
+            change: { column: 'kind', value: 'b' },
+          })),
+        ],
+        [
+          'app.code_child',
+          {
+            row: async (tx, tenantId) => {
+              const code = randomUUID();
+              await tx.query(
+                'INSERT INTO app.code_parent (tenant_id, id, code) VALUES ($1, $2, $3)',
+                [tenantId, randomUUID(), code],
+              );
+              return {
+                values: {
+                  id: randomUUID(),
+                  parent_code: code,
+                  parent_kind: 'a',
+                  note: 'before',
+                },
+                change: { column: 'note', value: 'after' },
+              };
+            },
+          } satisfies RowFactory,
+        ],
+      ]);
+      const run = async () => {
+        const options = await other.options('app.code_child', factories);
+        const { findings } = await runPolicyBehaviour(options);
+        return [...new Set(findings.map((finding) => finding.detail.split(':')[1]?.trim()))];
+      };
+      expect(await run()).toEqual([]);
+
+      await other.owner.query(
+        `ALTER TABLE app.code_child DROP CONSTRAINT code_key,
+           ADD CONSTRAINT code_key FOREIGN KEY (tenant_id, parent_code, parent_kind)
+             REFERENCES app.code_parent (tenant_id, code, kind)`,
+      );
+      expect(await run()).toEqual([
+        expect.stringMatching(/^a NULL in (parent_code, parent_kind|parent_kind, parent_code) /),
+      ]);
+      await other.owner.query(
+        `ALTER TABLE app.code_child ADD CONSTRAINT pair_check
+           CHECK ((parent_code IS NULL) = (parent_kind IS NULL))`,
+      );
+      expect(await run()).toEqual([]);
+    } finally {
+      await other.dispose();
+    }
+  });
+
   it.each(['app.org_node', 'app.membership'])('is green on %s', async (table) => {
     const { findings } = await runPolicyBehaviour(await copy.options(table));
     expect(findings).toEqual([]);

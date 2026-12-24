@@ -1,7 +1,7 @@
 /**
- * Writes the CycloneDX SBOM with `pnpm sbom`, marks what only poc/ needs as not shipped, and checks that it can be trusted: it parses, has
- * components, and holds every production dependency of the apps, also those reached through
- * workspace packages. Run at the repository root.
+ * Writes the CycloneDX SBOM with `pnpm sbom`, marks what only poc/ needs as not shipped, and
+ * checks that it can be trusted: it parses, has components, and holds every production dependency
+ * of the apps, also those reached through workspace packages. Run at the repository root.
  */
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

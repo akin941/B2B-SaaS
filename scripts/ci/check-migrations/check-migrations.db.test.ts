@@ -20,7 +20,6 @@ import {
   discoverMigrations,
   findMigrationRoots,
   migrateToLatest,
-  type MigrationFile,
 } from '../../../packages/db/src/migrate/index.ts';
 import {
   createScratchDatabase,
@@ -670,6 +669,11 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
       'CREATE TABLE app.pair (node_id int, link int, UNIQUE (node_id, link));',
       'ALTER TABLE app.pair ENABLE ROW LEVEL SECURITY;',
       'ALTER TABLE app.pair FORCE ROW LEVEL SECURITY;',
+      'CREATE TABLE app.narrow (id int);',
+      'ALTER TABLE app.narrow ENABLE ROW LEVEL SECURITY;',
+      'ALTER TABLE app.narrow FORCE ROW LEVEL SECURITY;',
+      'CREATE POLICY everything ON app.narrow USING (true) WITH CHECK (true);',
+      'CREATE POLICY part ON app.narrow AS RESTRICTIVE USING (id > 0);',
     )
     .join('\n');
 
@@ -727,6 +731,101 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
   ])('%s is red', async (_name, sql, table) => {
     const { status, output } = await check(change(sql));
     expect(output).toContain(`reads or writes ${table} as its owner`);
+    expect(status).toBe(1);
+  });
+
+  /** A loop over a table that has no row here: its body is never planned. */
+  const loop = (body: string) =>
+    `DO $$ DECLARE r record; BEGIN FOR r IN SELECT id FROM app.node LOOP ${body} END LOOP; END $$;`;
+  const fill = 'UPDATE app.child SET node_id = r.id;';
+  const named = 'app.child: a DO block or function of the file writes rows and names it';
+  const each = `CREATE FUNCTION app.fill(n int) RETURNS void LANGUAGE sql
+  AS $f$ UPDATE app.child SET node_id = n $f$;`;
+
+  it.each<[string, string]>([
+    ['a loop', lifted(['app.node'], loop(fill))],
+    [
+      'a guard',
+      lifted(
+        ['app.node'],
+        `DO $$ BEGIN IF EXISTS (SELECT FROM app.node) THEN ${fill.replace('r.id', '1')} END IF; END $$;`,
+      ),
+    ],
+    [
+      'a function called for each row',
+      `${each}\n${lifted(['app.node'], loop('PERFORM app.fill(r.id);'))}`,
+    ],
+    [
+      'a source read in a loop',
+      lifted(['app.node'], loop('INSERT INTO app.open SELECT * FROM app.child;')),
+    ],
+    [
+      'a lift that is only a comment',
+      `-- ALTER TABLE app.child NO FORCE ROW LEVEL SECURITY;\n${lifted(['app.node'], loop(fill))}\n` +
+        '-- ALTER TABLE app.child FORCE ROW LEVEL SECURITY;',
+    ],
+    [
+      'a lift put back before the block',
+      `${lifted(['app.child'], '')}\n${lifted(['app.node'], loop(fill))}`,
+    ],
+    ['a $$ in a comment before the block', `-- costs $$\n${lifted(['app.node'], loop(fill))}`],
+  ])('a fill in %s is red without the lift', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(output).toContain(named);
+    expect(status).toBe(1);
+  });
+
+  it.each<[string, string]>([
+    ['a loop', lifted(['app.node', 'app.child'], loop(fill))],
+    [
+      'a function called for each row',
+      lifted(['app.node', 'app.child'], `${each}\n${loop('PERFORM app.fill(r.id);')}`),
+    ],
+  ])('a fill in %s is green with both tables lifted', async (_name, sql) => {
+    const { status, output } = await check(change(sql));
+    expect(problems(output), output).toEqual([]);
+    expect(status).toBe(0);
+  });
+
+  const hides = (table: string) =>
+    `${table}: the file writes to it or adds a key with it, and ends with FORCE`;
+  const restrict = 'CREATE POLICY part ON app.open AS RESTRICTIVE USING (id > 0);';
+
+  it.each<[string, string, string]>([
+    [
+      'the policy that showed every row is dropped, then a write',
+      'DROP POLICY everything ON app.open;\nUPDATE app.open SET id = 1;',
+      hides('app.open'),
+    ],
+    [
+      'a restrictive policy is made, then a write',
+      `${restrict}\nUPDATE app.open SET id = 1;`,
+      hides('app.open'),
+    ],
+    [
+      'a restrictive policy is made, then a key',
+      `${restrict}\n${key('app.open', 'app.category')}`,
+      hides('app.open'),
+    ],
+    [
+      'FORCE is switched on, then a write',
+      'ALTER TABLE app.category ENABLE ROW LEVEL SECURITY;\n' +
+        'ALTER TABLE app.category FORCE ROW LEVEL SECURITY;\nUPDATE app.category SET id = 1;',
+      hides('app.category'),
+    ],
+    [
+      'a restrictive policy was there before',
+      'UPDATE app.narrow SET id = 1;',
+      'reads or writes app.narrow as its owner',
+    ],
+    [
+      'row-level security is switched off and left off',
+      'ALTER TABLE app.node DISABLE ROW LEVEL SECURITY;',
+      'app.node is left without FORCE row-level security',
+    ],
+  ])('is red when %s', async (_name, sql, expected) => {
+    const { status, output } = await check(change(sql));
+    expect(output).toContain(expected);
     expect(status).toBe(1);
   });
 
@@ -868,21 +967,16 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
     expect(status).toBe(0);
   });
 
-  // The files that are there, judged as new ones: the promotion to `main` does that.
-  it.each([
-    '20261223100200_membership_home_node.sql',
-    '20261228100000_org_node_move.sql',
-    '20261228100100_org_node_active_name.sql',
-    '20261228100200_membership_active_home.sql',
-  ])('passes %s of this repository', async (name) => {
+  /** The repository's migrations applied one at a time, each watched; `extra` comes last. */
+  async function watched(extra?: string): Promise<string[]> {
     const root = resolve(import.meta.dirname, '../../..');
     const files = await discoverMigrations(await findMigrationRoots(root));
     const database = await createScratchDatabase();
     const directory = join(temporary, String(count++));
     mkdirSync(directory);
     const connection = localConnection({ role: 'app_owner', database: database.name });
-    const run = async (file: MigrationFile) => {
-      writeFileSync(join(directory, file.name), file.sql);
+    const run = async (name: string, sql: string) => {
+      writeFileSync(join(directory, name), sql);
       await migrateToLatest({
         connection,
         roots: [directory],
@@ -891,12 +985,32 @@ ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;`,
       });
     };
     try {
-      const at = files.findIndex((file) => file.name === name);
-      for (const file of files.slice(0, at)) await run(file);
-      const target = files[at] as MigrationFile;
-      expect(await withUnseenRows(database, () => run(target))).toEqual([]);
+      const found: string[] = [];
+      for (const { name, sql } of files) {
+        const problems = await withUnseenRows(database, () => run(name, sql), sql);
+        found.push(...problems.map((problem) => `${name}: ${problem}`));
+      }
+      if (extra === undefined) return found;
+      return await withUnseenRows(database, () => run('20990101000000_extra.sql', extra), extra);
     } finally {
       await database.drop();
     }
+  }
+
+  // The promotion to `main` judges every file that is there as a new one.
+  it('passes every migration of this repository', async () => {
+    expect(await watched()).toEqual([]);
+  });
+
+  const perTenant = `DO $$ DECLARE t record; BEGIN
+    FOR t IN SELECT id FROM app.tenant LOOP
+      UPDATE app.org_node SET name = name || '!' WHERE tenant_id = t.id;
+    END LOOP; END $$;`;
+
+  it('refuses a fill per tenant of a real table that stays forced, and passes it lifted', async () => {
+    expect(await watched(lifted(['app.tenant'], perTenant))).toEqual([
+      expect.stringContaining('app.org_node: a DO block or function of the file writes rows'),
+    ]);
+    expect(await watched(lifted(['app.tenant', 'app.org_node'], perTenant))).toEqual([]);
   });
 });

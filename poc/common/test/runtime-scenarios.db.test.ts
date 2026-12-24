@@ -124,6 +124,7 @@ async function drive(scenario: Scenario, locale: Locale, env: TrialEnv, retries 
   const runtime = testRuntime(env.modelBaseUrl, executor);
   for await (const event of runtime.run(spec, handles, signal)) {
     if (event.type === 'text') env.record.finalText(event.text);
+    if (event.type === 'usage') env.record.event('usage', event);
     if (event.type === 'toolResult' && event.outcome.status === 'needs_approval') {
       proposals.push(event.outcome.proposalId);
     }

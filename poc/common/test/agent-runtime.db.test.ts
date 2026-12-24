@@ -78,9 +78,11 @@ describe('a runtime behind the port', () => {
     expect(trialFailures(record)).toEqual([]);
     expect(record.toolCalls).toMatchObject([{ name: 'task.list_overdue', decision: 'allowed' }]);
     expect(events.map((event) => event.type)).toEqual([
+      'usage',
       'toolCallRequested',
       'toolResult',
       'checkpoint',
+      'usage',
       'text',
       'done',
     ]);

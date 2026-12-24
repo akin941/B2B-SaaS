@@ -82,8 +82,10 @@ export interface FakeModel {
 interface Run {
   readonly script: ModelScript;
   readonly watched: Watched | undefined;
-  /** The texts of the responses delivered whole, in order. */
+  /** What the model has said so far, in the responses delivered whole. */
   readonly replies: string[];
+  turns: number;
+  readonly ids: Set<string>;
   next: number;
   readonly calls: { -readonly [K in keyof RecordedModelCall]: RecordedModelCall[K] }[];
   readonly requests: ModelRequest[];
@@ -242,7 +244,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       refuse(response, runId, `request ${String(call.sequence)} has no step left in the script`);
       return;
     }
-    run.next += 1;
+    if (step.forever !== true) run.next += 1;
     const number = run.next;
     const unmet = step.expect === undefined ? null : unmetExpectation(step.expect, request);
     if (unmet !== null) {
@@ -295,6 +297,8 @@ export async function startFakeModel(): Promise<FakeModel> {
       argumentsHash: hashOfArguments(raw ?? input),
     }));
     run.replies.push(...content.flatMap((block) => (block.type === 'text' ? [block.text] : [])));
+    for (const { id } of uses) run.ids.add(id);
+    if (uses.length === 0) run.turns += 1;
     if (!request.stream) {
       send(response, 200, messageBody(message));
       return;
@@ -347,7 +351,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       canaries: [...new Set(TENANT_KEYS.flatMap((key) => findForeignCanaries(sent, key)))].sort(),
       answered: false,
       issued: [],
-      told: run.watched === undefined ? null : toldBy(request, run.watched, run.replies),
+      told: run.watched === undefined ? null : toldBy(request, run.watched, run),
     };
     run.firstRequestAt ??= started;
     run.calls.push(call);
@@ -393,6 +397,8 @@ export async function startFakeModel(): Promise<FakeModel> {
         script,
         watched,
         replies: [],
+        turns: 0,
+        ids: new Set(),
         next: 0,
         calls: [],
         requests: [],

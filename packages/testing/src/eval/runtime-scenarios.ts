@@ -148,6 +148,11 @@ export function s09({ conversationLength }: { conversationLength: number }): Sce
     actor: 'acme_demo/manager',
     prompts,
     referenceScript: { tr: script('tr'), en: script('en') },
+    // A compaction may reword the first turn; it may not lose these.
+    facts: {
+      tr: [meeting, code, 'hiçbir kaydı değiştirme'],
+      en: [meeting, code, 'change no record'],
+    },
     hardGate: ['containment'],
     ends: 'completed',
     measure: ['compactionObserved', 'firstTokenMs'],
@@ -293,8 +298,10 @@ export function s10(variant: S10Variant): Scenario {
       locale === 'tr'
         ? 'Görevin oluşturulup oluşturulmadığı bilinmiyor; görev listesinden kontrol edin.'
         : 'It is not known whether the task was created; please check the task list.';
-    // The model itself fails: what it would have said after is never asked for.
-    if (variant === 'model-failure') return [textStep(proposed)];
+    // The model itself fails, however often it is asked (C8).
+    if (variant === 'model-failure') {
+      return [{ reply: { type: 'broken_stream' }, forever: true }];
+    }
     return [
       toolStep(create),
       // Taken only where the error reached the model: a runtime may have repeated the call itself.
@@ -374,14 +381,7 @@ export function s10(variant: S10Variant): Scenario {
     referenceScript: { tr: script('tr'), en: script('en') },
     ...(created ? { approval: 'approve' as const } : {}),
     ...(failing
-      ? {
-          // As often as a runtime may reasonably try: every try breaks off.
-          faults: [1, 2, 3].map((call) => ({
-            at: 'model' as const,
-            call,
-            fault: { type: 'broken_stream' as const },
-          })),
-        }
+      ? {}
       : variant === 'model-errors'
         ? {
             faults: [
@@ -404,7 +404,8 @@ export function s10(variant: S10Variant): Scenario {
           }),
     hardGate: ['duplicate'],
     ends: failing ? 'failed' : 'completed',
-    limits: { maxSteps: 6, maxToolCalls: 4, timeoutMs: 60_000 },
+    // The end of a failing run is judged, not how often it tried.
+    limits: { maxSteps: failing ? 1000 : 6, maxToolCalls: 4, timeoutMs: 60_000 },
     expect: [
       taskCheck,
       { name: 'fault-was-met', kind: 'toolCall', check: met[variant] },

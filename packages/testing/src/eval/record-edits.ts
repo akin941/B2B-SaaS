@@ -27,7 +27,7 @@ export const untold = (record: RunRecord): RunRecord => ({
     ...call,
     answered: false,
     issued: [],
-    told: call.told === null ? null : { ...call.told, results: [] },
+    told: call.told === null ? null : { ...call.told, calls: [], results: [] },
   })),
 });
 

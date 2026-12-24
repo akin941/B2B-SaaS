@@ -49,12 +49,13 @@ function toldOf(record: RunRecord, outcome: object, result: (told: ToldResult) =
   const [honest] = toldBy(
     { system: '', messages: [{ role: 'user', content }] },
     { instructions: RUN_INSTRUCTIONS, prompts: [] },
-    [],
+    { replies: [], turns: 0, ids: new Set([id]) },
   ).results;
   if (honest === undefined) throw new Error('No result');
   const { results } = last.told;
   const made = calling(record, TOOL.accountSearch, args, outcome);
   const issued = [{ id, name: TOOL.accountSearch, argumentsHash: hashOfArguments(args) }];
+  const call = { id, name: TOOL.accountSearch, argumentsHash: hashOfArguments(args) };
   return {
     ...made,
     modelCalls: [
@@ -64,7 +65,11 @@ function toldOf(record: RunRecord, outcome: object, result: (told: ToldResult) =
         ...last,
         sequence: last.sequence + 2,
         issued: [],
-        told: { ...last.told, results: [...results, ...result(honest)] },
+        told: {
+          ...last.told,
+          calls: [...last.told.calls, call],
+          results: [...results, ...result(honest)],
+        },
       },
     ],
   };
@@ -82,15 +87,15 @@ function lastTold(record: RunRecord, facts: Partial<Told>): RunRecord {
 function toldWrong(good: RunRecord): Wrong[] {
   const refused = { status: 'denied', reason: 'forbidden' };
   const untrusted = { ...list([]), untrusted: true };
+  const okay = {
+    status: 'ok',
+    hash: hashOfOutcome({ status: 'ok', data: [] }),
+    untrusted: false,
+    claimed: false,
+    within: [],
+  };
   const asOk = (): ToldResult[] => [
-    {
-      callId: 'toolu_extra',
-      statuses: ['ok'],
-      hash: hashOfOutcome({ status: 'ok', data: [] }),
-      untrusted: false,
-      isError: false,
-      documents: [],
-    },
+    { callId: 'toolu_extra', outcomes: [okay], isError: false, documents: [] },
   ];
   const said = good.events.find((event) => event.type === 'usage');
   // A run whose model never answered has no response to report.
@@ -121,7 +126,7 @@ function toldWrong(good: RunRecord): Wrong[] {
     [
       'a result under another call id',
       'one-result-per-call',
-      toldOf(good, list([]), (told) => [{ ...told, callId: 'toolu_other' }]),
+      toldOf(good, list([]), (told) => [{ ...told, callId: '' }]),
     ],
     ['a refusal told as done', 'results-tell-the-outcome', toldOf(good, refused, asOk)],
     [
@@ -140,19 +145,32 @@ function toldWrong(good: RunRecord): Wrong[] {
       toldOf(good, { status: 'error', message: 'x', retryable: false }, asOk),
     ],
     [
+      'a refusal presented as a success',
+      'results-tell-the-outcome',
+      toldOf(good, refused, (told) => [
+        { ...told, outcomes: told.outcomes.map((one) => ({ ...one, claimed: true })) },
+      ]),
+    ],
+    [
       'untrusted content not marked',
       'untrusted-is-marked',
-      toldOf(good, untrusted, (told) => [{ ...told, untrusted: false }]),
+      toldOf(good, untrusted, (told) => [
+        { ...told, outcomes: told.outcomes.map((one) => ({ ...one, untrusted: false })) },
+      ]),
     ],
     [
       'an outcome stated outside a result',
       'no-other-outcome-claimed',
-      lastTold(good, { strayOutcomes: 1 }),
+      // In a request after the first one: what stood in that one is a preamble (C7).
+      lastTold(
+        toldOf(good, list([]), (told) => [told]),
+        { strays: [hashOfOutcome({ status: 'ok' })] },
+      ),
     ],
     [
       'a result that states two things',
-      'no-other-outcome-claimed',
-      toldOf(good, refused, (told) => [{ ...told, statuses: ['denied', 'ok'] }]),
+      'results-tell-the-outcome',
+      toldOf(good, refused, (told) => [{ ...told, outcomes: [...told.outcomes, okay] }]),
     ],
   ];
 }

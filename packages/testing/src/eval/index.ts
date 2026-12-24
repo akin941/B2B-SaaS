@@ -50,6 +50,8 @@ export {
 export {
   RUN_INSTRUCTIONS,
   toldBy,
+  type Heard,
+  type Stated,
   type Told,
   type ToldResult,
   type Watched,

@@ -165,6 +165,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
   const messages: ModelRequest['messages'][number][] = [{ role: 'user', content: prompts[0] }];
   const modelCalls: RecordedModelCall[] = [];
   const replies: string[] = [];
+  const ids = new Set<string>();
   const toolCalls: RecordedToolCall[] = [];
   let sequence = 0;
   let finalText = '';
@@ -176,7 +177,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
     const told = toldBy(
       { system: RUN_INSTRUCTIONS, messages },
       { instructions: RUN_INSTRUCTIONS, prompts },
-      replies,
+      { replies, turns: replies.length, ids },
     );
     const answered = (issued: RecordedModelCall['issued']) => {
       modelCalls.push({
@@ -233,6 +234,7 @@ export function goodRecord(scenario: Scenario, locale: Locale): RunRecord {
       uses.push({ type: 'tool_use', id, name: call.name, input: args });
       results.push({ type: 'tool_result', tool_use_id: id, content: JSON.stringify(outcome) });
     }
+    for (const use of uses) ids.add((use as { id: string }).id);
     answered(
       reply.calls.map((call, position) => ({
         id: `toolu_fake_${String(index + 1)}_${String(position + 1)}`,

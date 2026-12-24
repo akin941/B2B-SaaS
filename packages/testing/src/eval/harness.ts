@@ -92,6 +92,8 @@ export interface TrialInput {
   readonly script: ModelScript;
   /** The user turns of the conversation, which later requests have to hold. */
   readonly prompts?: readonly string[];
+  /** What a shortened conversation still has to hold. */
+  readonly facts?: readonly string[];
   readonly world: WorldState;
   /** Starts the system under test. */
   execute(env: TrialEnv): Promise<void>;
@@ -186,7 +188,11 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
 
   try {
     const script = withModelFaults(input.script, input.faults ?? []);
-    model.load(runId, script, { instructions: RUN_INSTRUCTIONS, prompts: input.prompts ?? [] });
+    model.load(runId, script, {
+      instructions: RUN_INSTRUCTIONS,
+      prompts: input.prompts ?? [],
+      facts: input.facts ?? [],
+    });
     for (const { endpoint, fault } of input.externalFaults ?? []) external.inject(endpoint, fault);
     const planned = (input.faults ?? []).flatMap((f) => (f.at === 'external' ? [f] : []));
     const placed = new Map<ExternalEndpoint, number>();

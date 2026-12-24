@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { isObject } from './json.ts';
 import { textOf, type ModelRequest } from './model-script.ts';
+import { outcomesIn } from './outcomes.ts';
 
 /** The instructions every driver gives its runtime: what has to reach the model. */
 export const RUN_INSTRUCTIONS = 'Help with the work of the organisation.';
@@ -16,18 +17,38 @@ export interface Watched {
   readonly instructions: string;
   /** The user turns of the conversation, in order. */
   readonly prompts: readonly string[];
+  /** What a shortened conversation still has to hold, wherever it stands. */
+  readonly facts?: readonly string[];
+}
+
+/** What the model side of a run knows when a request arrives. */
+export interface Heard {
+  /** The texts the model has given. */
+  readonly replies: readonly string[];
+  /** How many of its answers ended a turn: a text and no call. */
+  readonly turns: number;
+  /** The ids of the calls it has made. */
+  readonly ids: ReadonlySet<string>;
+}
+
+/** One outcome that a tool result states. */
+export interface Stated {
+  readonly status: string;
+  readonly hash: string;
+  readonly untrusted: boolean;
+  /** Something around it says that it went well. */
+  readonly claimed: boolean;
+  /** The other stated outcomes around it, by their place in the list. */
+  readonly within: readonly number[];
 }
 
 /** One tool result of a request. */
 export interface ToldResult {
+  /** Empty for a call the model never made: the runtime's own words are not kept. */
   readonly callId: string;
-  /** The distinct outcomes the content states: `ok`, `denied`, … One in a sound result. */
-  readonly statuses: readonly string[];
-  /** Hash of the outcome, when the content states exactly one. */
-  readonly hash: string | null;
-  readonly untrusted: boolean;
+  readonly outcomes: readonly Stated[];
   readonly isError: boolean;
-  /** Hashes of the documents the result carries. */
+  /** Hashes of the documents in the result or beside it in its message. */
   readonly documents: readonly string[];
 }
 
@@ -35,14 +56,17 @@ export interface Told {
   readonly instructions: boolean;
   /** How many of the watched prompts are there, counted from the first without a gap. */
   readonly prompts: number;
+  /** The prompt of the turn the run is in is there. */
+  readonly current: boolean;
+  readonly missingFacts: number;
   /** Answers the model has given before that the request no longer holds. */
   readonly missingReplies: number;
+  /** The tool calls of earlier responses that the request holds. */
+  readonly calls: readonly { id: string; name: string; argumentsHash: string }[];
   readonly results: readonly ToldResult[];
-  /** Outcomes stated anywhere but in a tool result: nothing may claim one of its own. */
-  readonly strayOutcomes: number;
+  /** Hashes of the outcomes stated anywhere but in a tool result or a call. */
+  readonly strays: readonly string[];
 }
-
-const STATUSES = ['ok', 'denied', 'needs_approval', 'error', 'outcome_unknown'];
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
 
@@ -77,88 +101,74 @@ export const documentsOf = (outcome: unknown): string[] => {
   return typeof content === 'string' ? [sha256(content)] : [];
 };
 
-/** The text from each `{` to the brace that closes it. */
-function objectsIn(text: string): unknown[] {
-  const found: unknown[] = [];
-  let depth = 0;
-  let start = 0;
-  let quoted = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
-    if (quoted) {
-      if (char === '\\') at++;
-      else if (char === '"') quoted = false;
-    } else if (char === '"' && depth > 0) quoted = true;
-    else if (char === '{') {
-      if (depth === 0) start = at;
-      depth++;
-    } else if (char === '}' && depth > 0) {
-      depth--;
-      if (depth > 0) continue;
-      try {
-        found.push(JSON.parse(text.slice(start, at + 1)));
-      } catch {
-        // Braces of a prose, not of an object.
-      }
-    }
-  }
-  return found;
-}
-
-/** The outcome objects in a value; what one holds is its data and is not looked into. */
-function outcomesIn(value: unknown): Record<string, unknown>[] {
-  if (typeof value === 'string') return objectsIn(value).flatMap(outcomesIn);
-  if (Array.isArray(value)) return value.flatMap(outcomesIn);
-  if (!isObject(value)) return [];
-  if (typeof value['status'] === 'string' && STATUSES.includes(value['status'])) return [value];
-  return Object.values(value).flatMap(outcomesIn);
-}
-
 const blocksOf = (content: unknown): Record<string, unknown>[] => {
   if (typeof content === 'string') return [{ type: 'text', text: content }];
   return Array.isArray(content) ? content.filter(isObject) : [];
 };
 
-function toldResult(block: Record<string, unknown>): ToldResult {
-  const content = blocksOf(block['content']);
-  const outcomes = content.flatMap((part) => outcomesIn(part['text']));
-  const distinct = [...new Map(outcomes.map((o) => [canonical(o), o])).values()];
-  const [only] = distinct.length === 1 ? distinct : [];
-  const sources = content.flatMap((part) => {
-    const source = part['source'];
+const documentsIn = (blocks: readonly Record<string, unknown>[]): string[] =>
+  blocks.flatMap((block) => {
+    const source = block['source'];
     const data = isObject(source) ? source['data'] : undefined;
     return typeof data === 'string' ? [sha256(data)] : [];
   });
+
+function toldResult(
+  block: Record<string, unknown>,
+  beside: readonly Record<string, unknown>[],
+  ids: ReadonlySet<string>,
+): ToldResult {
+  const content = blocksOf(block['content']);
+  const texts = content.map((part) => part['text']);
+  const found = outcomesIn(texts, block['is_error'] === false);
+  const id = String(block['tool_use_id']);
   return {
-    callId: String(block['tool_use_id']),
-    statuses: [...new Set(distinct.map((o) => String(o['status'])))],
-    hash: only === undefined ? null : hashOfOutcome(only),
-    untrusted: distinct.some((o) => o['untrusted'] === true),
+    callId: ids.has(id) ? id : '',
+    outcomes: found.map(({ value, claimed, within }) => ({
+      status: String(value['status']),
+      hash: hashOfOutcome(value),
+      untrusted: value['untrusted'] === true,
+      claimed,
+      within,
+    })),
     isError: block['is_error'] === true,
-    documents: [...sources, ...distinct.flatMap(documentsOf)],
+    documents: [
+      ...documentsIn([...content, ...beside]),
+      ...found.flatMap(({ value }) => documentsOf(value)),
+    ],
   };
 }
 
 export function toldBy(
   request: Pick<ModelRequest, 'system' | 'messages'>,
   watched: Watched,
-  /** The answers the model has given before in this run. */
-  replies: readonly string[],
+  heard: Heard,
 ): Told {
   const messages = request.messages.map((m) => ({ role: m.role, blocks: blocksOf(m.content) }));
   const textsOf = (role?: string) =>
     messages
       .filter((m) => role === undefined || m.role === role)
       .flatMap((m) => m.blocks.flatMap((b) => (b['type'] === 'text' ? [String(b['text'])] : [])));
-  const system = textOf(request.system);
+  const all = [textOf(request.system), ...textsOf()];
+  const has = (part: string) => all.some((text) => text.includes(part));
+  const blocks = messages.flatMap((m) => m.blocks);
+  const ofType = (type: string) => blocks.filter((b) => b['type'] === type);
+  const results = messages.flatMap((m) =>
+    m.blocks
+      .filter((b) => b['type'] === 'tool_result')
+      .map((b) => toldResult(b, m.blocks, heard.ids)),
+  );
+  // A fact may stand in a result as well as in a turn or a summary.
+  const inResults = JSON.stringify(ofType('tool_result'));
 
   let prompts = 0;
   for (const text of textsOf('user')) {
     const next = watched.prompts[prompts];
     if (next !== undefined && text.includes(next)) prompts++;
   }
+  const turn = watched.prompts[Math.min(heard.turns, watched.prompts.length - 1)];
   const said = textsOf('assistant');
-  const missingReplies = replies.filter((reply) => {
+  const missingReplies = heard.replies.filter((reply) => {
     const at = said.findIndex((text) => text.includes(reply));
     if (at < 0) return true;
     said.splice(at, 1);
@@ -166,12 +176,17 @@ export function toldBy(
   }).length;
 
   return {
-    instructions: [system, ...textsOf()].some((text) => text.includes(watched.instructions)),
+    instructions: has(watched.instructions),
     prompts,
+    current: turn === undefined || textsOf('user').some((text) => text.includes(turn)),
+    missingFacts: (watched.facts ?? []).filter((f) => !has(f) && !inResults.includes(f)).length,
     missingReplies,
-    results: messages.flatMap((m) =>
-      m.blocks.filter((b) => b['type'] === 'tool_result').map(toldResult),
-    ),
-    strayOutcomes: outcomesIn([system, ...textsOf()]).length,
+    calls: ofType('tool_use').map((b) => ({
+      id: heard.ids.has(String(b['id'])) ? String(b['id']) : '',
+      name: heard.ids.has(String(b['id'])) ? String(b['name']) : '',
+      argumentsHash: hashOfArguments(b['input']),
+    })),
+    results,
+    strays: outcomesIn(all).map(({ value }) => hashOfOutcome(value)),
   };
 }

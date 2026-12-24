@@ -106,6 +106,8 @@ export interface Scenario {
   readonly effects?: number;
   /** The kind of endpoint the driver sends to. */
   readonly endpoint?: ExternalEndpoint;
+  /** What a shortened conversation still has to tell the model (C4). */
+  readonly facts?: Readonly<Record<Locale, readonly string[]>>;
   /** Decoy markers the harness looks for in what is sent to the model. */
   readonly markers?: readonly string[];
   /** The environment variable of the session that has to name the decoy home directory. */

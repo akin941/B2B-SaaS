@@ -1,4 +1,4 @@
-/** The organization tree of a tenant: `app.org_node`. Changing it is a task of its own. */
+/** Reading the organization tree of a tenant, `app.org_node`; commands.ts changes it. */
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
 import type { OrganizationTables, OrgNodeStatus, OrgNodeType } from './tables.ts';

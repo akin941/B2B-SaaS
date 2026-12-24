@@ -367,6 +367,107 @@ describe('an append-only table', () => {
   });
 });
 
+describe('a foreign key on a generated state', () => {
+  const tenantTable = (name: string, columns: string) => `
+    CREATE TABLE app.${name} (tenant_id uuid NOT NULL, id uuid NOT NULL, ${columns},
+      PRIMARY KEY (tenant_id, id));
+    ALTER TABLE app.${name} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE app.${name} FORCE ROW LEVEL SECURITY;
+    CREATE POLICY tenant_isolation ON app.${name} FOR ALL TO app_runtime
+      USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
+      WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
+    GRANT SELECT, INSERT, UPDATE, DELETE ON app.${name} TO app_runtime`;
+
+  /** An archived row under a parent of its own tenant: the state in which the state key is off. */
+  const child: RowFactory = {
+    row: async (tx, tenantId) => {
+      const parent = randomUUID();
+      await tx.query('INSERT INTO app.state_parent (tenant_id, id) VALUES ($1, $2)', [
+        tenantId,
+        parent,
+      ]);
+      return {
+        values: { id: randomUUID(), parent_id: parent, status: 'archived', note: 'before' },
+        change: { column: 'note', value: 'after' },
+      };
+    },
+  };
+  const parent = always(() => ({
+    values: { id: randomUUID() },
+    change: { column: 'status', value: 'archived' },
+  }));
+
+  it('is a finding where it is the only key, and green beside a plain one', async () => {
+    const other = await openCopy(template);
+    try {
+      await other.owner.query(
+        tenantTable(
+          'state_parent',
+          `status text NOT NULL DEFAULT 'active',
+           is_active boolean GENERATED ALWAYS AS (status = 'active') STORED,
+           UNIQUE (tenant_id, id, is_active)`,
+        ),
+      );
+      await other.owner.query(
+        tenantTable(
+          'state_child',
+          `parent_id uuid NOT NULL, status text NOT NULL DEFAULT 'active', note text,
+           must_be_active boolean
+             GENERATED ALWAYS AS (CASE WHEN status = 'active' THEN true END) STORED,
+           CONSTRAINT state_key FOREIGN KEY (tenant_id, parent_id, must_be_active)
+             REFERENCES app.state_parent (tenant_id, id, is_active)`,
+        ),
+      );
+      const factories = new Map([
+        ...rowFactories,
+        ['app.state_parent', parent],
+        ['app.state_child', child],
+      ]);
+      const run = async () => {
+        const options = await other.options('app.state_child', factories);
+        const { findings } = await runPolicyBehaviour(options);
+        return findings.map((finding) => `${finding.check}: ${finding.detail}`);
+      };
+
+      // What the finding is about: an archived row of B that points at a row of A is stored.
+      const [a, b] = other.tenants;
+      const theirs = randomUUID();
+      const { runAs } = await other.options();
+      await runAs(a, (tx) =>
+        tx.query('INSERT INTO app.state_parent (tenant_id, id) VALUES ($1, $2)', [a, theirs]),
+      );
+      const crossing = () =>
+        runAs(b, (tx) =>
+          tx.query(
+            `INSERT INTO app.state_child (tenant_id, id, parent_id, status)
+             VALUES ($1, $2, $3, 'archived')`,
+            [b, randomUUID(), theirs],
+          ),
+        );
+      await expect(crossing()).resolves.toBeDefined();
+      // Found from each of the two tenants.
+      expect([...new Set(await run())]).toEqual([
+        expect.stringMatching(/^foreign-reference: state_key: /),
+      ]);
+
+      await other.owner.query('DELETE FROM app.state_child');
+      await other.owner.query(
+        `ALTER TABLE app.state_child ADD CONSTRAINT plain_key
+           FOREIGN KEY (tenant_id, parent_id) REFERENCES app.state_parent (tenant_id, id)`,
+      );
+      await expect(crossing()).rejects.toMatchObject({ code: '23503' });
+      expect(await run()).toEqual([]);
+    } finally {
+      await other.dispose();
+    }
+  });
+
+  it.each(['app.org_node', 'app.membership'])('is green on %s', async (table) => {
+    const { findings } = await runPolicyBehaviour(await copy.options(table));
+    expect(findings).toEqual([]);
+  });
+});
+
 describe('a result that is the same for everyone', () => {
   it('is a finding until it is declared with a reason, and the declaration must match', async () => {
     const other = await openCopy(template);

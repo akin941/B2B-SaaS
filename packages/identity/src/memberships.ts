@@ -6,6 +6,7 @@ import {
   newId,
   TenantId,
   UserId,
+  type OrgReason,
   type TenantContext,
 } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
@@ -185,7 +186,13 @@ export async function setMembershipStatus(
     .where('version', '=', expectedVersion)
     // What it was, of the very row that this statement changed (PostgreSQL 18).
     .returning([...COLUMNS, sql<MembershipStatus>`old.status`.as('before')])
-    .executeTakeFirst();
+    .executeTakeFirst()
+    .catch((error: unknown) => {
+      // The database alone holds it: an active member is at home on an active node, or on none.
+      if (brokenReference(error) !== 'membership_home_node_active_fkey') throw error;
+      const reason: OrgReason = 'org.home_node_archived';
+      throw new AppError('VALIDATION_FAILED', { reason });
+    });
   if (row) {
     const membership = toMembership(row);
     await record(tx, ctx, 'set_status', membership, { status: row.before }, { status });

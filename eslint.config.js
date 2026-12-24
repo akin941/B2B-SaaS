@@ -303,6 +303,60 @@ const noConsole = {
     ],
   },
 };
+// The organization tree is the authorization scope: `app.org_node` is written by its service alone,
+// which checks the rules and records the change. Reading is free. A rule of its own, so that it
+// stands beside the `no-restricted-syntax` lists above and replaces none. Not seen: a table name or
+// a method name that arrives in a variable, one chosen by a conditional expression, `sql.table`,
+// and code outside apps/, packages/ and modules/ (scripts/, poc/). Proven by
+// scripts/ci/__tests__/tree-writes-lint.test.ts.
+const TREE_WRITE =
+  'Only packages/organization writes app.org_node: call its commands (packages/organization/README.md).';
+const TREE_TABLE = String.raw`/^(app\.)?org_node($|\s)/`;
+// Between two words of a statement: space and comments. esquery cannot read a slash in a regex.
+const GAP = String.raw`(\s|\u002F\*[\s\S]*?\*\u002F|--[^\n]*\n)+`;
+const TREE_STATEMENT = String.raw`/\b(INSERT${GAP}INTO|UPDATE|DELETE${GAP}FROM|MERGE${GAP}INTO|TRUNCATE(${GAP}TABLE)?)${GAP}(ONLY${GAP})?("?app"?\.)?"?org_node\b/i`;
+const WRITERS = '/^(insertInto|replaceInto|updateTable|deleteFrom|mergeInto)$/';
+// `db.updateTable(…)` and `db['updateTable'](…)`.
+const TREE_CALL = `CallExpression:matches([callee.property.name=${WRITERS}], [callee.property.value=${WRITERS}])`;
+// An argument as it is, or inside a list, `as const` or `satisfies`.
+const WRAPPED =
+  ':matches(ArrayExpression, TSAsExpression, TSSatisfiesExpression, TSTypeAssertion, TSNonNullExpression).arguments';
+const TREE_SELECTORS = [
+  `${TREE_CALL} > Literal.arguments[value=${TREE_TABLE}]`,
+  `${TREE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${TREE_TABLE}]`,
+  `${TREE_CALL} > ${WRAPPED} Literal[value=${TREE_TABLE}]`,
+  `${TREE_CALL} > ${WRAPPED} TemplateElement[value.raw=${TREE_TABLE}]`,
+  `Literal[value=${TREE_STATEMENT}]`,
+  `TemplateElement[value.raw=${TREE_STATEMENT}]`,
+];
+const treeWrites = {
+  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+  ignores: [
+    'packages/organization/**',
+    // The seed and the leak gate, which write rows of their own.
+    'packages/testing/src/fixture/db-sink.ts',
+    'packages/testing/src/leak-gate/**',
+    '{apps/*,packages/*,modules/*}/test/**',
+    '**/*.test.ts',
+  ],
+  plugins: {
+    tree: {
+      rules: {
+        'no-write': {
+          meta: { type: 'problem', schema: [] },
+          create: (context) =>
+            Object.fromEntries(
+              TREE_SELECTORS.map((selector) => [
+                selector,
+                (node) => context.report({ node, message: TREE_WRITE }),
+              ]),
+            ),
+        },
+      },
+    },
+  },
+  rules: { 'tree/no-write': 'error' },
+};
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -340,6 +394,7 @@ export default defineConfig(
   serverImports,
   fakeServers,
   noConsole,
+  treeWrites,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),
 );

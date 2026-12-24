@@ -14,9 +14,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
-// The scripts have no `node_modules` of their own: zod is the server's, by the entry whose types
-// (`index.d.cts`) are the ones that the packages are checked against.
-import { z } from '../../apps/server/node_modules/zod/index.cjs';
+import { z } from 'zod';
 import { startApi } from '../../apps/server/src/api.ts';
 import { collectRoutes, routePackages } from '../../apps/server/src/routes.ts';
 import { newId } from '../../packages/contracts/src/index.ts';
@@ -52,6 +50,10 @@ function check(what: string, expected: unknown, observed: unknown): void {
 // -------------------------------------------------------------------------------------------------
 // Where it may run
 
+// What may be run against: the rule of `assertScratchAllowed` (packages/db/src/test-support), which
+// a script may not import (.dependency-cruiser.cjs). A change there belongs here too. In addition,
+// Docker itself must be on this machine: the statements below run through it.
+
 /** As Compose reads them: the shell wins over infra/compose/.env. */
 function environment(): Record<string, string | undefined> {
   const file = resolve(composeDirectory, '.env');
@@ -67,10 +69,42 @@ const project =
   env['COMPOSE_PROJECT_NAME'] ||
   (/^name:\s*(\S+)/m.exec(readFileSync(composeFile, 'utf8'))?.[1] ?? '');
 
-const compose = (args: string[], input = ''): string =>
-  execFileSync('docker', ['compose', '-p', project, '-f', composeFile, ...args], {
+const docker = (args: string[], input = ''): string =>
+  execFileSync('docker', args, {
     ...{ encoding: 'utf8', input, env, stdio: ['pipe', 'pipe', 'pipe'] },
   });
+const compose = (args: string[], input = ''): string =>
+  docker(['compose', '-p', project, '-f', composeFile, ...args], input);
+
+const NOT_RUNNING = 'veritabanı çalışmıyor veya Docker yok: önce pnpm db:up';
+
+/** Runs a Docker command that only asks something; a failure of it says what to do. */
+function asked(command: () => string): string {
+  try {
+    return command().trim();
+  } catch {
+    throw new DemoError(NOT_RUNNING);
+  }
+}
+
+/** Refuses a Docker daemon that is not on this machine, however it was chosen. */
+function assertLocalDocker(): void {
+  const host = env['DOCKER_HOST'] ?? '';
+  if (host !== '') {
+    if (!host.startsWith('unix://')) throw new DemoError('DOCKER_HOST yerel bir soket değil');
+    return;
+  }
+  const chosen = env['DOCKER_CONTEXT'] ?? '';
+  if (chosen !== '' && chosen !== 'default') {
+    throw new DemoError(`DOCKER_CONTEXT "${chosen}" reddedildi: yalnız yerel Docker`);
+  }
+  // The context that `docker context use` left behind.
+  const format = '{{.Endpoints.docker.Host}}';
+  const endpoint = asked(() => docker(['context', 'inspect', '--format', format]));
+  if (!endpoint.startsWith('unix://')) {
+    throw new DemoError(`seçili Docker context yerel bir soket değil (${endpoint})`);
+  }
+}
 
 function assertLocal(): void {
   if (!LOOPBACK.includes(host)) {
@@ -79,16 +113,13 @@ function assertLocal(): void {
   if (!/-(dev|ci)$/.test(project)) {
     throw new DemoError(`Compose proje adı -dev veya -ci ile bitmeli: "${project}" reddedildi`);
   }
-  const docker = env['DOCKER_HOST'];
-  if (docker !== undefined && docker !== '' && !docker.startsWith('unix://')) {
-    throw new DemoError('DOCKER_HOST yerel bir soket değil');
-  }
+  assertLocalDocker();
   // The ports that the API and the worker connect to are those of this project's containers.
   for (const [service, inside, port] of [
     ['postgres', '5432', dbPort],
     ['pooler', '6432', poolerPort],
   ] as const) {
-    const published = compose(['port', service, inside]).trim();
+    const published = asked(() => compose(['port', service, inside]));
     if (published !== `127.0.0.1:${port}`) {
       throw new DemoError(`${service} bu projede 127.0.0.1:${port} üzerinde değil`);
     }
@@ -139,6 +170,23 @@ const run = (script: string) => {
 };
 
 // -------------------------------------------------------------------------------------------------
+// What an answer means
+
+const OK = '200 (kabul edildi)';
+const MEANINGS: Readonly<Record<string, string>> = {
+  FORBIDDEN: 'izin yok',
+  NOT_FOUND: 'böyle bir kayıt yok',
+  UNAUTHENTICATED: 'oturum yok',
+};
+
+function outcome({ status, code }: { status: number; code: string | undefined }): string {
+  if (status === 200) return OK;
+  return `${String(status)} (${MEANINGS[code ?? ''] ?? code ?? 'bilinmeyen'})`;
+}
+const NOT_FOUND = outcome({ status: 404, code: 'NOT_FOUND' });
+const FORBIDDEN = outcome({ status: 403, code: 'FORBIDDEN' });
+
+// -------------------------------------------------------------------------------------------------
 // The client
 
 const ORIGIN = 'http://localhost:3000';
@@ -180,12 +228,12 @@ interface Node {
   version: number;
 }
 
-async function signIn(email: string): Promise<{ as: Client; session: Session }> {
+async function signIn(email: string, who: string): Promise<{ as: Client; session: Session }> {
   const file = secretFile('fixture-users.json');
   const passwords = JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>;
   const as = client();
   const reply = await as('POST', '/api/v1/session', { email, password: passwords[email] });
-  check(`${email} giriş yapar`, 200, reply.status);
+  check(`${who} (${email}) giriş yapar`, OK, outcome(reply));
   return { as, session: reply.json as unknown as Session };
 }
 
@@ -193,16 +241,27 @@ async function choose(as: Client, session: Session, slug: string): Promise<strin
   const membership = session.memberships.find(({ tenant }) => tenant.slug === slug);
   if (!membership) throw new DemoError(`${slug} üyeliği yok`);
   const reply = await as('PUT', '/api/v1/session/active-tenant', { membershipId: membership.id });
-  check(`aktif tenant ${slug} seçilir`, 200, reply.status);
+  check(`${membership.tenant.name} şirketinde çalışmayı seçer`, OK, outcome(reply));
   return membership.id;
 }
 
 const tree = async (as: Client): Promise<Node[]> =>
   (await as('GET', '/api/v1/organization/tree')).json['nodes'] as Node[];
 
+const KINDS: Readonly<Record<string, string>> = {
+  legal_entity: 'tüzel kişi',
+  branch: 'şube',
+  department: 'departman',
+  team: 'ekip',
+};
+
+/** The end of an id: enough to see that two nodes of one name are two records. */
+const short = (id: string) => `…${id.slice(-6)}`;
+
 function printTree(nodes: readonly Node[], parent: string | null = null, depth = 2): void {
   for (const node of nodes.filter(({ parentId }) => parentId === parent)) {
-    say(`${'  '.repeat(depth)}- ${node.name} (${node.type})`);
+    const kind = KINDS[node.type] ?? node.type;
+    say(`${'  '.repeat(depth)}- ${node.name} (${kind}, kayıt ${short(node.id)})`);
     printTree(nodes, node.id, depth + 1);
   }
 }
@@ -227,14 +286,25 @@ async function startDemoWorker(): Promise<ChildProcess> {
     },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
-  await new Promise<void>((ready, failed) => {
-    child.stdout.once('data', () => {
-      ready();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await new Promise<void>((ready, failed) => {
+      child.stdout.once('data', () => {
+        ready();
+      });
+      child.once('exit', () => {
+        failed(new DemoError('worker başlamadı'));
+      });
+      timer = setTimeout(() => {
+        failed(new DemoError('worker 30 saniyede hazır olmadı'));
+      }, 30_000);
     });
-    child.once('exit', () => {
-      failed(new DemoError('worker başlamadı'));
-    });
-  });
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   return child;
 }
 
@@ -248,6 +318,9 @@ async function jobs(count: number): Promise<string[]> {
     await new Promise((wake) => setTimeout(wake, 500));
   }
 }
+
+const done = (states: readonly string[]) =>
+  `${String(states.filter((state) => state === 'completed').length)} / ${String(states.length)}`;
 
 // -------------------------------------------------------------------------------------------------
 
@@ -306,100 +379,119 @@ async function demonstrate(): Promise<void> {
 
   let worker: ChildProcess | undefined;
   try {
-    step('1. İki tenantın birer kullanıcısı: kişi, aktif tenant, organizasyon ağacı');
+    step('1. İki şirket, iki yönetici: kim giriş yaptı, hangi şirkette, ne görüyor');
+    say('  Acme ve Borea iki ayrı müşteri şirket (ikisi de sentetik). İki ağaçta düğüm ADLARI');
+    say('  bilerek aynıdır; kayıtlar farklıdır: her satırın sonundaki kayıt numarasına bakın.');
     const people = [];
     for (const slug of ['acme-demo', 'borea-demo']) {
-      const { as, session } = await signIn(`manager@${slug}.example`);
+      const { as, session } = await signIn(`manager@${slug}.example`, 'yönetici');
       await choose(as, session, slug);
       const view = (await as('GET', '/api/v1/session')).json as unknown as Session;
       const active = view.memberships.find(({ id }) => id === view.activeMembershipId);
-      const tenant = (await as('GET', '/api/v1/tenant')).json;
-      say(`  kişi: ${view.person.displayName}; aktif tenant: ${String(tenant['name'])}`);
-      check('aktif tenant seçilen tenanttır', slug, active?.tenant.slug);
+      const company = String((await as('GET', '/api/v1/tenant')).json['name']);
+      check('oturumun çalıştığı şirket, seçilen şirkettir', slug, active?.tenant.slug);
       const nodes = await tree(as);
+      say(`  ${view.person.displayName}, ${company} organizasyon ağacı:`);
       printTree(nodes);
-      people.push({ as, nodes });
+      people.push({ as, nodes, company });
     }
     const [a, b] = people;
     if (!a || !b) throw new DemoError('iki kullanıcı yok');
     const ids = (nodes: readonly Node[]) => new Set(nodes.map(({ id }) => id));
-    const shared = [...ids(a.nodes)].filter((id) => ids(b.nodes).has(id));
-    check('iki ağaçta ortak düğüm yok', 0, shared.length);
+    const common = [...ids(a.nodes)].filter((id) => ids(b.nodes).has(id));
+    check('iki ağaçta ortak olan kayıt sayısı', 0, common.length);
 
-    step("2. A'nın oturumuyla B'nin düğümü istenir");
+    step(`2. ${a.company} yöneticisi, ${b.company} şirketinin bir ekibini değiştirmeye çalışır`);
     const theirs = named(b.nodes, 'Cedar Ekibi');
     const rename = (id: string) =>
       a.as('PATCH', `/api/v1/organization/nodes/${id}`, { expectedVersion: 1, name: 'Ele geçti' });
-    const foreign = await rename(theirs.id);
-    check('B düğümünü değiştirme', [404, 'NOT_FOUND'], [foreign.status, foreign.code]);
-    const unknown = await rename(newId());
     check(
-      'hiç olmayan kimlik aynı cevabı alır',
-      [404, 'NOT_FOUND'],
-      [unknown.status, unknown.code],
+      `Acme oturumu, Borea'nın "${theirs.name}" kaydının (${short(theirs.id)}) adını değiştirmek ister`,
+      NOT_FOUND,
+      outcome(await rename(theirs.id)),
+    );
+    check(
+      'hiçbir yerde olmayan bir numara aynı cevabı alır (cevap, kaydın var olduğunu söylemez)',
+      NOT_FOUND,
+      outcome(await rename(newId())),
     );
     const after = named(await tree(b.as), 'Cedar Ekibi');
-    check("B'nin düğümü değişmedi (ad, sürüm)", [theirs.name, 1], [after.name, after.version]);
-    const own = await rename(named(a.nodes, 'Atlas Ekibi').id);
-    check('kontrol: A kendi düğümünü aynı istekle değiştirir', 200, own.status);
+    check(
+      'Borea kendi ekibine bakar: adı ve değişiklik sayacı (1 = hiç değişmemiş)',
+      [theirs.name, 1],
+      [after.name, after.version],
+    );
+    const own = named(a.nodes, 'Atlas Ekibi');
+    check(
+      `karşılaştırma: Acme aynı isteği kendi "${own.name}" kaydı için yapar`,
+      OK,
+      outcome(await rename(own.id)),
+    );
 
-    step('3. İki üyeliği olan kişi tenant değiştirir');
-    const both = await signIn('shared@example.org');
-    check('üyelik sayısı', 2, both.session.memberships.length);
+    step('3. İki şirkette de üye olan bir kişi, şirket değiştirir');
+    const both = await signIn('shared@example.org', 'iki üyelikli kişi');
+    check('kişinin üye olduğu şirket sayısı', 2, both.session.memberships.length);
     let membershipId = '';
-    for (const [slug, mine] of [
+    for (const [slug, side] of [
       ['acme-demo', a],
       ['borea-demo', b],
     ] as const) {
       membershipId = await choose(both.as, both.session, slug);
-      const seen = ids(await tree(both.as));
+      const seen = [...ids(await tree(both.as))];
+      const belong = ids(side.nodes);
       check(
-        `ağaç yalnız ${slug} düğümleri`,
-        [true, mine.nodes.length],
-        [mine.nodes.every(({ id }) => seen.has(id)), seen.size],
+        `gördüğü ${String(side.nodes.length)} düğümün kaçı ${side.company} kaydı`,
+        `${String(side.nodes.length)} / ${String(side.nodes.length)}`,
+        `${String(seen.filter((id) => belong.has(id)).length)} / ${String(seen.length)}`,
       );
     }
 
-    step('4. Üyelik pasife alınır, aynı cookie ile istek tekrarlanır');
-    check('önce', 200, (await both.as('GET', '/api/v1/tenant')).status);
+    step('4. Bu kişinin Borea üyeliği pasife alınır; aynı oturumla aynı istek tekrarlanır');
+    const myCompany = () => both.as('GET', '/api/v1/tenant');
+    check('önce: "çalıştığım şirketin bilgisi" isteği', OK, outcome(await myCompany()));
     // No route does this yet: the administrator does it in the database.
     sql(`UPDATE app.membership SET status = 'inactive', version = version + 1
          WHERE id = '${z.uuid().parse(membershipId)}'`);
-    say('  (borea-demo üyeliği veritabanında pasife alındı; henüz bunu yapan bir route yok)');
-    const refused = await both.as('GET', '/api/v1/tenant');
-    check('sonra', [403, 'FORBIDDEN'], [refused.status, refused.code]);
+    say('  (üyelik veritabanında pasife alındı: bunu yapan bir ekran veya API henüz yok)');
+    check('sonra: aynı istek, aynı oturum', FORBIDDEN, outcome(await myCompany()));
 
-    step('5. Bir olay yayınlanır, worker işler, aynı olay yeniden teslim edilir');
+    step('5. Bir olay yayınlanır, arka plan süreci işler; aynı olay ikinci kez gelir');
+    say(`  Olayın etkisi: ${a.company} "Destek" departmanına "${EFFECT} …" adlı yeni bir ekip`);
+    say(
+      '  eklenmesi. "Etki sayısı" bu addaki ekiplerin sayısıdır; 2 olsaydı iş iki kez yapılmıştı.',
+    );
     worker = await startDemoWorker();
     const parentId = named(a.nodes, 'Destek').id;
     const published = await a.as('POST', '/api/v1/demo/effects', { parentId });
-    check('olay yayınlandı', 200, published.status);
+    check('olay yayınlanır', OK, outcome(published));
     const effects = async () => (await tree(a.as)).filter((n) => n.name.startsWith(EFFECT)).length;
-    check('worker işi tamamlar', ['completed'], await jobs(1));
+    check('arka plan işi tamamlanan teslim sayısı', '1 / 1', done(await jobs(1)));
     check('etki sayısı', 1, await effects());
     // The same job data, so the same event id, put on the queue again.
     sql(`INSERT INTO pgboss.job (name, data, retry_limit, retry_delay, dead_letter)
          SELECT q.name, j.data, q.retry_limit, q.retry_delay, q.dead_letter
          FROM pgboss.job j JOIN pgboss.queue q ON q.name = j.name WHERE j.name = '${CONSUMER}'`);
-    check('ikinci teslim de tamamlanır', ['completed', 'completed'], await jobs(2));
+    say('  (aynı olay kuyruğa bir kez daha konur)');
+    check('arka plan işi tamamlanan teslim sayısı', '2 / 2', done(await jobs(2)));
     check('etki sayısı hâlâ', 1, await effects());
 
-    step('6. app_runtime rolüyle audit olayı silinmeye çalışılır');
+    step('6. Uygulamanın veritabanı kullanıcısı (app_runtime) denetim kaydını silmeye çalışır');
+    say('  Denetim (audit) kaydı "kim, ne zaman, ne yaptı" listesidir; silinememelidir.');
     const [acme] = sql("SELECT id FROM app.tenant WHERE slug = 'acme-demo'").split('\n');
-    const count = () => sql('SELECT count(*) FROM app.audit_event');
+    const count = () => Number(sql('SELECT count(*) FROM app.audit_event'));
     const before = count();
     const attempt = sqlAs(
       'app_runtime',
       `BEGIN; SET LOCAL app.tenant_id = '${z.uuid().parse(acme)}';
        SELECT count(*) FROM app.audit_event; DELETE FROM app.audit_event;`,
     );
-    check('rol kendi tenantının olaylarını görür', true, Number(attempt.out) > 0);
+    check('bu kullanıcı Acme kayıtlarını okuyabiliyor', true, Number(attempt.out) > 0);
     check(
-      'silme reddedilir',
+      'silme komutu veritabanınca reddedilir',
       'ERROR:  permission denied for table audit_event',
       attempt.error.split('\n')[0],
     );
-    check('olay sayısı değişmedi', before, count());
+    check('bütün kayıtların sayısı (önceki ile aynı)', before, count());
 
     say();
     say('Demo A1 tamamlandı: bütün adımlar beklendiği gibi.');

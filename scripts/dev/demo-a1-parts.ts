@@ -2,9 +2,7 @@
  * What `pnpm demo:a1` adds to the server, and nothing ships: one event, its consumer and the queue
  * it needs. The event is published by a route of the demonstration and acted on by its own worker.
  */
-// The scripts have no `node_modules` of their own: zod is the server's, by the entry whose types
-// (`index.d.cts`) are the ones that the packages are checked against.
-import { z } from '../../apps/server/node_modules/zod/index.cjs';
+import { z } from 'zod';
 import { defineEvent, newId } from '../../packages/contracts/src/index.ts';
 import { defineConsumer } from '../../packages/events/src/index.ts';
 import { createNode } from '../../packages/organization/src/index.ts';

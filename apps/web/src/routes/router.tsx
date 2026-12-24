@@ -20,9 +20,11 @@ import { redirectFor } from './redirect.ts';
 function Root() {
   const { session } = useStoreState();
   const router = useRouter();
-  const location = useRouterState({ select: (state) => state.location });
-  const { redirect } = location.search as { redirect?: unknown };
-  const target = redirectFor(session, location.pathname, redirect);
+  // Decided on the screen that would be shown. The address moves on before the screen does: judged
+  // by the address, the screen that is being left would be drawn once more.
+  const match = useRouterState({ select: (state) => state.matches.at(-1) });
+  const { redirect } = (match?.search ?? {}) as { redirect?: unknown };
+  const target = match ? redirectFor(session, match.pathname, redirect) : undefined;
 
   useLayoutEffect(() => {
     if (target !== undefined) router.history.replace(target);

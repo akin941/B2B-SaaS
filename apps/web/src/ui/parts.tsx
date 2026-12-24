@@ -1,5 +1,5 @@
 /** The small pieces that several screens share. */
-import { useRouterState } from '@tanstack/react-router';
+import { useMatch } from '@tanstack/react-router';
 import { useEffect, useRef, type ReactNode, type Ref } from 'react';
 import { LOCALES } from '../i18n/index.ts';
 import { useApp, useSlow } from './context.tsx';
@@ -11,7 +11,8 @@ import { useApp, useSlow } from './context.tsx';
  */
 export function Heading({ children }: { readonly children: string }) {
   const { shown } = useApp();
-  const path = useRouterState({ select: (state) => state.location.pathname });
+  // The path of the route that draws this heading: it stays with its screen.
+  const path = useMatch({ strict: false, select: (match) => match.pathname });
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     // The title names the screen and nothing about the person or the tenant.

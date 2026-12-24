@@ -2,6 +2,7 @@ import type { MembershipId } from '@aibos/contracts';
 import { Link, useRouter, useRouterState } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { HOME, safeRedirect } from '../routes/redirect.ts';
+import type { Failure } from '../state/store.ts';
 import { useAnnounce, useApp, useSlow, useStoreState } from './context.tsx';
 import { Heading, Notice, Standalone } from './parts.tsx';
 
@@ -14,8 +15,11 @@ export function SelectTenantScreen() {
   });
   const { session, pending, failure } = useStoreState();
   const [chosen, setChosen] = useState<MembershipId | null>(null);
-  const [check, setCheck] = useState<'none' | 'busy' | 'still'>('none');
-  const [refusals, setRefusals] = useState(0);
+  /** A check that got no answer is kept here: nothing was changed, so the store has no failure. */
+  const [check, setCheck] = useState<'none' | 'busy' | 'still' | Failure>('none');
+  const problem = failure ?? (typeof check === 'object' ? check : null);
+  /** What was there when the screen opened is not of this screen: the store drops it at once. */
+  const seen = useRef(problem);
   const notice = useRef<HTMLDivElement>(null);
   const switching = pending === 'select';
   const slow = useSlow(switching);
@@ -35,9 +39,11 @@ export function SelectTenantScreen() {
     // The list as it is now, not as it was at the sign-in.
     void store.revalidate();
   }, [store]);
+  // Whatever failed, a switch, a sign-out or a check, the focus goes to the notice and reads it.
   useEffect(() => {
-    if (refusals > 0) notice.current?.focus();
-  }, [refusals]);
+    if (problem && problem !== seen.current) notice.current?.focus();
+    seen.current = problem;
+  }, [problem]);
 
   if (session.kind !== 'signed-in') return null;
   const { memberships, activeMembershipId, person } = session.view;
@@ -49,7 +55,6 @@ export function SelectTenantScreen() {
       setChosen(membershipId);
       if (!(await store.selectTenant(membershipId))) {
         setChosen(null);
-        setRefusals((count) => count + 1);
         return;
       }
     }
@@ -60,8 +65,8 @@ export function SelectTenantScreen() {
     if (check === 'busy') return;
     setCheck('busy');
     const asked = await store.revalidate();
-    setCheck(asked === 'answered' ? 'still' : 'none');
-    if (typeof asked !== 'string') setRefusals((count) => count + 1);
+    if (typeof asked === 'object') setCheck(asked);
+    else setCheck(asked === 'answered' ? 'still' : 'none');
   };
 
   const signOut = (
@@ -84,9 +89,9 @@ export function SelectTenantScreen() {
       <Standalone>
         <Heading>{t('tenant.noneTitle')}</Heading>
         <p className="lead">{t('tenant.none')}</p>
-        {failure ? (
+        {problem ? (
           <Notice kind="error" ref={notice}>
-            <p>{translator.failure(failure)}</p>
+            <p>{translator.failure(problem)}</p>
           </Notice>
         ) : check === 'still' ? (
           <Notice kind="info">

@@ -193,6 +193,8 @@ test('with many tenants the ways out come first and progress shows in the card',
   await (await puts.next()).fulfill(failure);
   await expect(notice(page)).toBeFocused();
   await expect(notice(page)).toBeInViewport();
+  // The session is still being asked for after the refusal: that answer is not this test's matter.
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
 test('checking again for a workspace says what came of it', async ({ page }) => {
@@ -206,4 +208,73 @@ test('checking again for a workspace says what came of it', async ({ page }) => 
   await expect(page.getByRole('main').getByText(t('tenant.stillNone'))).toBeVisible();
   await expect(live(page)).toHaveText(t('tenant.stillNone'));
   await expect(button(page, t('tenant.checkAgain'))).toBeFocused();
+});
+
+async function signInWithoutWorkspace(page: Page): Promise<void> {
+  await page.goto('/sign-in');
+  await tabTo(page, page.getByLabel(t('signIn.email')));
+  await page.keyboard.type('unaffiliated@example.org');
+  await tabTo(page, page.getByLabel(t('signIn.password'), { exact: true }));
+  await page.keyboard.insertText(passwordOf('unaffiliated@example.org'));
+  await page.keyboard.press('Enter');
+  await expect(button(page, t('tenant.checkAgain'))).toBeVisible();
+}
+
+/** Aborts the sign-out: the server never confirms it. */
+const failSignOut = (page: Page) =>
+  page.route('**/api/v1/session', (route) =>
+    route.request().method() === 'DELETE' ? route.abort() : route.fallback(),
+  );
+
+test('a failed sign-out on the switcher and without a workspace is read out', async ({ page }) => {
+  await signInAndChoose(page);
+  await operate(page, page.getByRole('link', { name: t('shell.switchWorkspaceLabel') }));
+  await failSignOut(page);
+  await operate(page, button(page, t('common.signOut')));
+  await expect(notice(page)).toBeFocused();
+  await expect(notice(page)).toContainText(t('error.network'));
+
+  await page.context().clearCookies();
+  await page.unroute('**/api/v1/session');
+  await signInWithoutWorkspace(page);
+  await failSignOut(page);
+  await operate(page, button(page, t('common.signOut')));
+  await expect(notice(page)).toBeFocused();
+  await expect(notice(page)).toContainText(t('error.network'));
+});
+
+test('a failed check for a workspace says that it failed', async ({ page }) => {
+  await signInWithoutWorkspace(page);
+  await page.route('**/api/v1/session', (route) => route.abort());
+  await operate(page, button(page, t('tenant.checkAgain')));
+  await expect(notice(page)).toBeFocused();
+  await expect(notice(page)).toContainText(t('error.network'));
+  await expectSound(page);
+});
+
+test('leaving the switcher during a switch that succeeds keeps the focus', async ({ page }) => {
+  await signInAndChoose(page);
+  await operate(page, page.getByRole('link', { name: t('shell.switchWorkspaceLabel') }));
+  const puts = await hold(page, '**/api/v1/session/active-tenant', 'PUT');
+  await operate(page, page.getByRole('button', { name: SECOND }));
+  const route = await puts.next();
+  await operate(page, page.getByRole('link', { name: t('tenant.back') }));
+  await expect(heading(page)).toBeFocused();
+  await route.continue();
+  await expect(page.getByRole('definition').first()).toHaveText('Borea Demo Danışmanlık');
+  await expect(heading(page)).toBeFocused();
+});
+
+test('a focused notice that the window clears leaves the focus at the heading', async ({
+  page,
+}) => {
+  await signInAndChoose(page);
+  await operate(page, page.getByRole('link', { name: t('shell.switchWorkspaceLabel') }));
+  await page.route('**/api/v1/session/active-tenant', (route) => route.fulfill(failure));
+  await operate(page, page.getByRole('button', { name: SECOND }));
+  await expect(notice(page)).toBeFocused();
+  // Back at the window: the session is asked for, answered, and the notice goes.
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  await expect(notice(page)).toHaveCount(0);
+  await expect(heading(page)).toBeFocused();
 });

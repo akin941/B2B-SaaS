@@ -1,6 +1,6 @@
 /** Header, navigation and content of every screen of a signed-in person with a tenant. */
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { NAVIGATION } from '../navigation.ts';
 import { activeMembership } from '../state/store.ts';
 import { useAnnounce, useApp, useOnline, useStoreState } from './context.tsx';
@@ -18,8 +18,17 @@ export function Shell() {
   useEffect(() => {
     store.clearFailure();
   }, [path, store]);
+  // A switch that succeeds after the person left the switcher draws `main` anew, and with it goes
+  // the heading that had the focus.
+  const epoch = session.kind === 'signed-in' ? session.epoch : 0;
+  const drawn = useRef(epoch);
+  useEffect(() => {
+    if (drawn.current === epoch) return;
+    drawn.current = epoch;
+    if (document.activeElement === document.body) document.querySelector('h1')?.focus();
+  }, [epoch]);
   if (session.kind !== 'signed-in') return null;
-  const { view, epoch } = session;
+  const { view } = session;
   const membership = activeMembership(view);
   if (!membership) return null;
 

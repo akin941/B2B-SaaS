@@ -1,6 +1,6 @@
 /** The small pieces that several screens share. */
 import { useMatch } from '@tanstack/react-router';
-import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react';
 import { LOCALES } from '../i18n/index.ts';
 import { useAnnounce, useApp, useSlow } from './context.tsx';
 
@@ -88,6 +88,15 @@ export function Notice({
   readonly alert?: boolean;
 }) {
   const text = useId();
+  // A notice can go while it has the focus, when the window is back and the session answers. The
+  // focus goes to the heading then, not to nothing. Before the box is removed, so it can be asked.
+  useLayoutEffect(
+    () => () => {
+      const box = document.getElementById(text)?.parentElement;
+      if (box && box === document.activeElement) document.querySelector('h1')?.focus();
+    },
+    [text],
+  );
   return (
     <div
       className={`notice notice-${kind}`}

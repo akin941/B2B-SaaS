@@ -41,6 +41,8 @@ export const allowAll: PolicyPort = {
 
 export interface ServedApi {
   readonly inject: Inject;
+  /** What the server mounts. */
+  readonly routes: readonly RouteDefinition[];
   close(): Promise<void>;
 }
 
@@ -173,6 +175,7 @@ export async function createRouteWorld(): Promise<RouteWorld> {
       ports: () => ({ policy: allowAll }),
     });
     const served: ServedApi = {
+      routes: api.routes,
       inject: async ({ method, url, headers, body }) => {
         const reply = await fetch(`http://127.0.0.1:${String(api.port)}${url}`, {
           method,
@@ -196,7 +199,7 @@ export async function createRouteWorld(): Promise<RouteWorld> {
 
   // Signing in and out as a client does.
   const main = await serve();
-  const signIn = async (email: string, password: Secret, key: TenantKey): Promise<string> => {
+  const signIn = async (email: string, password: Secret, membershipId: string): Promise<string> => {
     const post = await main.inject({
       method: 'POST',
       url: '/api/v1/session',
@@ -204,24 +207,38 @@ export async function createRouteWorld(): Promise<RouteWorld> {
       body: JSON.stringify({ email, password: password.reveal() }),
     });
     const cookie = post.headers['set-cookie']?.split(';')[0];
-    if (post.status !== 200 || !cookie) throw new Error(`sign-in failed for ${key}`);
+    if (post.status !== 200 || !cookie) throw new Error(`sign-in failed for ${email}`);
     const chosen = await main.inject({
       method: 'PUT',
       url: '/api/v1/session/active-tenant',
       headers: { origin: ORIGIN, cookie, 'content-type': 'application/json' },
-      body: JSON.stringify({ membershipId: memberOf(key).member.id }),
+      body: JSON.stringify({ membershipId }),
     });
-    if (chosen.status !== 200) throw new Error(`choosing the tenant failed for ${key}`);
+    if (chosen.status !== 200) throw new Error(`choosing the tenant failed for ${email}`);
     return cookie;
   };
-  const tenantOf = async (key: TenantKey): Promise<LeakTenant> => {
-    const { userId } = memberOf(key).member;
+  /** A password for a person of the fixture, and their address. */
+  const withPassword = async (userId: string) => {
     const user = fixture.users.find(({ id }) => id === userId);
     if (!user) throw new Error('no such person');
     const password = new Secret(randomBytes(18).toString('base64url'));
     await finishUser({ db: authDb, auth }, UserId.parse(userId), password);
-    const cookie = await signIn(user.email, password, key);
-    const ended = await signIn(user.email, password, key);
+    return { email: user.email, password };
+  };
+  // A member of both tenants: a session of theirs works in one of them at a time.
+  const dualId = fixture.memberships.find(
+    (m) => m.tenantId === tenantId(KEYS[0]) && activeOf(KEYS[1]).some((o) => o.userId === m.userId),
+  )?.userId;
+  if (!dualId) throw new Error('no member of both tenants');
+  const dual = await withPassword(dualId);
+  const tenantOf = async (key: TenantKey): Promise<LeakTenant> => {
+    const { id, userId } = memberOf(key).member;
+    const { email, password } = await withPassword(userId);
+    const cookie = await signIn(email, password, id);
+    const ended = await signIn(email, password, id);
+    const membership = activeOf(key).find((m) => m.userId === dualId);
+    if (!membership) throw new Error(`the member of both tenants is not one of ${key}`);
+    const both = await signIn(dual.email, dual.password, membership.id);
     const signedOut = { origin: ORIGIN, cookie: ended };
     // Proof that the session was good before it was ended.
     const read = () => main.inject({ method: 'GET', url: '/api/v1/tenant', headers: signedOut });
@@ -233,6 +250,7 @@ export async function createRouteWorld(): Promise<RouteWorld> {
       tenantId: tenantId(key),
       headers: { origin: ORIGIN, cookie },
       signedOutHeaders: signedOut,
+      dualHeaders: { origin: ORIGIN, cookie: both },
     };
   };
   const tenants = [await tenantOf(KEYS[0]), await tenantOf(KEYS[1])] as const;

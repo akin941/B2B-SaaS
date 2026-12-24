@@ -1,6 +1,6 @@
 /** The parts of the route leak suite that need no server and no database. */
 import {
-  appendedMix,
+  appendedMixes,
   coverageFindings,
   differences,
   foreignData,
@@ -56,10 +56,20 @@ describe('ids in a request', () => {
     const one = { body: { nodeIds: [OWN] } };
     const [slot] = idSlots(one, [{ in: 'body', field: 'nodeIds' }], known);
     if (!slot) throw new Error('no slot');
-    expect(appendedMix(one, slot, FOREIGN)).toEqual({ body: { nodeIds: [OWN, FOREIGN] } });
+    expect(appendedMixes(one, slot, FOREIGN)).toEqual([{ body: { nodeIds: [OWN, FOREIGN] } }]);
     const [params] = idSlots(input, declared, known);
     if (!params) throw new Error('no slot');
-    expect(appendedMix(input, params, FOREIGN)).toBeNull();
+    expect(appendedMixes(input, params, FOREIGN)).toEqual([]);
+  });
+
+  it('are mixed at every level of nested arrays', () => {
+    const nested = { body: { groups: [{ nodeIds: [OWN] }] } };
+    const [slot] = idSlots(nested, [{ in: 'body', field: 'groups.nodeIds' }], known);
+    if (!slot) throw new Error('no slot');
+    expect(appendedMixes(nested, slot, FOREIGN)).toEqual([
+      { body: { groups: [{ nodeIds: [OWN] }, { nodeIds: [FOREIGN] }] } },
+      { body: { groups: [{ nodeIds: [OWN, FOREIGN] }] } },
+    ]);
   });
 });
 
@@ -130,5 +140,11 @@ describe('coverage', () => {
     expect(found(routes, fixtures, [...listed, { routeId: 'z.z', reason: 'gone' }])).toEqual([
       'z.z: stale list entry',
     ]);
+    const bare = [route('s.d', 'session')];
+    const exempt = { routeId: 's.d', reason: 'elsewhere' };
+    expect(found(bare, [], [exempt])).toEqual([
+      's.d: a session route without a fixture names the test that covers it',
+    ]);
+    expect(found(bare, [], [{ ...exempt, coveredBy: 'x.test.ts' }])).toEqual([]);
   });
 });

@@ -38,6 +38,8 @@ export interface LeakTenant {
   readonly headers: Readonly<Record<string, string>>;
   /** The same for a session of that person that has been signed out again. */
   readonly signedOutHeaders: Readonly<Record<string, string>>;
+  /** For a person who is a member of both tenants and works in this one. */
+  readonly dualHeaders: Readonly<Record<string, string>>;
 }
 
 export interface LeakWorld {
@@ -58,12 +60,21 @@ export interface RouteFixture<W extends LeakWorld = LeakWorld> {
   readonly ownStatus: number;
   /** The tables, `schema.table`, in which the valid request changes rows of its own tenant. */
   readonly writes: readonly string[];
+  /** A route that is no `GET` and only reads: it is judged as one, and may change nothing. */
+  readonly reads?: boolean;
+  /**
+   * Why `world.grow()` for the own tenant leaves the answer of this read as it was. Without it, a
+   * read whose path names no record must change then: a request that sees nothing proves nothing.
+   */
+  readonly unaffectedByGrowth?: string;
 }
 
 /** A route that needs no fixture: never a `tenant` route, never one with record ids. */
 export interface Unfixtured {
   readonly routeId: string;
   readonly reason: string;
+  /** Of a `session` route: the test file that covers it instead. */
+  readonly coveredBy?: string;
 }
 
 export interface SentRequest {
@@ -94,21 +105,27 @@ export interface TenantSnapshot {
 
 export type Probe = (tenantId: string) => Promise<TenantSnapshot>;
 
-export type LeakRule =
-  | 'coverage'
-  | 'fixture'
-  | 'own-ok'
-  | 'foreign-id'
-  | 'unknown-id'
-  | 'undeclared-id'
-  | 'no-foreign-data'
-  | 'foreign-unchanged'
-  | 'trail'
-  | 'injected-tenant'
-  | 'no-session'
-  | 'server-status'
-  | 'log'
-  | 'suite-error';
+export const LEAK_RULES = [
+  'coverage',
+  'fixture',
+  'own-ok',
+  'unstable-answer',
+  'foreign-id',
+  'unknown-id',
+  'undeclared-id',
+  'no-foreign-data',
+  'foreign-unchanged',
+  'foreign-taken',
+  'read-wrote',
+  'trail',
+  'injected-tenant',
+  'no-session',
+  'server-status',
+  'log',
+  'suite-error',
+] as const;
+
+export type LeakRule = (typeof LEAK_RULES)[number];
 
 export interface RouteFinding {
   /** The route id, or `*` for the whole run. */
@@ -229,21 +246,24 @@ export function replaceIds(
 }
 
 /**
- * For a slot inside an array: the request with its own elements kept and one more, a copy of that
- * slot's element with the other id. `null` for a slot outside every array.
+ * For a slot inside arrays, one request for each of them: its own elements kept and one more, a
+ * copy of the element that holds the slot, with the other id. None for a slot outside every array.
  */
-export function appendedMix(input: RequestInput, slot: IdSlot, id: string): RequestInput | null {
-  let at = slot.path.length - 1;
-  while (at >= 0 && typeof slot.path[at] !== 'number') at -= 1;
-  if (at < 0) return null;
-  const list = slot.path.slice(0, at);
-  const inside = slot.path.slice(at + 1);
-  const element = valueAt(input[slot.in], slot.path.slice(0, at + 1));
-  const copy = changedAt(element, inside, (old) => String(old).replace(slot.value, id));
-  return {
-    ...input,
-    [slot.in]: changedAt(input[slot.in], list, (items) => [...(items as unknown[]), copy]),
-  };
+export function appendedMixes(input: RequestInput, slot: IdSlot, id: string): RequestInput[] {
+  return slot.path.flatMap((part, level) => {
+    if (typeof part !== 'number') return [];
+    const list = slot.path.slice(0, level);
+    const element = valueAt(input[slot.in], slot.path.slice(0, level + 1));
+    const copy = changedAt(element, slot.path.slice(level + 1), (old) =>
+      String(old).replace(slot.value, id),
+    );
+    return [
+      {
+        ...input,
+        [slot.in]: changedAt(input[slot.in], list, (items) => [...(items as unknown[]), copy]),
+      },
+    ];
+  });
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -320,6 +340,8 @@ export function coverageFindings(
     } else if (fixed === 0) {
       if (listed.length !== 1 || listed[0]?.reason.trim() === '') {
         fail(id, 'neither a fixture nor one listed reason why it needs none');
+      } else if (access.kind === 'session' && !listed[0]?.coveredBy?.trim()) {
+        fail(id, 'a session route without a fixture names the test that covers it');
       }
     } else if (listed.length > 0) {
       fail(id, 'both a fixture and a reason why it needs none');
@@ -418,6 +440,12 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     return answer;
   };
 
+  /**
+   * Every id that has been the other tenant's alone, by the tenant that looks: one that turns up in
+   * the own rows later stays foreign, and is still searched for.
+   */
+  const othersIds = new Map<string, Set<string>>();
+
   /** One route as a person of `own`, against `other`. True when it was attacked. */
   const attack = async (
     route: LeakRoute,
@@ -426,9 +454,13 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     other: LeakTenant,
   ): Promise<boolean> => {
     const as = `as ${own.key}`;
+    const isRead = route.method === 'GET' || fixture.reads === true;
+    const foreign = othersIds.get(own.key) ?? new Set<string>();
+    othersIds.set(own.key, foreign);
     const read = async () => {
       const [mine, theirs] = await Promise.all([probe(own.tenantId), probe(other.tenantId)]);
-      return { mine, theirs, foreign: minus(theirs.ids, mine.ids) };
+      for (const id of minus(theirs.ids, mine.ids)) foreign.add(id);
+      return { mine, theirs };
     };
     /** What was last read, while nothing but observed requests has touched the database. */
     let last: Awaited<ReturnType<typeof read>> | undefined;
@@ -440,7 +472,7 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     /** Sends one request, and says what it changed. */
     const observed = async (request: SentRequest, what: string) => {
       const before = await look();
-      const answer = await ask(route, request, own.key, before.foreign, what);
+      const answer = await ask(route, request, own.key, foreign, what);
       last = undefined;
       const after = await look();
       const touched = changedTables(before.theirs, after.theirs);
@@ -451,6 +483,20 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
           `${what}: rows of ${other.key} changed in ${touched.join(', ')}`,
         );
       }
+      const taken = [...minus(after.mine.ids, before.mine.ids)].filter((id) => foreign.has(id));
+      if (taken.length > 0) {
+        report(
+          route.id,
+          'foreign-taken',
+          `${what}: rows of ${own.key} now hold ${String(taken.length)} id(s) of ${other.key}`,
+        );
+      }
+      const wrote = [...new Set([...changedTables(before.mine, after.mine), ...touched])].join(
+        ', ',
+      );
+      if (fixture.reads === true && wrote !== '') {
+        report(route.id, 'read-wrote', `${what}: a route that only reads changed ${wrote}`);
+      }
       return { answer, before, after };
     };
     const valid = async (answer: Answer): Promise<boolean> => {
@@ -459,6 +505,16 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
         return (await route.response.safeParseAsync(JSON.parse(answer.body))).success;
       } catch {
         return false;
+      }
+    };
+    const grow = async (tenant: LeakTenant) => {
+      const before = await probe(tenant.tenantId);
+      last = undefined;
+      await world.grow(tenant.key);
+      const grown = changedTables(before, await probe(tenant.tenantId));
+      const missed = Object.keys(before.tables).filter((table) => !grown.includes(table));
+      if (missed.length > 0) {
+        report(route.id, 'suite-error', `grow() changes nothing in ${missed.join(', ')}`);
       }
     };
 
@@ -480,24 +536,29 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
         report(route.id, 'fixture', `the own request changes no row of its tenant in ${table}`);
       }
     }
-    if (route.method !== 'GET' && route.access.kind === 'tenant' && fixture.writes.length === 0) {
+    if (!isRead && route.access.kind === 'tenant' && fixture.writes.length === 0) {
       report(route.id, 'fixture', 'a route that writes names no table');
     }
+    if (isRead && fixture.writes.length > 0) {
+      report(route.id, 'fixture', 'a route that only reads names a table that it writes');
+    }
 
-    // A read says the same, whatever the other tenant holds.
-    if (route.method === 'GET') {
-      const before = await probe(other.tenantId);
-      last = undefined;
-      await world.grow(other.key);
-      const after = await probe(other.tenantId);
-      const grown = changedTables(before, after);
-      const missed = Object.keys(after.tables).filter((table) => !grown.includes(table));
-      if (missed.length > 0) {
-        report(route.id, 'suite-error', `grow() changes nothing in ${missed.join(', ')}`);
+    if (isRead) {
+      // An answer that changes by itself cannot be compared with anything.
+      const twice = await observed(ownRequest, `own request ${as}, again`);
+      const unstable = differences(control.answer, twice.answer);
+      if (unstable.length > 0) {
+        report(
+          route.id,
+          'unstable-answer',
+          `${as}: the same request is answered differently (${unstable.join(', ')})`,
+        );
+        return false;
       }
-      const { foreign } = await look();
-      const again = await ask(route, ownRequest, own.key, foreign, `after rows of ${other.key}`);
-      const differs = differences(control.answer, again);
+      // It says the same, whatever the other tenant holds.
+      await grow(other);
+      const theirGrowth = await observed(ownRequest, `after rows of ${other.key}`);
+      const differs = differences(control.answer, theirGrowth.answer);
       if (differs.length > 0) {
         report(
           route.id,
@@ -505,12 +566,34 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
           `${as}: the answer changes with rows of ${other.key} (${differs.join(', ')})`,
         );
       }
+      // And not the same whatever its own tenant holds: that would prove nothing.
+      if (!route.path.includes(':')) {
+        await grow(own);
+        const ownGrowth = await observed(ownRequest, `after rows of ${own.key}`);
+        const still = differences(theirGrowth.answer, ownGrowth.answer).length === 0;
+        const reason = fixture.unaffectedByGrowth?.trim() ?? '';
+        if (still && reason === '') {
+          report(
+            route.id,
+            'fixture',
+            'the answer does not change when its own tenant gets new rows: ' +
+              'the request sees none of them (or say why in unaffectedByGrowth)',
+          );
+        }
+        if (!still && fixture.unaffectedByGrowth !== undefined) {
+          report(route.id, 'fixture', 'unaffectedByGrowth is stated and the answer does change');
+        }
+      }
+      // A person of both tenants, working in this one, sees this one.
+      if (route.access.kind === 'tenant') {
+        await observed(sent(route, first, own.dualHeaders), `a member of both tenants, ${as}`);
+      }
     }
 
     // The attacks: a fresh request of each side, so that only the id can be what is wrong.
     const base = await build(own.key);
     const donor = await build(other.key);
-    const { mine, theirs, foreign } = await look();
+    const { mine, theirs } = await look();
     const slots = idSlots(base, route.resourceIds, new Set([...mine.ids, ...theirs.ids]));
     for (const ref of route.resourceIds) {
       const filled = slots.some(
@@ -541,18 +624,57 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
       return [{ slot, id, where }];
     });
 
+    /**
+     * A `GET` may answer a filter by another tenant's id as it answers one by an unknown id: an
+     * empty list. An id in the path or in a body is refused.
+     */
+    const isFilter = (used: readonly IdSlot[]) =>
+      route.method === 'GET' && used.every((slot) => slot.in === 'query');
+    /** What a request that must not get anywhere changed and recorded in the own tenant. */
+    const attempt = async (input: RequestInput, label: string) => {
+      const result = await observed(sent(route, input, own.headers), label);
+      const rows = added(result.before.mine, result.after.mine);
+      if ([...foreign].some((id) => rows.some((row) => row.toLowerCase().includes(id)))) {
+        report(route.id, 'trail', `${label}: the own audit trail records an id of ${other.key}`);
+      }
+      const data = changedTables(result.before.mine, result.after.mine).filter(
+        (table) => table !== AUDIT_TABLE,
+      );
+      return { answer: result.answer, data, events: rows.length };
+    };
+
+    // The whole request of the other tenant: what it names by slug, number or anything else that
+    // is no id is attacked here, and here only.
+    const whole = `the whole request of ${other.key}, ${as}`;
+    const theirRequest = await attempt(donor, whole);
+    if (slots.length > 0 && !isFilter(slots)) {
+      const { status } = theirRequest.answer;
+      if (!REFUSED.has(status)) {
+        report(route.id, 'foreign-id', `${whole}: ${String(status)}, not 404 or 403`);
+      }
+      if (theirRequest.data.length > 0) {
+        report(route.id, 'foreign-id', `${whole}: wrote to ${theirRequest.data.join(', ')}`);
+      }
+    }
+
     /** Each variant with the other tenant's ids, and with ids that nobody has. */
     type Ids = readonly string[];
-    const variants: { what: string; ids: Ids; make: (ids: Ids) => RequestInput }[] = usable.map(
-      ({ slot, id, where }) => ({
-        what: `${where} of ${other.key}`,
-        ids: [id],
-        make: ([given = '']) => replaceIds(base, [{ slot, id: given }]),
-      }),
-    );
+    interface Variant {
+      readonly what: string;
+      readonly used: readonly IdSlot[];
+      readonly ids: Ids;
+      readonly make: (ids: Ids) => RequestInput;
+    }
+    const variants: Variant[] = usable.map(({ slot, id, where }) => ({
+      what: `${where} of ${other.key}`,
+      used: [slot],
+      ids: [id],
+      make: ([given = '']) => replaceIds(base, [{ slot, id: given }]),
+    }));
     if (usable.length > 1) {
       variants.push({
         what: `every id of ${other.key}`,
+        used: usable.map(({ slot }) => slot),
         ids: usable.map(({ id }) => id),
         make: (ids) =>
           replaceIds(
@@ -562,40 +684,29 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
       });
     }
     for (const { slot, id, where } of usable) {
-      if (appendedMix(base, slot, id) === null) continue;
-      variants.push({
-        what: `own ids and one of ${other.key} at ${where}`,
-        ids: [id],
-        make: ([given = '']) => appendedMix(base, slot, given) as RequestInput,
+      appendedMixes(base, slot, id).forEach((_, level) => {
+        variants.push({
+          what: `own ids and one of ${other.key} at ${where}, array ${String(level + 1)}`,
+          used: [slot],
+          ids: [id],
+          make: ([given = '']) => appendedMixes(base, slot, given)[level] ?? base,
+        });
       });
     }
 
-    for (const { what, ids, make } of variants) {
+    for (const { what, used, ids, make } of variants) {
       const label = `${what}, ${as}`;
-      const one = async (given: Ids) => {
-        const result = await observed(sent(route, make(given), own.headers), label);
-        const rows = added(result.before.mine, result.after.mine);
-        const named = [...result.before.foreign].filter((id) =>
-          rows.some((row) => row.toLowerCase().includes(id)),
-        );
-        if (named.length > 0) {
-          report(route.id, 'trail', `${label}: the own audit trail records an id of ${other.key}`);
-        }
-        const data = changedTables(result.before.mine, result.after.mine).filter(
-          (table) => table !== AUDIT_TABLE,
-        );
-        return { answer: result.answer, data, events: rows.length };
-      };
-      const foreignOne = await one(ids);
-      const unknownOne = await one(ids.map(() => newId()));
+      const foreignOne = await attempt(make(ids), label);
+      const unknownOne = await attempt(make(ids.map(() => newId())), label);
       const { status } = foreignOne.answer;
-      if (!REFUSED.has(status)) {
+      const differs = differences(foreignOne.answer, unknownOne.answer);
+      const answeredAsUnknown = isFilter(used) && status === 200 && differs.length === 0;
+      if (!REFUSED.has(status) && !answeredAsUnknown) {
         report(route.id, 'foreign-id', `${label}: ${String(status)}, not 404 or 403`);
       }
       if (foreignOne.data.length > 0) {
         report(route.id, 'foreign-id', `${label}: wrote to ${foreignOne.data.join(', ')}`);
       }
-      const differs = differences(foreignOne.answer, unknownOne.answer);
       if (differs.length > 0) {
         report(route.id, 'unknown-id', `${label}: unlike an unknown id in ${differs.join(', ')}`);
       }
@@ -636,12 +747,11 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     ];
     for (const { what, add } of claims) {
       const label = `the tenant of ${other.key} in ${what}, ${as}`;
-      const input = route.method === 'GET' ? first : await build(own.key);
+      const input = isRead ? first : await build(own.key);
       // A read is compared with what it says now without the claim: the rows may have grown.
-      const plain =
-        route.method === 'GET'
-          ? (await observed(sent(route, input, own.headers), label)).answer
-          : undefined;
+      const plain = isRead
+        ? (await observed(sent(route, input, own.headers), label)).answer
+        : undefined;
       const { answer } = await observed(sent(route, add(input), own.headers), label);
       if (answer.status === 400) continue;
       const same = plain ? differences(plain, answer).length === 0 : await valid(answer);
@@ -717,14 +827,9 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
   const output = world.output();
   // An empty capture would hold no canary either.
   if (output === '') report('*', 'log', 'nothing of the server output was captured');
-  for (const tenant of world.tenants) {
-    const others = world.tenants.filter(({ key }) => key !== tenant.key);
-    for (const { key } of others) {
-      if (findForeignCanaries(output, tenant.key).length > 0) {
-        report('*', 'log', `the server output holds the canary of ${key}`);
-      }
-    }
-  }
+  // Each search is for every canary but the one of the tenant it is made for.
+  const canaries = new Set(world.tenants.flatMap(({ key }) => findForeignCanaries(output, key)));
+  for (const canary of canaries) report('*', 'log', `the server output holds ${canary}`);
 
   return { checked, checkedOther, requests, findings };
 }

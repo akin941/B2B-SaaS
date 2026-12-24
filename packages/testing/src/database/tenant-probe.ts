@@ -54,17 +54,27 @@ export function tenantProbe(db: Db): Probe {
       requestId: newId(),
     });
     return db.withTenantTx(context, async (tx) => {
+      const listedTables = await (listed ??= tablesOf(tx));
+      // One statement for all of them: the suite reads a tenant hundreds of times.
+      // `xmin` changes with every write of a row, one that is undone again included.
+      const { rows } = await sql<{ source: string; row: string; version: string }>`
+        ${sql.join(
+          listedTables.map(
+            ({ table, column }) => sql`
+              SELECT ${table}::text AS source, to_jsonb(t)::text AS row, t.xmin::text AS version
+              FROM ${sql.table(table)} AS t WHERE ${sql.ref(`t.${column}`)} = ${tenantId}`,
+          ),
+          sql` UNION ALL `,
+        )} ORDER BY 1, 2`.execute(tx);
       const tables: Record<string, string> = {};
       const ids = new Set<string>();
       let audit: string[] = [];
-      for (const { table, column } of await (listed ??= tablesOf(tx))) {
-        const { rows } = await sql<{ row: string }>`
-          SELECT to_jsonb(t)::text AS row FROM ${sql.table(table)} AS t
-          WHERE ${sql.ref(`t.${column}`)} = ${tenantId} ORDER BY 1`.execute(tx);
-        const texts = rows.map(({ row }) => row);
+      for (const { table } of listedTables) {
+        const own = rows.filter(({ source }) => source === table);
+        const texts = own.map(({ row }) => row);
         // A tenant that cannot see itself would make every comparison succeed.
         if (table === ROOT && texts.length !== 1) throw new Error('The probe sees no tenant');
-        tables[table] = createHash('sha256').update(JSON.stringify(texts)).digest('hex');
+        tables[table] = createHash('sha256').update(JSON.stringify(own)).digest('hex');
         for (const text of texts) for (const [id] of text.matchAll(UUID)) ids.add(id);
         if (table === AUDIT_TABLE) audit = texts;
       }

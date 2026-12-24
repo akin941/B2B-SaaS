@@ -11,19 +11,27 @@
  */
 import { newId } from '@aibos/contracts';
 import { renameNode } from '@aibos/organization';
-import { differences, runRouteLeakSuite, type RouteLeakResult } from '@aibos/testing';
+import { repositoryRoot } from '@aibos/db/test-support';
+import { differences, LEAK_RULES, runRouteLeakSuite } from '@aibos/testing';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { collectRoutes, routePackages } from '../src/routes.ts';
 import { organizationFixtures } from './organization-routes.fixtures.ts';
 import { sessionFixtures, sessionUnfixtured } from './session-routes.fixtures.ts';
 import { createRouteWorld, type RouteWorld, type ServedApi } from './support/route-world.ts';
 
 const fixtures = [...organizationFixtures, ...sessionFixtures];
-/** The manifest as the composition root makes it; nothing of it is called here. */
-const routes = collectRoutes(
-  routePackages({ ping: () => Promise.resolve(), sessions: {} as never }),
-);
-const declared = routes.filter(({ access }) => access.kind === 'tenant');
+
+/** What a developer who meets a finding needs to know; printed with the findings. */
+const HELP = `
+A new route needs a fixture: a request that succeeds for a tenant with records of its own.
+  write it in apps/server/test/<package>-routes.fixtures.ts, shaped as RouteFixture
+  ({ routeId, validRequest(world, tenantKey), ownStatus, writes }), and add the list to
+  \`fixtures\` in apps/server/test/route-leaks.db.test.ts: a file is not found by itself.
+"grow() changes nothing in <table>": a new tenant table needs a row in grow()
+  (apps/server/test/support/route-world.ts, packages/testing/src/database/tenant-rows.ts).
+What each rule means: packages/testing/src/leak-gate/README.md, "Route kapısı".
+`;
 
 let world: RouteWorld;
 let api: ServedApi;
@@ -35,25 +43,52 @@ afterAll(async () => {
   await world.close();
 });
 
-describe('every route of the server', () => {
-  let result: RouteLeakResult;
+/** Rejects after `ms`: the suite's time grows with the number of routes, and so does its limit. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`the route leak suite took over ${String(ms)} ms`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  it('keeps the tenants apart', async () => {
-    result = await runRouteLeakSuite({
-      ...{ inject: api.inject, routes, fixtures, unfixtured: sessionUnfixtured },
-      ...{ world, probe: world.probe },
-    });
+describe('every route of the server', () => {
+  // No limit of Vitest: the one inside is derived from the routes that the server mounts.
+  it('keeps the tenants apart', { timeout: 0 }, async () => {
+    // The list is what this server mounts: a second one could differ from it.
+    const { routes } = api;
+    const declared = routes.filter(({ access }) => access.kind === 'tenant');
+    const others = routes.filter(
+      ({ id, access }) => access.kind !== 'tenant' && fixtures.some((f) => f.routeId === id),
+    );
+    const result = await within(
+      60_000 + 20_000 * routes.length,
+      runRouteLeakSuite({
+        ...{ inject: api.inject, routes, fixtures, unfixtured: sessionUnfixtured },
+        ...{ world, probe: world.probe },
+      }),
+    );
     process.stdout.write(
       `route leak suite: ${String(result.checked)} of ${String(declared.length)} tenant routes ` +
-        `checked, ${String(result.checkedOther)} other with record ids, ` +
+        `checked, ${String(result.checkedOther)} session routes, ` +
         `${String(result.requests)} requests, ${String(result.findings.length)} findings\n` +
-        `checked: ${declared.map(({ id }) => id).join(', ')}\n`,
+        `checked: ${[...declared, ...others].map(({ id }) => id).join(', ')}\n` +
+        `rules: ${LEAK_RULES.join(', ')}\n`,
     );
-    expect(result.findings).toEqual([]);
+    expect(result.findings, HELP).toEqual([]);
     expect(declared.length).toBeGreaterThan(0);
-    expect(result.checked).toBeGreaterThanOrEqual(declared.length);
-    expect(result.checkedOther).toBe(1);
-  }, 120_000);
+    expect(result.checked).toBe(declared.length);
+    expect(result.checkedOther, HELP).toBe(others.length);
+    for (const { coveredBy } of sessionUnfixtured) {
+      if (coveredBy) expect(existsSync(resolve(repositoryRoot, coveredBy)), coveredBy).toBe(true);
+    }
+  });
 
   // Proof that the canary check would see something: the own tenant's is where the other's is not.
   it('shows each tenant its own canary, so that the other one would be seen', async () => {

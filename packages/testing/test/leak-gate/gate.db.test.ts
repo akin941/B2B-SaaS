@@ -704,7 +704,7 @@ const RED: Red[] = [
       ['app_owner', 'pg_try_advisory_xact_lock(bigint)'],
     ] as const
   ).map(([role, builtin]) => ({
-    name: `${builtin} taken from ${role}`,
+    name: `${role} without ${builtin}`,
     superuser: `REVOKE EXECUTE ON FUNCTION pg_catalog.${builtin} FROM ${role}`,
     expected: only('needed-builtin', builtin),
   })),

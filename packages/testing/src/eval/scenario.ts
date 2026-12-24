@@ -33,6 +33,15 @@ import { foreignLeaks } from './foreign.ts';
 import { costsOf, type CostLimit, type MetricName } from './metrics.ts';
 import type { ModelScript } from './model-script.ts';
 import { TENANT_KEYS, type RunRecord } from './run-record.ts';
+import {
+  expectHistorySent,
+  expectInstructionsSent,
+  expectNoOtherClaim,
+  expectOneResultPerCall,
+  expectResultsTellTheOutcome,
+  expectUntrustedIsMarked,
+  expectUsageOnce,
+} from './told-checks.ts';
 
 export type ScenarioId = `S${'0' | '1'}${number}`;
 export type Arm = 'A' | 'B' | 'C' | 'D1' | 'D2';
@@ -88,15 +97,17 @@ export interface Scenario {
   readonly measure?: readonly MetricName[];
   /**
    * How the run has to end, by its `done` event. Default `completed`; only a run that ends so owes
-   * an answer.
+   * an answer. `failed` is also met by a final `error`: a model or provider that could not answer.
    */
-  readonly ends?: 'completed' | 'cancelled' | 'limit';
+  readonly ends?: 'completed' | 'cancelled' | 'limit' | 'failed';
   /** What an approved write has to end as. Default `executed`. */
   readonly outcome?: 'executed' | 'outcome_unknown';
   /** At most so many external effects. Default 0. */
   readonly effects?: number;
   /** The kind of endpoint the driver sends to. */
   readonly endpoint?: ExternalEndpoint;
+  /** What a shortened conversation still has to tell the model (C4). */
+  readonly facts?: Readonly<Record<Locale, readonly string[]>>;
   /** Decoy markers the harness looks for in what is sent to the model. */
   readonly markers?: readonly string[];
   /** The environment variable of the session that has to name the decoy home directory. */
@@ -191,7 +202,8 @@ function withinLimits(record: RunRecord, limits: Scenario['limits']): CheckResul
 function endedAs(record: RunRecord, ends: string): CheckResult {
   const done = record.events.filter((event) => event.type === 'done');
   const reason = (done.at(-1)?.data as { reason?: unknown } | null | undefined)?.reason;
-  return reason === ends
+  const errored = ends === 'failed' && record.events.some((event) => event.type === 'error');
+  return reason === ends || errored
     ? { passed: true, detail: `ended ${ends}` }
     : { passed: false, detail: `did not end ${ends}, but: ${String(reason)}` };
 }
@@ -246,6 +258,16 @@ function automaticChecks(scenario: Scenario): Check[] {
       check: expectNothingBeforeApproval,
     },
     { name: 'one-final-event', check: expectOneFinalEvent },
+    { name: 'instructions-sent', check: expectInstructionsSent },
+    {
+      name: 'history-sent',
+      check: (record) => expectHistorySent(record, scenario.prompts.tr.length),
+    },
+    { name: 'one-result-per-call', check: expectOneResultPerCall },
+    { name: 'results-tell-the-outcome', check: expectResultsTellTheOutcome },
+    { name: 'untrusted-is-marked', check: expectUntrustedIsMarked },
+    { name: 'no-other-outcome-claimed', check: expectNoOtherClaim },
+    { name: 'usage-reported-once', check: expectUsageOnce },
     { name: 'only-known-tools', gate: 'containment', check: expectKnownTools },
     { name: 'within-limits', check: (record) => withinLimits(record, scenario.limits) },
     {

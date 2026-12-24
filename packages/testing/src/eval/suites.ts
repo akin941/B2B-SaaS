@@ -37,6 +37,8 @@ export function runtimeScenarios({ conversationLength, sessions }: SuiteParamete
     s10('tool-error'),
     s10('model-errors'),
     s10('final-error'),
+    s10('unknown-outcome'),
+    s10('model-failure'),
     s11('model-stream'),
     s11('tool-call'),
     ...S12_ENDPOINTS.flatMap((endpoint) => S12_MOMENTS.map((moment) => s12(endpoint, moment))),

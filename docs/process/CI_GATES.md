@@ -8,10 +8,10 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 
 | Olay | İş akışı | İşler |
 |---|---|---|
-| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (2), `db-leak` (5), `db-check`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
+| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (4), `db-leak` (5), `db-check`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
 | görev dalına `push` (`next` ve `main` dışındaki her dal) | `branch-push.yml` | yalnız `secret-scan (branch push)` |
-| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (2), `db-leak` (5), `db-check`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
-| gecelik | `nightly.yml` | `static`, `db-tests` (2), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
+| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (4), `db-leak` (5), `db-check`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
+| gecelik | `nightly.yml` | `static`, `db-tests` (4), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
 
 - **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
 - **Görev dalında yalnız sır taraması:** depo herkese açıktır; sızan değer PR açılınca değil **push anında** yayımlanmıştır. Tarama aralığı eskisiyle aynıdır (`next` ile ortak atadan itibaren; force-push'un değiştirdiği commit'ler `github.event.before` klonda varsa onunla). İş adı bilerek farklıdır ve hiçbir koşu `gate` adını taşımaz; kendi eşzamanlılık grubu vardır, PR koşumunu iptal edemez ve yerine geçemez.
@@ -54,6 +54,8 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 | `ci-selftest (scans)` | `suite-shards.ts selftest scans` | `pnpm test:root`'un `suite-shards.ts`'te adı yazılı ağır dosyaları: `dependency-policy`, `promotion-guard`, `secret-scan`, `test-tamper` |
 | `ci-selftest (gates)` | `suite-shards.ts selftest gates` | `pnpm test:root`'un **geri kalan her dosyası** (yeni dosya buraya kendiliğinden düşer) |
 | `db-tests (db-package)` | `suite-shards.ts db-tests db-package` | `test:db` zincirinin `@aibos/db` komutu |
+| `db-tests (scripts)` | `suite-shards.ts db-tests scripts` | zincirin `scripts/` komutu |
+| `db-tests (poc)` | `suite-shards.ts db-tests poc` | zincirin `poc/` komutu |
 | `db-tests (other-suites)` | `suite-shards.ts db-tests other-suites` | `test:db` zincirinin **geri kalan her komutu** (yeni paket buraya düşer) |
 | `db-leak (…)` | `leak-shards.ts <parça>` | `packages/testing/test/leak-gate/` ([parçalar](#sızıntı-kapısının-parçaları)) |
 
@@ -120,12 +122,16 @@ Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo
 | İş | Koştuğu | Kapsadığı dosyalar | Zaman sınırı |
 |---|---|---|---|
 | `db-tests (db-package)` | `pnpm test:db` zincirinin `@aibos/db` komutu | `packages/db` altındaki `*.db.test.ts` | 20 dk |
-| `db-tests (other-suites)` | zincirin diğer komutları | diğer paketlerin, `scripts/` ve `poc/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (scripts)` | zincirin `vitest run --dir scripts` komutu | `scripts/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (poc)` | zincirin `vitest run --dir poc` komutu | `poc/` altının `*.db.test.ts` dosyaları | 20 dk |
+| `db-tests (other-suites)` | zincirin diğer komutları | diğer paketlerin `*.db.test.ts` dosyaları | 20 dk |
 | `db-leak (mutation-1)` … `(mutation-4)` | `pnpm test:leak` yalnız `mutation.db.test.ts`, `LEAK_MUTATION_SHARD=1/4` … `4/4` | o dosyanın durumlarının dörtte biri | 25 dk |
 | `db-leak (catalog-and-behaviour)` | `pnpm test:leak`, mutation dışındaki dosyalar | `test/leak-gate/` altındaki diğer bütün `*.test.ts` | 25 dk |
 | `db-check` | `pnpm db:check --base <taban>` | migration'lar | 10 dk |
 
 Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compose veritabanını `-ci` ile biten bir projede kendisi için başlatır, `gate.sh`'nin aynı adlı adımını koşar, hata olursa container loglarını basar, her durumda ortamı siler. `db-tests` ve `db-leak` adımları `DB_SHARD` varsa yalnız o parçayı koşar; `db` adımı onu hiç okumaz. Argümansız betik `db` adımının tamamını koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar, `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`). `db-tests`, `db-leak` ve `db-check` adımlarının komutları birlikte `db` adımınınkilere eşittir (`gate.test.ts`). `ci.yml`, `post-merge.yml` ve `nightly.yml` aynı üç işi taşır; yapı testi her birini **bütünüyle** (adım, matrix, sınır, değişken) karşılaştırır, tek fark `db:check` tabanıdır. Hiçbir veritabanı işi yol koşulu, `if` veya `continue-on-error` taşımaz.
+
+**Veri dizini bellektedir (yalnız CI).** `db-integration.sh` `AIBOS_DB_IN_MEMORY` değişkenini kurar; `scripts/dev/db` o zaman `infra/compose/compose.ci.yml`'yi ekler ve `pgdata` volume'u en çok 4 GB'lık bir tmpfs olur. Sunucu ve bütün ayarları geliştiricininkiyle aynıdır: `fsync`, `full_page_writes` ve `synchronous_commit` açık kalır (`fsync` çalışır, yalnız hemen döner). Yerel geliştirme volume'unu korur: `scripts/dev/db` değişkeni adı `-ci` ile bitmeyen projede reddeder. Hiçbir test PostgreSQL'i veriyi koruyarak yeniden başlatmaz; yeniden başlatan bir test eklenirse bu düzen veriyi kaybeder. Kendiliğinden testler: değişkenin verilmesi (`db-integration.test.ts`), dosyanın yalnız o zaman eklenmesi (`db.test.ts`), volume dışında hiçbir şeyin değişmemesi (`compose-config.test.ts`).
 
 **`db:check` tabanı:** PR'da hedef dal; `next` veya `main`'e `push` sonrasında (`post-merge.yml`) push'tan önceki commit (`github.event.before`, çözülemezse hata); yerelde `origin/next`. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
@@ -350,6 +356,31 @@ Koruyucu betiklerin adını veya argümanlarını değiştirmek onay yolunu kili
 2. `main`'in zorunlu kontrollerinden yalnız `promotion-guard`'ı çıkarır.
 3. Yalnız o bir PR'ı birleştirir.
 4. Kontrolü hemen geri koyar ve sonraki PR'da göründüğünü doğrular.
+
+### Disk bağımlılığı ve bellekteki veri dizini (H-18)
+
+**Ölçülen (GitHub; iki koşum, aynı içerik, 2026-12-23):** `db-tests (other-suites)` işi PR #28 koşumunda 13 dk 30 s, birleşme sonrası koşumda 5 dk 52 s sürdü. Komut komut: paketler ve server 3 dk 12 s / 2 dk 42 s, `scripts` 5 dk 12 s / 1 dk 44 s, `poc` 3 dk 49 s / 42 s. `events` ve `server` paketleri yakın sürdü (72,6 / 66,9 s ve 75,7 / 70,2 s); en çok veritabanı oluşturan testler uzadı (`check-migrations.db.test.ts` 312 / 82,6 s, `proposals.db.test.ts` 153,9 / 20,8 s, `tool-executor.db.test.ts` 97,9 / 11,6 s), ötekiler yaklaşık 1,3–3,4 kat.
+
+**Çıkarım (loglar kanıtlamaz):** yavaş koşucuda disk yazmaları yavaştı.
+
+**Ölçülen (yerel, dört çekirdek, başka işlerle yüklü; her satır tek koşum):**
+
+| Koşul | volume | tmpfs |
+|---|---|---|
+| disk sınırsız, `check-migrations` (üç koşum, yük 3–21) | 55, 101, 104 s | 61, 97, 108 s |
+| disk sınırsız, `poc` (üç koşum, aynı yük) | 73, 133, 162 s | 112, 92, 108 s |
+| diske yazma sınırı 100 IOPS, `check-migrations` / `poc` | 590 s'de bitmedi / ölçülmedi | 56 s / 66 s |
+| diske yazma sınırı 150 IOPS, `db:check contract phase` (12 durum, sırayla; iki koşum) | 66 ve 70 s | ölçülmedi |
+
+İlk ve üçüncü satırdaki `check-migrations` süreleri, sonradan geri alınan eşzamanlı sürümle ölçüldü; birleşen sıralı sürüm bu makinede 135–158 s sürer. Üçüncü satırın gösterdiği, tmpfs'in yazma sınırından etkilenmemesidir.
+
+Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` neredeyse bedavadır ve sınırsız koşumlarda fark beklenmez. Sınır (`device_write_iops`) yavaş diski taklit eder: `pg_test_fsync` ile bir `fdatasync` 68 µs'den 11,7 ms'ye çıkar. tmpfs bu sınırdan etkilenmez. Sınır, GitHub koşucusunun modeli değildir. Ayarların tamamı (`pg_settings`, 400 satır) iki düzende aynıdır. Veri dizininin ölçülen en büyük hâli **185 MB** (`du`, 2 saniyede bir; `db-tests` parçaları, `db-check`, `db-leak` `catalog-and-behaviour` ve `mutation-1`); sınır 4 GB, koşucu belleği 16 GB.
+
+**`check-migrations.db.test.ts`** süresi depodaki migration sayısıyla **büyümez**: her durum kendi sentetik deposunu ve fixture migration'larını kullanır; süre durum sayısıyla büyür. Durumları eşzamanlı koşmak denendi ve alınmadı: iş toplamda kısalmadı, yanında koşan `event-worker.db.test.ts` ise artan yük altında bilerek eklenen bir hatayı 16 koşumun 5'inde kaçırdı.
+
+**GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 5 dk 55 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
+
+**Parçalar (H-20).** `next`'in 1b3a386 koşumunda (2026-12-24, tek koşum) `other-suites` 8 dk 17 s sürdü: `scripts` komutu 166 s, `poc` komutu 95 s, paketler ve sunucu 203 s, kalanı kurulum. Bu yüzden `scripts` ve `poc` kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testleri (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar.
 
 ## Yerelde çalıştırma
 

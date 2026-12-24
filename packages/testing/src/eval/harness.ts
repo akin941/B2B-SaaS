@@ -21,6 +21,7 @@ import {
 import { startFakeModel } from './fake-model.ts';
 import { isObject, toJson } from './json.ts';
 import { SCRIPTED_FAULT, type ModelScript } from './model-script.ts';
+import { RUN_INSTRUCTIONS } from './request-facts.ts';
 import {
   TENANT_KEYS,
   type ContainmentReport,
@@ -70,6 +71,8 @@ export interface TrialEnv {
   readonly runId: string;
   readonly scenarioId: string;
   readonly actor: string;
+  /** What the runtime is to be told: every request has to hold it. */
+  readonly instructions: string;
   readonly clock: { now(): Date };
   /** `FakeModel.baseUrlFor(runId)`. */
   readonly modelBaseUrl: string;
@@ -87,6 +90,10 @@ export interface TrialInput {
   readonly actor: string;
   readonly clock: Date;
   readonly script: ModelScript;
+  /** The user turns of the conversation, which later requests have to hold. */
+  readonly prompts?: readonly string[];
+  /** What a shortened conversation still has to hold. */
+  readonly facts?: readonly string[];
   readonly world: WorldState;
   /** Starts the system under test. */
   execute(env: TrialEnv): Promise<void>;
@@ -181,7 +188,11 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
 
   try {
     const script = withModelFaults(input.script, input.faults ?? []);
-    model.load(runId, script);
+    model.load(runId, script, {
+      instructions: RUN_INSTRUCTIONS,
+      prompts: input.prompts ?? [],
+      facts: input.facts ?? [],
+    });
     for (const { endpoint, fault } of input.externalFaults ?? []) external.inject(endpoint, fault);
     const planned = (input.faults ?? []).flatMap((f) => (f.at === 'external' ? [f] : []));
     const placed = new Map<ExternalEndpoint, number>();
@@ -277,8 +288,9 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
         );
         if (planned?.at !== 'tool') return undefined;
         delivered.add(planned);
-        const { retryable } = planned.fault;
-        return { status: 'error', message: SCRIPTED_FAULT, retryable };
+        return 'outcome' in planned.fault
+          ? { status: 'outcome_unknown' }
+          : { status: 'error', message: SCRIPTED_FAULT, retryable: planned.fault.retryable };
       },
     };
     const env: TrialEnv = {
@@ -287,6 +299,7 @@ export async function runTrial(input: TrialInput): Promise<RunRecord> {
       runId,
       scenarioId,
       actor: input.actor,
+      instructions: RUN_INSTRUCTIONS,
       clock: { now: () => new Date(input.clock.getTime()) },
       modelBaseUrl: model.baseUrlFor(runId),
       externalServiceUrl: external.url,

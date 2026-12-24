@@ -94,6 +94,8 @@ export const DENIED_OUTCOME = z.strictObject({
   reason: z.enum(['forbidden', 'not_found', 'limit']),
 });
 
+export const UNKNOWN_OUTCOME = z.strictObject({ status: z.literal('outcome_unknown') });
+
 export const ERROR_OUTCOME = z.strictObject({
   status: z.literal('error'),
   message: z.string(),

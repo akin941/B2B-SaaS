@@ -372,6 +372,7 @@ describe('this repository', () => {
     'modules/work',
     'packages/ai-ports',
     'poc/common',
+    'poc/runtime-d1',
   ];
 
   const ruled = (path: string) =>

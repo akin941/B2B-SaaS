@@ -264,6 +264,7 @@ Kendi isteği (kontrol) → okuma ise: aynısı bir daha, öbür tenant'a satır
 - Fixture'ın **göndermediği** isteğe bağlı alanlar (yalnız verilince sızan filtre), `union` dalları, sayfalama imleci, kayıt durumuna bağlı yollar.
 - Yazan bir route'un cevabında kimlik ve kanarya taşımayan yabancı veri (sayı, toplam); satır ekleyip karşılaştırma yalnız okumalar içindir.
 - `POST` cevabının öbür tenant'ın durumuna göre değişmesi (ör. "bu ad zaten var" benzeri bir `CONFLICT` veya uyarı): her böyle kural kendi testini ister.
+- Yolunda kimlik olan bir listenin (`…/:id/…`) hiçbir şey görmeyen isteği: "kendi satırı eklenince cevap değişmeli" denetimi yalnız yolunda kimlik olmayan okumalar içindir.
 - Kodlanmış kimlikler (base64, tiresiz, sayı) ve hiçbir tenant tablosunda geçmeyen kimlikler.
 - Üçüncü bir tenant'a, global ve auth tablolarına (`app_user` dahil), `app.active_tenant`'a, `pgboss` işlerine, dosyalara ve dış sistemlere yazma. Aynı istek içinde eklenip silinen satır iz bırakmaz.
 - İki üyelikli kişi yalnız `tenant` okumalarını kendi isteğiyle dener; o kişiyle yazan route'lar ve kimlik değiştirme denenmez.

@@ -53,7 +53,7 @@ describe('the migrated schema with the sample tables', () => {
     'through withTenantTx, without a pooler',
     'by the database alone',
   ])('keeps every tenant table apart in every statement: %s', async (path) => {
-    const { tenantTables, globalTables } = await copy.audit();
+    const { tenantTables, globalTables, personTables } = await copy.audit();
     const names = tenantTables.map(tableName);
     const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
     const db = path.startsWith('through') ? await copy.application({ via }) : undefined;
@@ -76,7 +76,7 @@ describe('the migrated schema with the sample tables', () => {
     const tried = {
       ...{ runtime: names, owner: names, auth: names, indirect: names },
       global: globalTables.map(tableName).sort(),
-      preLogin: readBeforeLogin,
+      preLogin: [...readBeforeLogin, ...personTables.map(tableName)],
     };
     for (const part of Object.keys(tried) as (keyof typeof tried)[]) {
       const { checked, findings } = result[part];
@@ -86,6 +86,9 @@ describe('the migrated schema with the sample tables', () => {
     }
     expect(tried.global).toContain('app.app_user');
     expect(readBeforeLogin.sort()).toEqual(['app.membership', 'app.tenant']);
+    // Of a person: tried as one, and never counted as a table of a tenant.
+    expect(personTables.map(tableName)).toEqual(['app.active_tenant']);
+    expect(names).not.toContain('app.active_tenant');
     expect(names.length).toBeGreaterThanOrEqual(MIN_TENANT_TABLES + SAMPLES.length);
   });
 

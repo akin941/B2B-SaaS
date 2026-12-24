@@ -54,7 +54,11 @@ async function serving(work: (tx: TenantTx) => Promise<unknown>, limits: Partial
       }),
     ],
     ports: {
-      sessions: { resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }) },
+      limited: () => Promise.resolve(),
+      sessions: {
+        resolve: () =>
+          Promise.resolve({ userId: userId as never, sessionId: 's', expiresAt: new Date() }),
+      },
       tenants: {
         resolve: ({ requestId }) =>
           Promise.resolve(
@@ -81,6 +85,9 @@ async function serving(work: (tx: TenantTx) => Promise<unknown>, limits: Partial
       transactionTimeoutMs: limits.transactionTimeoutMs ?? 60_000,
       handlerMarginMs: 15_000,
       trustedProxies: [],
+      allowedOrigins: ['https://app.example.test'],
+      requestsPerMinute: 100_000,
+      denialsPerMinute: 100_000,
     },
   });
   const request = async () => {

@@ -24,7 +24,7 @@ let directory: string;
 let file: string;
 beforeEach(async () => {
   scratch = await createScratchDatabase({
-    migrationRoots: ['platform', 'organization', 'identity'].map((name) =>
+    migrationRoots: ['platform', 'audit', 'organization', 'identity'].map((name) =>
       join(repositoryRoot, 'packages', name, 'migrations'),
     ),
   });

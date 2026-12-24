@@ -20,8 +20,13 @@
     "@aibos/db": "workspace:*",
     "@aibos/events": "workspace:*",
     "@aibos/identity": "workspace:*",
+    "@aibos/organization": "workspace:*",
+    "@aibos/platform": "workspace:*",
     "@aibos/registry": "workspace:*",
     "fastify": "5.12.10",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@aibos/testing": "workspace:*"
   }
 }

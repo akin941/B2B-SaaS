@@ -1,7 +1,16 @@
 /** Which person belongs to which tenant: `app.membership`. */
-import { AppError, MembershipId, newId, TenantId, UserId } from '@aibos/contracts';
+import { diffFields, recordAudit } from '@aibos/audit';
+import {
+  AppError,
+  MembershipId,
+  newId,
+  TenantId,
+  UserId,
+  type OrgReason,
+  type TenantContext,
+} from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
-import type { AuthDb } from '@aibos/db/bootstrap';
+import type { AuthDb, AuthTx } from '@aibos/db/bootstrap';
 import { sql } from 'kysely';
 import { brokenReference } from './errors.ts';
 
@@ -29,6 +38,14 @@ type Tables = {
 type PreLoginTables = Tables & {
   'app.tenant': { id: string; slug: string; name: string; status: 'active' | 'suspended' };
   'app.app_user': { id: string; status: 'active' | 'disabled' };
+  /** Written by active-tenant.ts. */
+  'app.active_tenant': {
+    session_ref: string;
+    user_id: string;
+    tenant_id: string;
+    membership_id: string;
+    expires_at: Date;
+  };
 };
 
 export interface Membership {
@@ -62,26 +79,29 @@ const toMembership = ({ id, tenant_id, user_id, status, version }: Row): Members
  * The tenants a person has access to now: their active memberships of active tenants, and none if
  * the person is disabled. A membership of type `external` gives no access yet.
  */
-export async function listMembershipsForUser(
-  db: AuthDb,
-  userId: UserId,
-): Promise<AvailableTenant[]> {
-  const rows = await db.withUserTx(userId, (tx) =>
-    tx
-      .$extendTables<PreLoginTables>()
-      .selectFrom('app.membership as m')
-      .innerJoin('app.tenant as t', 't.id', 'm.tenant_id')
-      .innerJoin('app.app_user as u', 'u.id', 'm.user_id')
-      .select(['m.id as membership_id', 't.id as tenant_id', 't.slug', 't.name'])
-      // The policy says the same. This is what the query means, that is what protects it.
-      .where('m.user_id', '=', userId)
-      .where('m.type', '=', 'internal')
-      .where('m.status', '=', 'active')
-      .where('t.status', '=', 'active')
-      .where('u.status', '=', 'active')
-      .orderBy('t.slug')
-      .execute(),
-  );
+export const listMembershipsForUser = (db: AuthDb, userId: UserId): Promise<AvailableTenant[]> =>
+  db.withUserTx(userId, (tx) => availableTenants(tx, userId));
+
+/** What "has access now" means, in one place: every question about it begins here. */
+export const accessOf = (tx: AuthTx, userId: UserId) =>
+  tx
+    .$extendTables<PreLoginTables>()
+    .selectFrom('app.membership as m')
+    .innerJoin('app.tenant as t', 't.id', 'm.tenant_id')
+    .innerJoin('app.app_user as u', 'u.id', 'm.user_id')
+    // The policy says the same. This is what the query means, that is what protects it.
+    .where('m.user_id', '=', userId)
+    .where('m.type', '=', 'internal')
+    .where('m.status', '=', 'active')
+    .where('t.status', '=', 'active')
+    .where('u.status', '=', 'active');
+
+/** The same in a transaction for this very person. */
+export async function availableTenants(tx: AuthTx, userId: UserId): Promise<AvailableTenant[]> {
+  const rows = await accessOf(tx, userId)
+    .select(['m.id as membership_id', 't.id as tenant_id', 't.slug', 't.name'])
+    .orderBy('t.slug')
+    .execute();
   return rows.map(({ membership_id, tenant_id, slug, name }) => ({
     membershipId: MembershipId.parse(membership_id),
     tenantId: TenantId.parse(tenant_id),
@@ -89,6 +109,27 @@ export async function listMembershipsForUser(
     name,
   }));
 }
+
+/** Every field that a change of a membership can touch: ids and a status, nothing personal. */
+const AUDITED = { userId: 'normal', status: 'normal' } as const;
+
+/**
+ * The event of a change, in its transaction: neither is there without the other. `ctx` is the
+ * very object that `tx` was opened with.
+ */
+const record = (
+  tx: TenantTx,
+  ctx: TenantContext,
+  action: 'create' | 'set_status',
+  { id }: Membership,
+  before: object | null,
+  after: object,
+): Promise<void> =>
+  recordAudit(tx, ctx, {
+    ...{ actionKey: `membership.${action}`, actionVersion: 1, outcome: 'succeeded' },
+    ...{ resourceType: 'membership', resourceId: id },
+    fieldChanges: diffFields(before, after, AUDITED),
+  });
 
 /**
  * Makes a person an internal member of the tenant of `tx`. `tenantId` is that of the context: the
@@ -100,6 +141,7 @@ export async function listMembershipsForUser(
  */
 export async function createMembership(
   tx: TenantTx,
+  ctx: TenantContext,
   { tenantId, userId }: { readonly tenantId: TenantId; readonly userId: UserId },
 ): Promise<Membership> {
   const row = await tx
@@ -122,12 +164,16 @@ export async function createMembership(
       throw field === undefined ? error : new AppError('NOT_FOUND', { field });
     });
   if (!row) throw new AppError('CONFLICT', { field: 'userId' });
-  return toMembership(row);
+  const membership = toMembership(row);
+  const { status } = membership;
+  await record(tx, ctx, 'create', membership, null, { userId, status });
+  return membership;
 }
 
 /** @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND */
 export async function setMembershipStatus(
   tx: TenantTx,
+  ctx: TenantContext,
   id: MembershipId,
   expectedVersion: number,
   status: MembershipStatus,
@@ -138,9 +184,20 @@ export async function setMembershipStatus(
     .set((eb) => ({ status, version: eb('version', '+', 1), updated_at: sql`now()` }))
     .where('id', '=', id)
     .where('version', '=', expectedVersion)
-    .returning(COLUMNS)
-    .executeTakeFirst();
-  if (row) return toMembership(row);
+    // What it was, of the very row that this statement changed (PostgreSQL 18).
+    .returning([...COLUMNS, sql<MembershipStatus>`old.status`.as('before')])
+    .executeTakeFirst()
+    .catch((error: unknown) => {
+      // The database alone holds it: an active member is at home on an active node, or on none.
+      if (brokenReference(error) !== 'membership_home_node_active_fkey') throw error;
+      const reason: OrgReason = 'org.home_node_archived';
+      throw new AppError('VALIDATION_FAILED', { reason });
+    });
+  if (row) {
+    const membership = toMembership(row);
+    await record(tx, ctx, 'set_status', membership, { status: row.before }, { status });
+    return membership;
+  }
   const found = await memberships
     .selectFrom('app.membership')
     .select('id')

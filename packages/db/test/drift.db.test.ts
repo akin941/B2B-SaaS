@@ -489,6 +489,22 @@ describe('a table that has drifted', () => {
       null,
       'open-policy [look_up on app.app_user for ALL]',
     ],
+    // The pre-login role's alone: the other does not start any later for it.
+    [
+      'ALTER TABLE app.active_tenant DISABLE ROW LEVEL SECURITY',
+      null,
+      'rls-disabled [app.active_tenant]',
+    ],
+    [
+      'ALTER TABLE app.active_tenant NO FORCE ROW LEVEL SECURITY',
+      null,
+      'rls-not-forced [app.active_tenant]',
+    ],
+    ...['USING (true)', 'WITH CHECK (true)'].map((change): [string, null, string] => [
+      `ALTER POLICY own_active_tenant ON app.active_tenant ${change}`,
+      null,
+      'open-policy [own_active_tenant on app.active_tenant for ALL]',
+    ]),
     ['CREATE TABLE app.fresh (id int)', 'rls-disabled [app.fresh]', null],
   ])('keeps the application from starting: %s', async (drift, runtime, auth) => {
     await owner.query(drift);

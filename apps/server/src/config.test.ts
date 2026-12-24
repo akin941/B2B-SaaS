@@ -69,3 +69,23 @@ describe('the host to listen on', () => {
     },
   );
 });
+
+describe('the limits of a session', () => {
+  it.each([
+    ['HTTP_SESSION_REQUESTS_PER_MINUTE', 600, 10, 100_000],
+    ['HTTP_SESSION_DENIALS_PER_MINUTE', 30, 1, 10_000],
+  ] as const)('%s defaults to %i and has a range', (name, expected, least, most) => {
+    const field = (value?: string) => ApiEnv.shape[name].safeParse(value);
+    expect(field().data).toBe(expected);
+    for (const good of [least, most]) expect(field(String(good)).data).toBe(good);
+    const odd = [least - 1, most + 1, '-1', '0', '1.5', 'NaN', 'Infinity', 'many', '', ' ', '10m'];
+    for (const wrong of odd) expect(field(String(wrong)).success, String(wrong)).toBe(false);
+  });
+});
+
+describe('the pre-login role', () => {
+  it('is app_auth unless said otherwise, and has a secret of its own', () => {
+    expect(ApiEnv.shape.DB_AUTH_USER.parse(undefined)).toBe('app_auth');
+    expect(ApiEnv.shape.DB_AUTH_PASSWORD.safeParse(undefined).success).toBe(false);
+  });
+});

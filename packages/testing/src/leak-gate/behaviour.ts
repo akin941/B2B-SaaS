@@ -257,21 +257,50 @@ interface Reference {
   /** `c` for CASCADE. */
   onDelete: string;
   onUpdate: string;
+  /** Holds the reference in some states of the row only: see `REFERENCES`. */
+  unbound: boolean;
 }
 
+/**
+ * A *state pair* of a key is a generated boolean on both sides: a state that the row must be in. It
+ * names no row and no statement can give it a value, so it is left out of the probe, but only where
+ * a second key to the same table, without any generated column, covers the rest of this one: that
+ * key holds the reference in every state. Without it the key is `unbound`, which is a finding.
+ */
 const REFERENCES = `
+WITH pairs AS (
+  SELECT k.oid, k.conname, k.confrelid, k.confdeltype, k.confupdtype, u.position,
+         s.attname::text AS source, t.attname::text AS target,
+         s.attgenerated <> '' OR t.attgenerated <> '' AS generated,
+         s.attgenerated <> '' AND t.attgenerated <> '' AND s.atttypid = 'boolean'::regtype AS state
+  FROM pg_catalog.pg_constraint k
+  CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(source, target, position)
+  JOIN pg_catalog.pg_attribute s ON s.attrelid = k.conrelid AND s.attnum = u.source
+  JOIN pg_catalog.pg_attribute t ON t.attrelid = k.confrelid AND t.attnum = u.target
+  WHERE k.contype = 'f' AND k.conrelid = $1::regclass
+),
+keys AS (
+  SELECT oid, conname, confrelid, confdeltype, confupdtype,
+         bool_or(state) AS stateful,
+         bool_or(generated) AS generated,
+         coalesce(array_agg(source || '>' || target) FILTER (WHERE NOT state), '{}') AS rest,
+         coalesce(array_agg(source ORDER BY position)
+           FILTER (WHERE NOT state AND source <> 'tenant_id'), '{}') AS columns,
+         coalesce(array_agg(target ORDER BY position)
+           FILTER (WHERE NOT state AND source <> 'tenant_id'), '{}') AS targets
+  FROM pairs GROUP BY oid, conname, confrelid, confdeltype, confupdtype
+)
 SELECT k.conname::text AS name, n.nspname::text AS schema, c.relname::text AS table,
-       array_agg(s.attname::text ORDER BY u.position) AS columns,
-       array_agg(t.attname::text ORDER BY u.position) AS targets,
-       k.confdeltype::text AS "onDelete", k.confupdtype::text AS "onUpdate"
-FROM pg_catalog.pg_constraint k
+       k.columns, k.targets, k.confdeltype::text AS "onDelete", k.confupdtype::text AS "onUpdate",
+       k.stateful AND NOT EXISTS (
+         SELECT FROM keys plain
+         WHERE plain.confrelid = k.confrelid AND NOT plain.generated AND plain.rest @> k.rest
+       ) AS unbound
+FROM keys k
 JOIN pg_catalog.pg_class c ON c.oid = k.confrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-CROSS JOIN LATERAL unnest(k.conkey, k.confkey) WITH ORDINALITY AS u(source, target, position)
-JOIN pg_catalog.pg_attribute s ON s.attrelid = k.conrelid AND s.attnum = u.source
-JOIN pg_catalog.pg_attribute t ON t.attrelid = k.confrelid AND t.attnum = u.target
-WHERE k.contype = 'f' AND k.conrelid = $1::regclass AND s.attname <> 'tenant_id'
-GROUP BY k.oid, n.nspname, c.relname ORDER BY 1`;
+WHERE cardinality(k.columns) > 0
+ORDER BY 1`;
 
 /**
  * With foreign keys enforced: tenant `b` cannot refer to a row of `a`, and what `a` does to its
@@ -289,6 +318,13 @@ async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenan
     const add = (detail: string) => {
       bench.add('foreign-reference', `${key.name}: ${detail}`);
     };
+    if (key.unbound) {
+      add(
+        `a row in another state may point anywhere: add a key without a generated column on ` +
+          `(tenant_id, ${key.columns.join(', ')})`,
+      );
+      continue;
+    }
     for (const command of ['UPDATE', 'DELETE'] as const) {
       const own = await bench.seed(a);
       const taken = key.columns.map((column) => own.values[column]);

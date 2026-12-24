@@ -195,7 +195,15 @@ describe('a person without a way to sign in', () => {
     await expect(provisionUser(accounts, wanted)).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(await credentials(wanted.email)).toEqual([]);
 
-    expect(await finishUser(accounts, user.id, wanted.password)).toEqual({ ...user, version: 2 });
+    const requestId = newId();
+    expect(await finishUser(accounts, user.id, wanted.password, requestId)).toEqual({
+      ...{ ...user, version: 2 },
+    });
+    const { rows } = await database.superuser.query(
+      'SELECT event_key, user_id FROM app.platform_audit_event WHERE request_id = $1',
+      [requestId],
+    );
+    expect(rows).toEqual([{ event_key: 'user.credential_given', user_id: user.id }]);
     expect(await canSignIn(wanted)).toBe(true);
     const again = finishUser(accounts, user.id, randomPassword());
     await expect(again).rejects.toMatchObject({ code: 'CONFLICT', params: { field: 'userId' } });
@@ -237,7 +245,7 @@ describe('a person without a way to sign in', () => {
   it('does not get the credential of another address', async () => {
     const [victim, attacker] = [await half(), input()];
     const credential = await auth.createCredential(attacker);
-    const cross = linkIdentity(db, victim.user.id, credential);
+    const cross = linkIdentity(db, victim.user.id, credential, newId());
     await expect(cross).rejects.toMatchObject({
       code: 'VALIDATION_FAILED',
       params: { field: 'email' },

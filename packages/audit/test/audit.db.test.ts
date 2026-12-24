@@ -1,6 +1,11 @@
 /** The audit tables and the functions that write them, against the real database. */
 import { Secret } from '@aibos/config';
-import { newId, type TenantContext } from '@aibos/contracts';
+import {
+  MAX_ACTION_KEY_CHARS,
+  MAX_PERMISSION_CHARS,
+  newId,
+  type TenantContext,
+} from '@aibos/contracts';
 import { NestedTenantTxError, TenantTxAbortedError, type Db, type TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
 import {
@@ -552,6 +557,40 @@ describe('recordAudit', () => {
     }
   });
 
+  it('writes a field path, and a reason as long as the longest permission name', async () => {
+    const tenant = await newTenant();
+    const reason = `a.b.${'c'.repeat(MAX_PERMISSION_CHARS - 4)}`;
+    const fieldChanges = [{ field: 'lines.0.account_id', masked: true as const }];
+    await db.withTenantTx(tenant.ctx, (tx) =>
+      recordAudit(tx, tenant.ctx, entry({ reason, fieldChanges })),
+    );
+    expect(await events(tenant.id)).toHaveLength(1);
+    const longer = db.withTenantTx(tenant.ctx, (tx) =>
+      recordAudit(tx, tenant.ctx, entry({ reason: `${reason}c` })),
+    );
+    await expect(longer).rejects.toMatchObject({ name: 'AuditEntryError' });
+  });
+
+  it('writes an action as long as the longest route id, and no longer', async () => {
+    const tenant = await newTenant();
+    const write = (length: number) =>
+      db.withTenantTx(tenant.ctx, (tx) =>
+        recordAudit(tx, tenant.ctx, entry({ actionKey: `a.${'b'.repeat(length - 2)}` })),
+      );
+    await write(MAX_ACTION_KEY_CHARS);
+    await expect(write(MAX_ACTION_KEY_CHARS + 1)).rejects.toMatchObject({
+      name: 'AuditEntryError',
+    });
+    expect(await events(tenant.id)).toHaveLength(1);
+  });
+
+  it('refuses a transaction before a tenant is chosen, with no context at all', async () => {
+    const call = auth.withAuthTx((tx) =>
+      recordAudit(tx as unknown as TenantTx, undefined as never, entry()),
+    );
+    await expect(call).rejects.toMatchObject({ name: 'AuditEntryError', problem: 'context' });
+  });
+
   it('writes through any handle made of the transaction', async () => {
     const tenant = await newTenant();
     await db.withTenantTx(tenant.ctx, async (tx) => {
@@ -666,6 +705,9 @@ describe('recordAudit', () => {
     ['an address as an idempotency key', { idempotencyKey: 'someone@example.test' }],
     ['words as an idempotency key', { idempotencyKey: 'two words' }],
     ['a long idempotency key', { idempotencyKey: 'x'.repeat(129) }],
+    ['words as a field', { fieldChanges: [{ field: 'called the customer', masked: true }] }],
+    ['an address as a field', { fieldChanges: [{ field: 'a@example.test', masked: true }] }],
+    ['a field that ends in a dot', { fieldChanges: [{ field: 'name.', old: null, new: 'x' }] }],
   ])('refuses %s', async (_, change) => {
     const tenant = await newTenant();
     const call = db.withTenantTx(tenant.ctx, (tx) => recordAudit(tx, tenant.ctx, entry(change)));

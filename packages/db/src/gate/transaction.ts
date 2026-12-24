@@ -228,7 +228,8 @@ export function openedFor(tx: Transaction<object>, context: object): void {
  */
 export function isOpenedWith(tx: TenantTx, context: object): boolean {
   const session = sessionOf(tx);
-  return session?.isOpen === true && contexts.get(session) === context;
+  // Registered first: a transaction that no tenant context opened is opened with none.
+  return session?.isOpen === true && contexts.has(session) && contexts.get(session) === context;
 }
 
 const dialect: Dialect = {

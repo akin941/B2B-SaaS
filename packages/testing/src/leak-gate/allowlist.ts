@@ -129,6 +129,14 @@ export interface AllowlistEntry {
    * the behaviour gate tries it like every other one. Without this the table is global.
    */
   isolation?: string;
+  /**
+   * For a table that has a `tenant_id` and still belongs to a person, whatever the tenant: the
+   * column that says to whom, a `uuid NOT NULL`. The entry replaces the tenant policy by policies for
+   * `app_auth` alone, each of them `personCondition` of that very column, and gives the other
+   * roles nothing. The behaviour gate tries it as that person instead of as a
+   * tenant (shared.ts), and it does not count as a tenant table.
+   */
+  person?: string;
 }
 
 /** One table of a library's schema, reviewed by itself. */
@@ -211,6 +219,9 @@ const USER_OPENER: AllowlistEntry = {
 /** As PostgreSQL prints the conditions of the policies below. */
 const setting = (name: string) =>
   `( SELECT (NULLIF(current_setting('${name}'::text, true), ''::text))::uuid AS "nullif")`;
+/** The rows of the person a transaction was opened for. */
+export const personCondition = (column: string): string =>
+  `(${column} = ${setting('app.user_id')})`;
 /** No tenant and no person: the policy of app.membership for the same role says which are found. */
 const memberExists = (condition: string) =>
   `(EXISTS ( SELECT\n   FROM app.membership m\n  WHERE (m.${condition})))`;
@@ -228,7 +239,7 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
   {
     object: 'app',
     exempts: ['auth-grants'],
-    reason: 'app_auth reaches the three tables and the opener below; CREATE stays with app_owner',
+    reason: 'app_auth reaches the tables and the opener below; CREATE stays with app_owner',
     privileges: { app_runtime: ['USAGE'], app_auth: ['USAGE'], app_queue: [] },
   },
   {
@@ -357,6 +368,44 @@ const PRE_LOGIN: readonly AllowlistEntry[] = [
   },
 ];
 
+/** The tenant a session works in: a choice of a person, made before there is a tenant context. */
+const ACTIVE_TENANT: readonly AllowlistEntry[] = [
+  {
+    object: 'app.active_tenant',
+    person: 'user_id',
+    exempts: ['policy-exact', 'tenant-index', 'tenant-primary-key', 'auth-grants'],
+    reason:
+      'Which tenant a session works in, by session: a row of the person, read and written before a ' +
+      'tenant is chosen. app_auth reaches the rows of the one person its transaction was opened ' +
+      'for and changes neither the session nor the person; app_runtime has nothing here',
+    replacement: [
+      {
+        name: 'own_active_tenant',
+        roles: ['app_auth'],
+        command: 'ALL',
+        permissive: true,
+        using: personCondition('user_id'),
+        check: personCondition('user_id'),
+      },
+    ],
+    privileges: {
+      app_runtime: [],
+      app_auth: [
+        'SELECT(session_ref,user_id,tenant_id,membership_id,expires_at)',
+        'INSERT(session_ref,user_id,tenant_id,membership_id,expires_at)',
+        'UPDATE(tenant_id,membership_id,selected_at)',
+        'DELETE',
+      ],
+      app_queue: [],
+    },
+  },
+  {
+    object: 'app.active_tenant.active_tenant_pkey',
+    exempts: ['tenant-unique'],
+    reason: 'One active tenant per session: the key is the session, whichever tenant it is in',
+  },
+];
+
 /** Of every row: what is looked up here is what says who the person is. */
 const PRE_LOGIN_ROWS: ReplacementPolicy = {
   name: 'pre_login',
@@ -397,12 +446,15 @@ const ORG_NODE: AllowlistEntry = {
   object: 'app.org_node',
   exempts: ['policy-exact'],
   reason:
-    'The tenant policy and no other. app_runtime adds nodes and renames or archives them; it never ' +
-    'deletes one, and cannot move one or change its type until the tree service comes with its ' +
-    'own review. app_auth has nothing here',
+    'The tenant policy and no other. app_runtime adds nodes and renames, moves or archives them; ' +
+    'it never deletes one and cannot change its type, tenant or id. app_auth has nothing here',
   replacement: [tenantPolicy('tenant_id')],
   privileges: {
-    app_runtime: ['SELECT', 'INSERT', 'UPDATE(name,status,version,updated_at)'],
+    app_runtime: [
+      'SELECT',
+      'INSERT',
+      'UPDATE(name,status,parent_id,parent_type,version,updated_at)',
+    ],
     app_auth: [],
     app_queue: [],
   },
@@ -595,6 +647,7 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
   ...PRE_LOGIN,
+  ...ACTIVE_TENANT,
   AUTH_LIBRARY,
   QUEUE_LIBRARY,
   QUEUE_CLOCK,

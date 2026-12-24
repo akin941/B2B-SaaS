@@ -82,7 +82,11 @@ async function serving(workMs: number, requestTimeoutMs: number) {
       }),
     ],
     ports: {
-      sessions: { resolve: () => Promise.resolve({ userId: userId as never, sessionId: 's' }) },
+      limited: () => Promise.resolve(),
+      sessions: {
+        resolve: () =>
+          Promise.resolve({ userId: userId as never, sessionId: 's', expiresAt: new Date() }),
+      },
       tenants: { resolve: ({ requestId }) => Promise.resolve(context(requestId)) },
       policy: {
         assertServes: () => undefined,
@@ -100,6 +104,9 @@ async function serving(workMs: number, requestTimeoutMs: number) {
       transactionTimeoutMs: 4_000,
       handlerMarginMs: 10_001,
       trustedProxies: [],
+      allowedOrigins: ['https://app.example.test'],
+      requestsPerMinute: 100_000,
+      denialsPerMinute: 100_000,
     },
   });
   const listening = await server.listen({ host: '127.0.0.1', port: 0 });
@@ -112,6 +119,7 @@ async function serving(workMs: number, requestTimeoutMs: number) {
       const socket = connect(listening, '127.0.0.1', () => {
         socket.write(
           'POST /api/v1/samples HTTP/1.1\r\nHost: x\r\nConnection: close\r\n' +
+            'Origin: https://app.example.test\r\n' +
             `Content-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n`,
         );
         setTimeout(() => {

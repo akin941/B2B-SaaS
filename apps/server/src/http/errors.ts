@@ -2,6 +2,7 @@
 import { AppError, ErrorBody, type ErrorCode, type ErrorParams } from '@aibos/contracts';
 import { TenantTxAbortedError } from '@aibos/db';
 import { DbCheckError } from '@aibos/db/bootstrap';
+import { LimitExceeded } from './session-limit.ts';
 
 export const STATUS: Readonly<Record<ErrorCode, number>> = {
   VALIDATION_FAILED: 400,
@@ -21,8 +22,12 @@ export const RETRY_AFTER_SECONDS = 5;
 /** Statement, idle-in-transaction and transaction time limit, as the server reports them. */
 const TIME_LIMITS = new Set(['57014', '25P03', '25P04']);
 
-/** No connection to be had, or a time limit of the gate: nothing was committed, try again. */
+/**
+ * No connection to be had, or a time limit of the gate: nothing was committed, try again. Or a port
+ * that says so itself, as the session port does when the database did not answer.
+ */
 export function isRetryable(error: unknown): boolean {
+  if (error instanceof AppError) return error.code === 'UNAVAILABLE';
   if (error instanceof DbCheckError) return error.check === 'connection';
   if (!(error instanceof TenantTxAbortedError)) return false;
   let { cause } = error;
@@ -46,6 +51,8 @@ const BAD_REQUESTS = new Set([
 export interface Failure {
   readonly code: ErrorCode;
   readonly params?: ErrorParams | undefined;
+  /** When the same request may be sent again, where that is known. */
+  readonly retryAfterSeconds?: number;
 }
 
 /** A code that nobody listed, from a caller without types, is an internal error. */
@@ -53,6 +60,9 @@ const known = (code: unknown): code is ErrorCode =>
   typeof code === 'string' && Object.hasOwn(STATUS, code);
 
 export function failureOf(error: unknown): Failure {
+  if (error instanceof LimitExceeded) {
+    return { code: error.code, retryAfterSeconds: error.retryAfterSeconds };
+  }
   if (error instanceof AppError) {
     // An internal error has nothing to say to a client.
     if (!known(error.code) || error.code === 'INTERNAL') return { code: 'INTERNAL' };
@@ -82,13 +92,13 @@ export function sendFailure<R extends Sendable<R>>(
   failure: Failure,
   retry = false,
 ) {
-  const { code, params } = failure;
+  const { code, params, retryAfterSeconds } = failure;
   const error = { code, ...(params && { params }), requestId };
   const parsed = ErrorBody.safeParse({ error });
   // Parameters that are no plain values are left out rather than sent.
   const body = parsed.success ? parsed.data : { error: { code, requestId } };
-  if (code === 'UNAVAILABLE' && retry)
-    void reply.header('retry-after', String(RETRY_AFTER_SECONDS));
+  const wait = code === 'UNAVAILABLE' && retry ? RETRY_AFTER_SECONDS : retryAfterSeconds;
+  if (wait !== undefined) void reply.header('retry-after', String(wait));
   return reply
     .code(STATUS[code])
     .type('application/json; charset=utf-8')

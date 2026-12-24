@@ -246,6 +246,12 @@ importers:
       '@aibos/identity':
         specifier: workspace:*
         version: link:../../packages/identity
+      '@aibos/organization':
+        specifier: workspace:*
+        version: link:../../packages/organization
+      '@aibos/platform':
+        specifier: workspace:*
+        version: link:../../packages/platform
       '@aibos/registry':
         specifier: workspace:*
         version: link:../../packages/registry
@@ -255,6 +261,10 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+    devDependencies:
+      '@aibos/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
 
   apps/web: {}
 
@@ -354,6 +364,9 @@ importers:
 
   packages/identity:
     dependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../audit
       '@aibos/config':
         specifier: workspace:*
         version: link:../config
@@ -373,9 +386,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@aibos/audit':
-        specifier: workspace:*
-        version: link:../audit
       '@aibos/platform':
         specifier: workspace:*
         version: link:../platform
@@ -387,19 +397,31 @@ importers:
 
   packages/organization:
     dependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../audit
+      '@aibos/authz':
+        specifier: workspace:*
+        version: link:../authz
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@aibos/db':
         specifier: workspace:*
         version: link:../db
+      '@aibos/registry':
+        specifier: workspace:*
+        version: link:../registry
       kysely:
         specifier: 0.29.10
         version: 0.29.10
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
     devDependencies:
       '@aibos/config':
         specifier: workspace:*
         version: link:../config
-      '@aibos/contracts':
-        specifier: workspace:*
-        version: link:../contracts
       '@aibos/testing':
         specifier: workspace:*
         version: link:../testing

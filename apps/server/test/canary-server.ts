@@ -141,7 +141,10 @@ const server = await startApi(process.env, {
     sessions: {
       resolve: ({ headers }) => {
         log({ event: 'careless', headers });
-        return Promise.resolve({ userId: userId as never, sessionId: 'canary' });
+        return Promise.resolve({
+          ...{ userId: userId as never, sessionId: 'canary' },
+          expiresAt: new Date(),
+        });
       },
     },
     tenants: {

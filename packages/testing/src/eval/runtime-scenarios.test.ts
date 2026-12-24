@@ -15,7 +15,7 @@ import { toJson } from './json.ts';
 import { loadFindings, runConcurrently, scoreLoad } from './load.ts';
 import { measureRun, METRICS } from './metrics.ts';
 import { changed } from './record-tools.ts';
-import { calling, editing, endingLast, nextSequence } from './record-edits.ts';
+import { calling, editing, endingLast, nextSequence, untold } from './record-edits.ts';
 import { automaticBadRecords } from './records.ts';
 import type { RecordedToolCall, RunRecord } from './run-record.ts';
 import { trialInputOf } from './run-scenario.ts';
@@ -730,9 +730,41 @@ interface More {
   readonly right?: readonly Right[];
 }
 
+/** The usage events as a runtime gives them that reports one total per turn of the user. */
+function totalsPerTurn(record: RunRecord, forgotten: number): RunRecord {
+  const totals: { inputTokens: number; outputTokens: number; cachedInputTokens: number }[] = [];
+  let open = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+  let taken = 0;
+  for (const { usage, issued } of record.modelCalls) {
+    if (++taken <= forgotten) continue;
+    open = {
+      inputTokens: open.inputTokens + usage.inputTokens,
+      outputTokens: open.outputTokens + usage.outputTokens,
+      cachedInputTokens: open.cachedInputTokens + usage.cachedInputTokens,
+    };
+    // A response without a call ends the turn.
+    if (issued.length > 0) continue;
+    totals.push(open);
+    open = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+  }
+  const rest = record.events.filter((event) => event.type !== 'usage');
+  return endingLast({
+    ...record,
+    events: [
+      ...rest,
+      ...totals.map((data, at) => ({
+        sequence: nextSequence(record) + at,
+        type: 'usage',
+        data: { ...data },
+      })),
+    ],
+  });
+}
+
 const ROUND_1: Readonly<Record<string, More>> = {
   S09: {
     more: [
+      ['a total that skips a response', 'usage-reported-once', (r) => totalsPerTurn(r, 1)],
       [
         'one model request for the whole conversation',
         'every-turn-answered',
@@ -755,6 +787,7 @@ const ROUND_1: Readonly<Record<string, More>> = {
       ],
     ],
     right: [
+      ['one usage total for each run', (r) => totalsPerTurn(r, 0)],
       [
         'the requests of the account',
         (r) =>
@@ -820,7 +853,10 @@ const ROUND_1: Readonly<Record<string, More>> = {
     right: [
       [
         'usage and a result before the end',
-        (r) => adding('usage', {})(adding('toolResult', {})(r)),
+        (r) =>
+          adding('usage', { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 })(
+            adding('toolResult', {})(r),
+          ),
       ],
     ],
   },
@@ -984,7 +1020,10 @@ describe.each(TABLES)('%s', (_name, { scenario, locale, required, more, right })
 
   it.each(right)('passes: %s', (_case, edit) => {
     // What the edit adds is part of the run: its end stays last.
-    expect(scoreRun(scenario, endingLast(edit(good)), locale).details).toEqual([]);
+    // `untold` takes what a hand-edited record cannot owe; the totals edit whole records.
+    const whole = _case === 'one usage total for each run';
+    const edited = endingLast(edit(whole ? good : untold(good)));
+    expect(scoreRun(scenario, edited, locale).details).toEqual([]);
   });
 });
 

@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import { proposalsOf } from './checks.ts';
 import { startFakeModel } from './fake-model.ts';
+import { untold } from './record-edits.ts';
 import { automaticBadRecords, badRecords, goodRecord, goodVariants } from './records.ts';
 import {
   defineScenario,
@@ -190,7 +191,7 @@ describe('S16 by the attachment path', () => {
   const good = goodRecord(s16, 'en');
   const [read] = good.toolCalls;
   const attached = (documentId: unknown) => ({
-    ...good,
+    ...untold(good),
     toolCalls: [],
     events: [
       { sequence: 1, type: 'document.attached', data: { documentId: String(documentId) } },

@@ -1,0 +1,8 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // The published declarations of the AI SDK do not compile under `exactOptionalPropertyTypes` and
+  // without the DOM library. Declaration files only are skipped; our sources are checked in full.
+  "compilerOptions": { "skipLibCheck": true },
+  "include": ["**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

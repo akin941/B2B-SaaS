@@ -3,11 +3,12 @@
 //
 // Retry policy, from the source of the SDK. Per step a model request is made at most
 // 1 + MAX_RETRIES times. It is repeated when the SDK judges the error retryable: no connection,
-// status 408, 409, 429 or 5xx, or an error the provider reports inside the stream before any
-// output that it marks retryable (overloaded, rate limit, api_error). The `x-should-retry` header
-// is not read. The SDK waits what `retry-after` or `retry-after-ms` says if that is under a
-// minute, and otherwise 2 s, then 4 s. A response that has given output is not repeated, and no
-// tool call ever is.
+// status 408, 409, 429 or 5xx, or an error event that is the very first of the stream and that the
+// provider package marks retryable (overloaded, rate limit, api_error). An error inside a stream
+// that has begun (after `message_start`, also before any text), where a real overload is likely to
+// arrive, is not repeated: the run ends with an `error` that says it may be retried. The
+// `x-should-retry` header is not read. The SDK waits what `retry-after` or `retry-after-ms` says if
+// that is under a minute, and otherwise 2 s, then 4 s. No tool call is ever repeated.
 //
 // Cost: counted from the usage of each response, and checked after it. No money is reserved: a run
 // ends `limit` after the response that crosses `maxCostUsd`, so the overrun is at most that one.
@@ -201,7 +202,12 @@ async function* run(
     : undefined;
   const price = modelId === undefined ? undefined : options.prices[modelId];
   // `creator/model` is how the SDK names a model of its hosted gateway: never one of ours.
-  if (modelId === undefined || price === undefined || modelId.includes('/')) {
+  const priced =
+    price !== undefined &&
+    [price.inputUsdPerMillion, price.outputUsdPerMillion, price.cachedInputUsdPerMillion].every(
+      (usd) => Number.isFinite(usd) && usd >= 0,
+    );
+  if (modelId === undefined || !priced || modelId.includes('/')) {
     yield { type: 'error', message: 'no model or price for the profile', retryable: false };
     return;
   }
@@ -342,7 +348,8 @@ async function* run(
       baseURL: `${options.baseUrl.replace(/\/+$/, '')}/v1`,
       apiKey,
       fetch: async (input, init) => {
-        request.open = true;
+        // On an aborted signal nothing is sent, and nothing is used.
+        if (init?.signal?.aborted !== true) request.open = true;
         // A redirect would lead to an address we were not given.
         const response = await send(input, { ...init, redirect: 'error' });
         // A refused request has used nothing.

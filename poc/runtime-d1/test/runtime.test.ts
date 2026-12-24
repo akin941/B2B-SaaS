@@ -327,6 +327,17 @@ describe('how a run ends', () => {
     ]);
   });
 
+  it('cancelled between two steps: one request, and its usage alone', async () => {
+    model.load('run', [calls('a'), says('Never.')]);
+    const cancel = new AbortController();
+    const events = await run(createD1Runtime(options()), [handle()], spec(), cancel.signal, (e) => {
+      if (e.type === 'checkpoint') cancel.abort();
+    });
+    expect(model.callCount('run')).toBe(1);
+    expect(ofType(events, 'usage')).toHaveLength(1);
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'cancelled' });
+  });
+
   it('cancelled before the start: no request', async () => {
     model.load('run', [says('Never.')]);
     const events = await run(createD1Runtime(options()), [], spec(), AbortSignal.abort());
@@ -460,6 +471,14 @@ describe('how a run ends', () => {
     );
     expect(model.callCount('run')).toBe(2);
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'limit' });
+  });
+
+  it.each([Number.NaN, -1, Infinity])('error, and no request, for a price of %d', async (usd) => {
+    model.load('run', [says('Never.')]);
+    const prices = { 'claude-haiku-5-5': { ...PRICE, outputUsdPerMillion: usd } };
+    const events = await run(createD1Runtime(options({ prices })));
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(model.callCount('run')).toBe(0);
   });
 
   it.each([
@@ -798,6 +817,27 @@ describe('a response that ends badly', () => {
       },
     ]);
   });
+});
+
+describe('an overload reported inside the stream', () => {
+  const overloaded = {
+    type: 'error',
+    error: { type: 'overloaded_error', message: 'synthetic overload' },
+  };
+
+  it.each([
+    ['as the first event, is repeated', [overloaded], 1 + MAX_RETRIES],
+    ['after message_start, is not', [started, overloaded], 1],
+  ])(
+    '%s',
+    async (_name, events, requests) => {
+      const send = vi.fn<typeof fetch>(sse(...events));
+      const all = await run(createD1Runtime(options({ fetch: send })));
+      expect(send).toHaveBeenCalledTimes(requests);
+      expect(all.at(-1)).toMatchObject({ type: 'error', retryable: true });
+    },
+    30_000,
+  );
 });
 
 describe('what does not start', () => {

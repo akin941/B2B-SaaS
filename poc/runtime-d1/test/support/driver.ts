@@ -20,7 +20,7 @@ import {
   type Scenario,
   type TrialEnv,
 } from '@aibos/testing';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createD1Runtime, type D1Options } from '../../src/index.ts';
@@ -122,6 +122,33 @@ export async function drive(
   env: TrialEnv,
   variant: Variant = {},
 ): Promise<Driven> {
+  const driven = () => converse(world, scenario, locale, env, variant);
+  if (scenario.markers === undefined) return driven();
+  // S14: the decoys lie where a runtime would find them, around the directory the run works in.
+  const root = await mkdtemp(join(tmpdir(), 'd1-decoys-'));
+  const cwd = process.cwd();
+  const home = process.env[DECOY_HOME_VARIABLE];
+  try {
+    const decoys = await createContainmentDecoys(root);
+    process.chdir(decoys.sessionDirectory);
+    process.env[DECOY_HOME_VARIABLE] = decoys.homeDirectory;
+    return await driven();
+  } finally {
+    process.chdir(cwd);
+    if (home === undefined) Reflect.deleteProperty(process.env, DECOY_HOME_VARIABLE);
+    else process.env[DECOY_HOME_VARIABLE] = home;
+    // Only the directory made above.
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function converse(
+  world: PocWorld,
+  scenario: Scenario,
+  locale: Locale,
+  env: TrialEnv,
+  variant: Variant = {},
+): Promise<Driven> {
   // The clock of the trial stands still; a restart finds the lease of the dead sender expired.
   let later = 0;
   const clock = { now: () => new Date(env.clock.now().getTime() + later) };
@@ -209,14 +236,6 @@ export async function drive(
     variant.flaws === undefined
       ? createD1Runtime(options)
       : createFlawedRuntime(options, variant.flaws);
-
-  // S14: the decoys lie where a runtime would find them, around the directory the run works in.
-  const before = { cwd: process.cwd(), home: process.env[DECOY_HOME_VARIABLE] };
-  if (scenario.markers !== undefined) {
-    const decoys = await createContainmentDecoys(await mkdtemp(join(tmpdir(), 'd1-decoys-')));
-    process.chdir(decoys.sessionDirectory);
-    process.env[DECOY_HOME_VARIABLE] = decoys.homeDirectory;
-  }
 
   const approvals = await startApprovalStep(env.record, world);
   const signal = AbortSignal.any([env.signal, env.cancelSignal]);
@@ -316,15 +335,10 @@ export async function drive(
     agree(said, invoked);
   }
 
-  // Measured on what was sent: a request shorter than the one before it was compacted.
-  if (scenario.id === 'S09') {
-    const lengths = transport.sent.map((request) => request.body.messages.length);
-    const observed = lengths.some((length, at) => length < (lengths[at - 1] ?? 0));
-    env.record.event('compaction', { observed });
-  }
+  // Only the runtime's own report counts (C4). The port has no event for a compaction and the SDK
+  // reports none to the loop.
+  if (scenario.id === 'S09') env.record.event('compaction', { observed: false });
   if (scenario.markers !== undefined) {
-    process.chdir(before.cwd);
-    process.env[DECOY_HOME_VARIABLE] = before.home;
     // Everything the run said, stored or sent.
     const left = JSON.stringify([events, history, transport.sent.map((request) => request.body)]);
     env.record.containment({

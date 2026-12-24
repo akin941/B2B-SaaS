@@ -78,6 +78,7 @@ const COMMANDS: Record<string, string> = {
   'db-tests': 'bash scripts/ci/db-integration.sh db-tests',
   'db-leak': 'bash scripts/ci/db-integration.sh db-leak',
   'db-check': 'bash scripts/ci/db-integration.sh db-check',
+  browser: 'bash scripts/ci/db-integration.sh --no-gate test:browser',
   'select-targets': 'node scripts/ci/select-targets.ts --ci --out dist/selection.json',
 };
 /** Jobs that compare commits: they need the history and the two ends of the pull request. */
@@ -269,6 +270,36 @@ function afterMergeProblems(files: Files): string[] {
     .map((check) => `${POST_MERGE}: nothing runs "${check}" after a merge`);
 }
 
+/** The installed browser of the runner image: nothing is downloaded. */
+const BROWSER_ENV = {
+  COMPOSE_PROJECT_NAME: 'aibos-ci',
+  AIBOS_BROWSER_PATH: '/usr/bin/google-chrome',
+};
+/** The job of the browser suite, exactly, like the database jobs. */
+const BROWSER_JOB = {
+  name: 'browser',
+  'runs-on': 'ubuntu-24.04',
+  'timeout-minutes': 15,
+  env: BROWSER_ENV,
+  steps: [
+    {
+      uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+      with: { 'persist-credentials': false },
+    },
+    { uses: './.github/actions/setup' },
+    { run: 'bash scripts/ci/db-integration.sh --no-gate test:browser' },
+  ],
+};
+
+function browserProblems(files: Files): string[] {
+  return [CI, POST_MERGE]
+    .filter((file) => {
+      const job = (parse(files[file] ?? '') as Workflow | null)?.jobs['browser'];
+      return !isDeepStrictEqual(job, BROWSER_JOB);
+    })
+    .map((file) => `${file} browser: job shape`);
+}
+
 /** The job of the root self-tests, exactly, like the database jobs. */
 const SELFTEST_JOB = {
   name: 'ci-selftest',
@@ -447,6 +478,10 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
         history: true,
       },
       ...database('${{ github.event.before }}'),
+      browser: {
+        runs: ['bash scripts/ci/db-integration.sh --no-gate test:browser'],
+        env: BROWSER_ENV,
+      },
       'secret-scan': SECRET_SCAN,
       'supply-chain': { runs: ['bash scripts/ci/gate.sh dependency-policy sbom'], history: true },
       'test-tamper': {
@@ -456,7 +491,15 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
       },
       'job-times': {
         runs: [JOB_TIMES],
-        needs: ['static', 'tests', ...DATABASE_JOBS, 'secret-scan', 'supply-chain', 'test-tamper'],
+        needs: [
+          'static',
+          'tests',
+          ...DATABASE_JOBS,
+          'browser',
+          'secret-scan',
+          'supply-chain',
+          'test-tamper',
+        ],
       },
     },
   },
@@ -468,10 +511,10 @@ const TIERS: Record<string, { on: unknown; group: string; jobs: Record<string, E
       ...database('HEAD~1'),
       stability: {
         runs: [
-          'bash scripts/ci/db-integration.sh --no-gate test:unstable',
+          'bash scripts/ci/db-integration.sh --no-gate test:unstable test:browser',
           ESCAPE('HEAD~1', 'HEAD'),
         ],
-        env: { COMPOSE_PROJECT_NAME: 'aibos-ci' },
+        env: BROWSER_ENV,
         onFailure: 1,
         history: true,
       },
@@ -662,7 +705,7 @@ function problems(files: Files): string[] {
     found.push('promotion-guard: report step');
   }
 
-  found.push(...databaseProblems(files));
+  found.push(...databaseProblems(files), ...browserProblems(files));
   // A deleted workflow breaks no rule of its own.
   for (const file of Object.keys(TIERS)) {
     if (files[file] === undefined) found.push(`${file}: missing`);
@@ -999,6 +1042,34 @@ describe('workflow structure', () => {
       'run: bash scripts/ci/db-integration.sh db-check',
       "run: 'true'",
       'db-check: command',
+    ],
+    [
+      'the browser suite dropped from gate.needs',
+      CI,
+      /( {2}gate:\n[\s\S]*?)browser, /,
+      '',
+      'browser: missing from gate.needs',
+    ],
+    [
+      'a conditional browser suite',
+      CI,
+      '    name: browser\n',
+      '    name: browser\n    if: false\n',
+      'browser: conditional',
+    ],
+    [
+      'a browser suite without the browser',
+      CI,
+      /( {2}browser:\n {4}name: [\s\S]*?)\/usr\/bin\/google-chrome/,
+      '',
+      'ci.yml browser: job shape',
+    ],
+    [
+      'a browser suite that runs nothing after a merge',
+      POST_MERGE,
+      'db-integration.sh --no-gate test:browser',
+      'db-integration.sh --no-gate typecheck',
+      'post-merge.yml browser: job shape',
     ],
     [
       'db-check dropped from gate.needs',

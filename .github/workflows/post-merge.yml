@@ -111,6 +111,22 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/db-integration.sh db-check
 
+  # The web app in a browser, against the API and a migrated, seeded database. The browser is the
+  # one of the runner image (its version is in the log): nothing is downloaded.
+  browser:
+    name: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      AIBOS_BROWSER_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh --no-gate test:browser
+
   # All history, the squash commit message included, and what this push replaced.
   secret-scan:
     name: secret-scan
@@ -160,7 +176,8 @@ jobs:
 
   job-times:
     name: job-times
-    needs: [static, tests, db-tests, db-leak, db-check, secret-scan, supply-chain, test-tamper]
+    needs:
+      [static, tests, db-tests, db-leak, db-check, browser, secret-scan, supply-chain, test-tamper]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

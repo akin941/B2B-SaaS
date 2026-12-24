@@ -12,6 +12,7 @@ scripts/dev/**
 **/vitest.workspace.*
 **/vitest.setup.*
 **/vite.config.*
+**/playwright.config.*
 **/eslint.config.*
 **/tsconfig*.json
 **/.prettierrc*

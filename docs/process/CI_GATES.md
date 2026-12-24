@@ -8,9 +8,9 @@ Her commit, sayıldığı yerde **bir kez** tam koşar: birleşmeden önce PR ko
 
 | Olay | İş akışı | İşler |
 |---|---|---|
-| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (2), `db-leak` (5), `db-check`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
+| `pull_request` (hedef `next` veya `main`) | `ci.yml` | `typecheck`, `lint`, `boundaries`, `test`, `ci-selftest` (2), `secret-scan`, `supply-chain`, `test-tamper`, `db-tests` (2), `db-leak` (5), `db-check`, `browser`, `select-targets`, `selection-record`, `gate`, `promotion-guard` |
 | görev dalına `push` (`next` ve `main` dışındaki her dal) | `branch-push.yml` | yalnız `secret-scan (branch push)` |
-| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (2), `db-leak` (5), `db-check`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
+| `next` veya `main`'e `push` | `post-merge.yml` | `static`, `tests`, `db-tests` (2), `db-leak` (5), `db-check`, `browser`, `secret-scan`, `supply-chain`, `test-tamper`, `job-times` |
 | gecelik | `nightly.yml` | `static`, `db-tests` (2), `db-leak` (5), `db-check`, `stability`, `supply-chain`, `secret-history`, `job-times` |
 
 - **Neden:** açık PR'ı olan bir dala her push aynı commit'i iki kez tam koşturuyordu (`push` ve `pull_request`); koşumlar aynı koşucu sınırı için yarışıyor, işler 4 dakikaya kadar bekliyordu. `next`'e push da `ci.yml` ile `post-merge.yml`'yi birlikte başlatıyordu.
@@ -38,11 +38,19 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 ## `gate`
 
-`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test` (paketlerin testleri), `ci-selftest` (kök öz testleri, iki parça; [Testlerin işlere dağılımı](#testlerin-işlere-dağılımı)), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests` ve `db-leak` (her parçaları) ile `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`ci-selftest`, `db-tests`, `db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
+`typecheck`, `lint` (ESLint ve Prettier), `boundaries`, `test` (paketlerin testleri), `ci-selftest` (kök öz testleri, iki parça; [Testlerin işlere dağılımı](#testlerin-işlere-dağılımı)), `test-tamper`, `secret-scan`, `supply-chain` (bağımlılık politikası ve SBOM), `db-tests` ve `db-leak` (her parçaları) ile `db-check` (veritabanı testleri, sızıntı kapısı ve migration denetimi; [Veritabanı işleri](#veritabanı-işleri)), `browser` ([Tarayıcı işi](#tarayıcı-işi)) ve `select-targets` (gölge hedef seçimi) işlerinin sonucunu toplar. Yalnız hepsi `success` ise yeşildir; `skipped`, `cancelled`, `failure` ve eksik sonuç kırmızıdır. Yeni bir iş `gate.needs` listesine girmezse yapı testi kırılır. Matrix işi (`ci-selftest`, `db-tests`, `db-leak`) `needs` içinde tek addır: parçalarından biri `failure` veya `cancelled` olursa işin sonucu da o olur; matrix'ten eksilen parçayı yapı testi yakalar.
 
 **Zorunlu kontrol yalnız `gate`'tir** (`main`'de ayrıca `promotion-guard`). İş ve parça adları (`db-leak (mutation-1)` …) zorunlu kontrol yapılmaz: parça sayısı değişir.
 
 `ci.yml`'nin `push` tetikleyicisi yoktur ve yapı testi eklenmesini reddeder. İşin adındaki `gate (push)` kolu yedektir: bir `push` koşumu dalı sınar, birleşme sonucunu değil, ve PR'ın `gate` kontrolünün yerine geçmemelidir.
+
+## Tarayıcı işi
+
+| İş | Koşan | Dosyalar | Sınır |
+|---|---|---|---|
+| `browser` | `scripts/ci/db-integration.sh --no-gate test:browser` | `apps/web/e2e/` altındaki `*.spec.ts` (Playwright) | 15 dk |
+
+`pnpm test:browser` (`scripts/dev/browser-tests.ts`) Compose veritabanını migrate edip sentetik fixture ile doldurur, API'yi ve derlenmiş web uygulamasını loopback'te başlatır ve paketi koşar. Tarayıcı **kurulu olandır**: yolu `AIBOS_BROWSER_PATH`'tedir (GitHub koşucusunda `/usr/bin/google-chrome`), indirme adımı ve yeni action yoktur; yol ve sürüm iş günlüğüne yazılır. Depo herkese açık olduğu için trace, video ve otomatik ekran görüntüsü kapalıdır; hata anındaki tek görüntü parola alanları boşaltılarak alınır ve yüklenmez. Paketin kendi denetimleri (yatay kaydırma, adsız kontrol, Tab ile erişilemeyen kontrol, yabancı adrese istek, sayfa hatası) `apps/web/e2e/checks.spec.ts`'te bilerek bozulmuş girdiyle kırmızı gösterilir.
 
 ## Testlerin işlere dağılımı
 
@@ -70,8 +78,8 @@ Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini k
 |---|---|---|---|
 | PR kapısı | `ci.yml` | her PR | tam paket (`gate`), ayrıca gölge `select-targets` |
 | Dal push'u | `branch-push.yml` | `next` ve `main` dışındaki her dala push; iptal edilmez | `secret-scan` |
-| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check` (PR kapısıyla aynı işler), `secret-scan` (bütün geçmiş), `supply-chain` (politika ve SBOM), `test-tamper` (push aralığı), `job-times` |
-| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
+| Merge sonrası | `post-merge.yml` | `next` ve `main`'e push; yeni push eskisini iptal etmez | `static` (tip, lint, format, sınır, `build`), `tests` (birim ve CI öz testleri), `db-tests`, `db-leak`, `db-check`, `browser` (PR kapısıyla aynı işler), `secret-scan` (bütün geçmiş), `supply-chain` (politika ve SBOM), `test-tamper` (push aralığı), `job-times` |
+| Gecelik | `nightly.yml` | her gün 02:17 UTC ve elle (`workflow_dispatch`) | `static`; `db-tests`, `db-leak`, `db-check`; `stability` (birim ve veritabanı paketleri önbelleksiz **üç kez**, ardından tarayıcı paketi bir kez); `supply-chain` (lisans taraması ve `pnpm audit`); `secret-history` (izlenen dosyalar ve bütün geçmiş); `job-times` |
 
 Dal push'u, merge sonrası ve gecelik katmanlar zorunlu kontrol değildir. Hiçbiri yazma izni almaz, issue açmaz, bir şey değiştirmez; başarısız koşum kırmızıdır ve nedeni iş özetindedir. **Zamanlanmış koşum yalnız iş akışı dosyası deponun varsayılan dalındayken başlar**; varsayılan dal değişmeden ve dosya oraya ulaşmadan gecelik koşum yoktur. `schedule` yalnız varsayılan dalın son hâlini sınar; `next` merge sonrası katmanla sınanır. Gecelik sır taraması da yalnız bu dalın geçmişini okur.
 

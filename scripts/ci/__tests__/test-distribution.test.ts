@@ -67,6 +67,23 @@ function suiteShard(suite: Suite, shard: string): readonly string[] {
   return items;
 }
 
+/** The files of the browser suite, as Playwright itself lists them; no browser is started. */
+let browserListing: string[] | undefined;
+function browserFiles(): string[] {
+  if (browserListing) return browserListing;
+  const app = join(root, 'apps/web');
+  const listed = JSON.parse(
+    execFileSync('node_modules/.bin/playwright', ['test', '--list', '--reporter=json'], {
+      cwd: app,
+      encoding: 'utf8',
+    }),
+  ) as { config: { rootDir: string }; suites: { file: string }[] };
+  browserListing = listed.suites.map(({ file }) =>
+    relative(root, join(listed.config.rootDir, file)),
+  );
+  return browserListing;
+}
+
 /** Everything `pnpm test:db` and `pnpm test:leak` run. */
 const databaseFiles = (): string[] => [
   ...unsharded('db-tests').flatMap((part) => listing(part)),
@@ -95,8 +112,11 @@ function filesOf(run: string, shard: string): string[] {
     // run-tests.ts runs what `pnpm test` runs (later-tiers.test.ts).
     case 'node scripts/ci/run-tests.ts --out dist/test-reports':
       return listing(rootScripts['test'] ?? '');
-    case 'bash scripts/ci/db-integration.sh --no-gate test:unstable':
-      return [...listing(rootScripts['test'] ?? ''), ...databaseFiles()];
+    // `pnpm test:browser` is scripts/dev/browser-tests.ts, which runs the whole Playwright suite.
+    case 'bash scripts/ci/db-integration.sh --no-gate test:browser':
+      return browserFiles();
+    case 'bash scripts/ci/db-integration.sh --no-gate test:unstable test:browser':
+      return [...listing(rootScripts['test'] ?? ''), ...databaseFiles(), ...browserFiles()];
   }
   const harmless =
     /^bash scripts\/ci\/gate\.sh (typecheck|lint|format|boundaries|test-tamper|secret-scan|dependency-policy|sbom| )+$/.test(
@@ -104,7 +124,9 @@ function filesOf(run: string, shard: string): string[] {
     ) || run === 'bash scripts/ci/db-integration.sh db-check';
   if (
     !harmless &&
-    /vitest|turbo run test|p?npm( run)? test|gate\.sh|-shards|db-integration|run-tests/.test(run)
+    /vitest|playwright|turbo run test|p?npm( run)? test|gate\.sh|-shards|db-integration|run-tests/.test(
+      run,
+    )
   ) {
     throw new Error(`a command that may run tests is not accounted for: ${run}`);
   }
@@ -207,6 +229,13 @@ describe('the distribution of the test files over the jobs', { timeout: 600_000 
       'shard: [scans, gates]',
       'shard: [scans]',
       'no job runs scripts/ci/__tests__/gate.test.ts',
+    ],
+    [
+      'a browser suite that is not run',
+      'ci',
+      'db-integration.sh --no-gate test:browser',
+      'db-integration.sh db-check',
+      'no job runs apps/web/e2e/keyboard.spec.ts',
     ],
     [
       'a database shard that is gone',

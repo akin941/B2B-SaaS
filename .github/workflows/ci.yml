@@ -207,6 +207,22 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/db-integration.sh db-check
 
+  # The web app in a browser, against the API and a migrated, seeded database. The browser is the
+  # one of the runner image (its version is in the log): nothing is downloaded.
+  browser:
+    name: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      AIBOS_BROWSER_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh --no-gate test:browser
+
   # SHADOW: says what a targeted run would have tested. No job reads it, none is skipped on its
   # advice (the structure test enforces that). It fails only when the script itself errors.
   select-targets:
@@ -269,7 +285,7 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
     # On one line: the structure test breaks copies of it to prove a missing job is noticed.
     # prettier-ignore
-    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, db-tests, db-leak, db-check, test-tamper, select-targets]
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, browser, db-tests, db-leak, db-check, test-tamper, select-targets]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

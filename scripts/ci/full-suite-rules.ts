@@ -21,7 +21,7 @@ export const PATH_RULES: readonly Rule[] = [
       /(^|\/)(\.npmrc|\.pnpmfile\.[^/]+|turbo\.jsonc?|(ts|js)config[^/]*\.json)$/i,
       /(^|\/)(eslint\.config\.[^/]+|\.eslintrc[^/]*|\.eslintignore)$/i,
       /(^|\/)(\.prettierrc[^/]*|prettier\.config\.[^/]+|\.prettierignore)$/i,
-      /(^|\/)(vitest\.([^/]+\.)?config\.[^/]+|vitest\.(workspace|setup)\.[^/]+|vite\.config\.[^/]+)$/i,
+      /(^|\/)(vitest\.([^/]+\.)?config\.[^/]+|vitest\.(workspace|setup)\.[^/]+|vite\.config\.[^/]+|playwright\.config\.[^/]+)$/i,
       /(^|\/)\.dependency-cruiser\.[^/]+$/i,
     ],
   },

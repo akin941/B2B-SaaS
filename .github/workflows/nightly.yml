@@ -90,20 +90,22 @@ jobs:
       - uses: ./.github/actions/setup
       - run: bash scripts/ci/db-integration.sh db-check
 
-  # Unit tests (the gate self-tests among them) and database tests, three times without a cache.
+  # Unit tests (the gate self-tests among them) and database tests, three times without a cache;
+  # then the browser suite, once.
   stability:
     name: stability
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       COMPOSE_PROJECT_NAME: aibos-ci
+      AIBOS_BROWSER_PATH: /usr/bin/google-chrome
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup
-      - run: bash scripts/ci/db-integration.sh --no-gate test:unstable
+      - run: bash scripts/ci/db-integration.sh --no-gate test:unstable test:browser
       - if: failure()
         run: |
           node scripts/ci/select-targets.ts --base HEAD~1 --head HEAD --out dist/selection.json

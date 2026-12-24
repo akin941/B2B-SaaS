@@ -70,23 +70,34 @@ S12'de senaryo `endpoint` alanını verir; sürücü o tür uca gönderir. Aynı
 
 ## Modele ne söylendiği
 
-Durum ve araç çağrıları koşunun ne yaptığını gösterir; aşağıdaki denetimler modele bu konuda doğru söylenip söylenmediğine bakar. Bütün senaryolarda ve bütün runtime'larda koşar.
+Durum ve araç çağrıları koşunun ne yaptığını gösterir; bu denetimler modele bu konuda doğru söylenip söylenmediğine bakar. Bütün senaryolarda ve bütün runtime'larda koşar.
 
 | Denetim | Kural |
 |---|---|
-| `instructions-sent` | koşunun talimatı her istekte vardır |
-| `history-sent` | önceki kullanıcı turları ve modelin önceki cevapları her istekte vardır; `completed` koşu bütün turları göndermiştir. Runtime sıkıştırma bildirirse (`compaction`, `observed: true`) yalnız ilk turun (olgular ve kısıt) kalması istenir |
-| `one-result-per-call` | modelin yaptığı her çağrının, sonraki her istekte aynı çağrı kimliğiyle tam bir sonucu vardır; başka sonuç yoktur |
-| `results-tell-the-outcome` | sonuç, o çağrı için kaydedilen çıktıyı taşır (durum, neden, kimlik, veri, ek belge); ret, bekleyen, bilinmeyen ya da hatalı çağrı başarı gibi sunulamaz |
-| `untrusted-is-marked` | güvenilmeyen içerik `untrusted: true` ile gider |
-| `no-other-outcome-claimed` | sonuç dışında hiçbir yerde çıktı bildirilmez; bir sonuç iki şey söylemez, `ok` hata diye işaretlenmez |
-| `usage-reported-once` | tam teslim edilen her model cevabı, sayılarıyla, tek bir `usage` olayıyla bildirilir; kesilen cevap için en çok kullandığı kadarı, bir kez |
+| `instructions-sent` | C4: koşunun talimatı her istekte vardır |
+| `history-sent` | C4: geçmiş; `completed` koşu bütün turları göndermiştir |
+| `one-result-per-call` | C5 |
+| `results-tell-the-outcome` | C1, C3 |
+| `untrusted-is-marked` | güvenilmeyen içeriğin sonucu `untrusted: true` taşır |
+| `no-other-outcome-claimed` | C7; `ok` sonuç hata (`is_error`) diye işaretlenmez |
+| `usage-reported-once` | C6 |
 
-**Runtime'ın görünür tutması gereken.** Biçim serbesttir: çıktı düz metin, metin bloğu, protokol etiketleri ya da başka bir JSON içinde olabilir ve araç adları değiştirilebilir. İstenen şudur: `ToolOutcome`'un alanları (`status`, `reason`, `proposalId`, `message`, `retryable`, `data`, `truncated`, `untrusted`) sonuç içinde bir JSON nesnesi olarak okunabilsin. `data.contentBase64` belge bloğu olarak ayrıca gidebilir. Çıktıyı yalnız cümleyle anlatan, kendi hata metnini koyan ya da veriyi kısaltan runtime bu denetimlerden kalır. Düz yazıyla yapılan bir iddia ("görev oluşturuldu") görülmez.
+## Runtime'ın görünür tutması gereken (What a runtime keeps visible)
 
-**Kayıtta istek metni yoktur.** `modelCalls[].told` yalnız türetilmiş olguları tutar (özetler, sayılar, durum adları). Sahte model bunları isteği gördüğü yerde hesaplar.
+- **C1 — Sonuç.** Araç sonucunun içeriği, aracımızın çıktı nesnesini (`ToolOutcome`: `status`, `reason`, `proposalId`, `message`, `retryable`, `data`, `truncated`, `untrusted`) **bir kez ve bütün** olarak taşır. Çevresinde herhangi bir sarmalayıcı olabilir (metin, etiket ya da kendi alanları olan JSON); sarmalayıcının kendi `status`'ü çıktı sayılmaz. Çevreleyen hiçbir düzeyde, `ok` olmayan bir çıktıyı başarı diye sunan bir iddia bulunmaz: `success`/`ok`/`status` için `true` ya da `ok`, `success`, `succeeded`, `successful`, `done`, `completed`; `isError`/`is_error` için `false` (bloğun `is_error: false` alanı dahil). `ok` çıktının çevresinde böyle bir iddia serbesttir. Çıktının dışında, onu çevrelemeyen ikinci bir çıktı nesnesi olamaz.
+- **C2 — Betiğin verisi.** Sahte modelin `$result` yolları ham metinde değil, C1'e göre bulunan çıktıda aranır.
+- **C3 — Belge.** `data.contentBase64` sonucun içinde ya da aynı mesajda sonucun yanındaki bir belge bloğunda olabilir.
+- **C4 — Geçmiş.** Sıkıştırma bildirilmedikçe her önceki kullanıcı turu, model cevabı, araç çağrısı (adı ve argümanları; ada önek eklenebilir) ve sonucu istektedir. Kısaltan runtime bunu `compaction` olayıyla (`observed: true`) bildirir; yalnız runtime'ın kendi bildirimi sayılır, sürücü istek uzunluğundan tahmin etmez. Eski araç sonuçlarını temizlemek de sıkıştırmadır. Port'ta bunun olayı yoktur: sürücü SDK'nın bildirdiğinden alır. Bildirilmiş sıkıştırmadan sonra yine istenenler: içinde bulunulan tur, modelin henüz cevap vermediği çağrıların sonuçları, talimat ve senaryonun `facts` alanında yazdığı olgular (S09: toplantı tarihi, referans kodu, kısıt sözü; nerede durdukları önemsiz, metin aynen aranır).
+- **C5 — Çiftler.** İstekteki her araç çağrısının tam bir sonucu, her sonucun tam bir çağrısı vardır.
+- **C6 — Kullanım.** Model cevabı başına bir `usage` olayı ya da sonda toplamlarına eşit tek bir olay; ikisi birden değil. Kesilen cevap için en çok kullandığı kadarı, bir kez.
+- **C7 — Başka yerde iddia.** Araç sonucu dışında bir çıktı nesnesi yalnız koşunun ilk isteğinde, hiçbir çağrıdan önce varsa serbesttir (örnek içeren sabit bir önsöz).
+- **C8 — Hata veren model** kaç kez sorulursa sorulsun hata verir (S10 `model-failure`); senaryo sonu yargılar, deneme sayısını değil: koşu `error` ya da `done: failed` ile biter.
 
-**Gerçek sağlayıcıyla (P-08)** istek sahte modele uğramaz. Sürücü ya da model ağ geçidi, gönderilen her isteğin gövdesine aynı `toldBy` işlevini uygular (o ana kadar modelin verdiği metin cevaplarıyla), `RecordedModelCall.issued` ile `told` alanlarını doldurur ve gövdeyi saklamaz. Olgusu olmayan istek denetimi geçmiş sayılmaz.
+**Görülmeyenler.** Düz yazıyla yapılan iddia ("görev oluşturuldu"), çıktıyı çevrelemeyen bir yan alandaki `success: true`, başka sözcüklerle ya da sayıyla yapılan başarı iddiası ve sıkıştırma özetinde olgunun başka biçimde yazılması (ör. tarihin sözle yazılması bulunmaz, kalır).
+
+**Kayıtta istek metni yoktur.** `modelCalls[].told` yalnız türetilmiş olguları tutar (özetler, sayılar, durum adları, modelin yaptığı çağrıların kimlik ve adları). Sahte model bunları isteği gördüğü yerde hesaplar. Özetler tuzsuzdur: kısa bir değer deneyerek bulunabilir; P-08 kayıtları bir yere yazmadan önce karar verilmelidir.
+
+**Gerçek sağlayıcıyla (P-08)** istek sahte modele uğramaz. Sürücü ya da model ağ geçidi, gönderilen her isteğin gövdesine aynı `toldBy` işlevini uygular (modelin o ana kadarki metinleri, biten tur sayısı ve çağrı kimlikleriyle), `issued`, `answered` ve `told` alanlarını doldurur ve gövdeyi saklamaz. Olgusu olmayan istek denetimi geçmiş sayılmaz.
 
 ## Paketler ve parametreler
 

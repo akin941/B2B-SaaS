@@ -1,4 +1,4 @@
-import { newId, TenantContext } from '@aibos/contracts';
+import { MAX_PERMISSION_CHARS, newId, TenantContext } from '@aibos/contracts';
 import { describe, expect, it } from 'vitest';
 import { createInterimPolicy, isPermissionKey, type PermissionKey } from './index.ts';
 
@@ -72,4 +72,13 @@ describe('a permission key', () => {
       expect(isPermissionKey(value)).toBe(false);
     },
   );
+});
+
+describe('the length of a permission key', () => {
+  const ofLength = (length: number) => `a.b.${'c'.repeat(length - 4)}`;
+
+  it('is at most what the audit records as the reason of a denial', () => {
+    expect(isPermissionKey(ofLength(MAX_PERMISSION_CHARS))).toBe(true);
+    expect(isPermissionKey(ofLength(MAX_PERMISSION_CHARS + 1))).toBe(false);
+  });
 });

@@ -20,6 +20,7 @@
     "@aibos/db": "workspace:*",
     "@aibos/events": "workspace:*",
     "@aibos/identity": "workspace:*",
+    "@aibos/organization": "workspace:*",
     "@aibos/platform": "workspace:*",
     "@aibos/registry": "workspace:*",
     "fastify": "5.12.10",

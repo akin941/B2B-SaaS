@@ -1,3 +1,5 @@
+import type { Generated } from 'kysely';
+
 /** The tables of this package, for its own queries. */
 export type OrgNodeType = 'legal_entity' | 'branch' | 'department' | 'team';
 export type OrgNodeStatus = 'active' | 'archived';
@@ -15,5 +17,12 @@ export type OrganizationTables = {
     tax_number: string | null;
     country: string | null;
     version: number;
+    updated_at: Generated<Date>;
+  };
+  /** Of @aibos/identity; read here before a node is archived. */
+  'app.membership': {
+    id: string;
+    home_node_id: string | null;
+    status: 'active' | 'inactive';
   };
 };

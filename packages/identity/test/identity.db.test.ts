@@ -245,6 +245,42 @@ describe('a membership', () => {
     });
   });
 
+  it('is not made active again on an archived home node, and says why', async () => {
+    const tenant = await newTenant();
+    const [nodeId, member] = [newId(), await join(tenant, user)];
+    await inTenant(tenant.id, (tx, ctx) => setMembershipStatus(tx, ctx, member.id, 1, 'inactive'));
+    await superuser.query(
+      `INSERT INTO app.org_node (tenant_id, id, type, name, status)
+       VALUES ($1, $2, 'legal_entity', 'Closed', 'archived')`,
+      [tenant.id, nodeId],
+    );
+    await superuser.query('UPDATE app.membership SET home_node_id = $1 WHERE id = $2', [
+      nodeId,
+      member.id,
+    ]);
+    const refusedRequest = newId();
+    const again = inTenant(
+      tenant.id,
+      (tx, ctx) => setMembershipStatus(tx, ctx, member.id, 2, 'active'),
+      refusedRequest,
+    );
+    await expect(again).rejects.toMatchObject({
+      name: 'AppError',
+      code: 'VALIDATION_FAILED',
+      params: { reason: 'org.home_node_archived' },
+    });
+    // What was refused is not recorded as done: the two events before it are all there are.
+    const { rows } = await superuser.query<{ action_key: string; request_id: string }>(
+      'SELECT action_key, request_id FROM app.audit_event WHERE resource_id = $1 ORDER BY 1',
+      [member.id],
+    );
+    expect(rows.map((row) => row.action_key)).toEqual([
+      'membership.create',
+      'membership.set_status',
+    ]);
+    expect(rows.map((row) => row.request_id)).not.toContain(refusedRequest);
+  });
+
   it.each<[string, (made: Membership) => Promise<unknown>, (made: Membership) => Promise<unknown>]>(
     [
       [

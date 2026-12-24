@@ -2,7 +2,7 @@
 import { Secret } from '@aibos/config';
 import { newId, type TenantContext } from '@aibos/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDb, issueTenantContext } from '../src/bootstrap/index.ts';
+import { createAuthDb, createDb, issueTenantContext } from '../src/bootstrap/index.ts';
 import { isOpenedWith, type Db, type TenantTx } from '../src/index.ts';
 import {
   createScratchDatabase,
@@ -52,6 +52,7 @@ describe('isOpenedWith', () => {
     await db.withTenantTx(ctx, (tx) => {
       expect(isOpenedWith(tx, { ...ctx })).toBe(false);
       expect(isOpenedWith(tx, same)).toBe(false);
+      expect(isOpenedWith(tx, undefined as never)).toBe(false);
       return Promise.resolve();
     });
     // The same context opens a second transaction; the handle of the first stays closed.
@@ -61,5 +62,23 @@ describe('isOpenedWith', () => {
       expect(isOpenedWith(first, ctx)).toBe(false);
       return Promise.resolve();
     });
+  });
+
+  it('knows no context for a transaction before a tenant is chosen', async () => {
+    const target = { role: 'app_auth', database: scratch.name, via: 'pooler' } as const;
+    const { host = '', port = 0, user = '', password } = localConnection(target);
+    const secret = new Secret(password as string);
+    const auth = await createAuthDb({ host, port, user, database: scratch.name, password: secret });
+    try {
+      await auth.withAuthTx((tx) => {
+        // A handle that no tenant context was registered for.
+        const handle = tx as unknown as TenantTx;
+        expect(isOpenedWith(handle, undefined as never)).toBe(false);
+        expect(isOpenedWith(handle, context())).toBe(false);
+        return Promise.resolve();
+      });
+    } finally {
+      await auth.close();
+    }
   });
 });

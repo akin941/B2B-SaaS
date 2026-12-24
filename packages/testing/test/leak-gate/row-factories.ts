@@ -101,7 +101,8 @@ registerRowFactory('app.org_node', {
         ...{ id, type: 'department', name: `node ${id}` },
         ...{ parent_id: branch, parent_type: 'branch' },
       },
-      change: { column: 'status', value: 'archived' },
+      // Not the status: the suite would archive the nodes that other rows are under.
+      change: { column: 'version', value: 2 },
     };
   },
 });

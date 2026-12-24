@@ -184,6 +184,7 @@ describe('defineRoute refuses', () => {
     ['a permission of two parts', { kind: 'tenant', permission: 'a.read' }],
     ['a permission of four parts', { kind: 'tenant', permission: 'a.b.c.read' }],
     ['a wildcard permission', { kind: 'tenant', permission: 'a.b.*' }],
+    ['a permission too long to audit', { kind: 'tenant', permission: `a.b.${'c'.repeat(97)}` }],
     ['an extra property', { kind: 'tenant', permission: 'a.b.read', optional: true }],
   ])('access: %s', (_, access) => {
     expect(() => define({ access })).toThrow('sample.thing.read');
@@ -194,6 +195,7 @@ describe('defineRoute refuses', () => {
     ['a response that is no schema', { response: {} }, 'response schema is missing'],
     ['no handler', { handler: undefined }, 'handler'],
     ['a short id', { id: 'read' }, 'id'],
+    ['an id too long to audit', { id: `a.${'b'.repeat(199)}` }, 'too long to audit'],
     ['HEAD', { method: 'HEAD' }, 'method'],
     ['a path outside /api/v1', { path: '/things' }, 'path'],
     ['a wildcard path', { path: '/api/v1/*' }, 'path'],

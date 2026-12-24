@@ -259,6 +259,8 @@ interface Reference {
   onUpdate: string;
   /** Holds the reference in some states of the row only: see `REFERENCES`. */
   unbound: boolean;
+  /** Columns beside the id in which a NULL switches the key off, with no other key to cover it. */
+  loose: string[];
 }
 
 /**
@@ -266,11 +268,18 @@ interface Reference {
  * names no row and no statement can give it a value, so it is left out of the probe, but only where
  * a second key to the same table, without any generated column, covers the rest of this one: that
  * key holds the reference in every state. Without it the key is `unbound`, which is a finding.
+ *
+ * A key is not checked at all while one of its columns is NULL (MATCH SIMPLE). The column paired
+ * with the target's `id` may be, a row without it refers to nothing. Any other column is `loose`,
+ * and no key holds the reference through it, unless it is NOT NULL or a CHECK ties it to the id:
+ * `(id IS NULL) = (column IS NULL)`. In a key without a target `id` the first column stands for it
+ * and has to be as tight as the rest.
  */
 const REFERENCES = `
 WITH pairs AS (
-  SELECT k.oid, k.conname, k.confrelid, k.confdeltype, k.confupdtype, u.position,
+  SELECT k.oid, k.conname, k.conrelid, k.confrelid, k.confdeltype, k.confupdtype, u.position,
          s.attname::text AS source, t.attname::text AS target,
+         NOT s.attnotnull AND k.confmatchtype <> 'f' AS nullable,
          s.attgenerated <> '' OR t.attgenerated <> '' AS generated,
          s.attgenerated <> '' AND t.attgenerated <> '' AND s.atttypid = 'boolean'::regtype AS state
   FROM pg_catalog.pg_constraint k
@@ -279,23 +288,55 @@ WITH pairs AS (
   JOIN pg_catalog.pg_attribute t ON t.attrelid = k.confrelid AND t.attnum = u.target
   WHERE k.contype = 'f' AND k.conrelid = $1::regclass
 ),
+anchored AS (
+  SELECT *,
+         first_value(source) OVER (
+           key ORDER BY source = 'tenant_id', target <> 'id', position) AS anchor,
+         bool_or(target = 'id' AND source <> 'tenant_id') OVER key AS by_id
+  FROM pairs
+  WINDOW key AS (PARTITION BY oid)
+),
+judged AS (
+  SELECT a.*, a.nullable AND a.source <> 'tenant_id' AND NOT a.state
+           AND (a.source <> a.anchor OR NOT a.by_id AND bool_or(a.source <> a.anchor) OVER key)
+           AND NOT EXISTS (
+             SELECT FROM pg_catalog.pg_constraint c
+             WHERE c.conrelid = a.conrelid AND c.contype = 'c' AND c.convalidated
+               AND pg_catalog.pg_get_expr(c.conbin, c.conrelid) IN (
+                 pg_catalog.format('((%I IS NULL) = (%I IS NULL))', a.anchor, a.source),
+                 pg_catalog.format('((%I IS NULL) = (%I IS NULL))', a.source, a.anchor))
+           ) AS loose
+  FROM anchored a
+  WINDOW key AS (PARTITION BY a.oid)
+),
 keys AS (
   SELECT oid, conname, confrelid, confdeltype, confupdtype,
          bool_or(state) AS stateful,
          bool_or(generated) AS generated,
          coalesce(array_agg(source || '>' || target) FILTER (WHERE NOT state), '{}') AS rest,
+         -- What another key has to hold in this one's place.
+         coalesce(array_agg(source || '>' || target) FILTER (
+           WHERE NOT state AND (NOT by_id OR source IN ('tenant_id', anchor))), '{}') AS reference,
+         coalesce(array_agg(source ORDER BY position) FILTER (WHERE loose), '{}') AS loose,
          coalesce(array_agg(source ORDER BY position)
            FILTER (WHERE NOT state AND source <> 'tenant_id'), '{}') AS columns,
          coalesce(array_agg(target ORDER BY position)
            FILTER (WHERE NOT state AND source <> 'tenant_id'), '{}') AS targets
-  FROM pairs GROUP BY oid, conname, confrelid, confdeltype, confupdtype
+  FROM judged GROUP BY oid, conname, confrelid, confdeltype, confupdtype
+),
+holding AS (
+  SELECT confrelid, rest FROM keys WHERE NOT generated AND cardinality(loose) = 0
 )
 SELECT k.conname::text AS name, n.nspname::text AS schema, c.relname::text AS table,
        k.columns, k.targets, k.confdeltype::text AS "onDelete", k.confupdtype::text AS "onUpdate",
        k.stateful AND NOT EXISTS (
-         SELECT FROM keys plain
-         WHERE plain.confrelid = k.confrelid AND NOT plain.generated AND plain.rest @> k.rest
-       ) AS unbound
+         SELECT FROM holding plain
+         WHERE plain.confrelid = k.confrelid AND plain.rest @> k.rest
+       ) AS unbound,
+       CASE WHEN NOT k.stateful AND NOT EXISTS (
+         SELECT FROM holding plain
+         WHERE plain.confrelid = k.confrelid AND plain.rest @> k.reference
+       ) THEN k.loose ELSE '{}' END AS loose
 FROM keys k
 JOIN pg_catalog.pg_class c ON c.oid = k.confrelid
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -324,6 +365,12 @@ async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenan
           `(tenant_id, ${key.columns.join(', ')})`,
       );
       continue;
+    }
+    if (key.loose.length > 0) {
+      add(
+        `a NULL in ${key.loose.join(', ')} switches the key off: make it NOT NULL, or tie it ` +
+          `to the id with CHECK ((id IS NULL) = (column IS NULL))`,
+      );
     }
     for (const command of ['UPDATE', 'DELETE'] as const) {
       const own = await bench.seed(a);

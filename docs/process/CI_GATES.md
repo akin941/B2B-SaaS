@@ -380,20 +380,9 @@ Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` nerede
 
 **GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 5 dk 55 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
 
-**Parçalar (H-18).** `scripts` ve `poc` komutları kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testi (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar; bu işler `db-tests`'in dışındadır.
+**Parçalar (H-20).** `next`'in 1b3a386 koşumunda (2026-12-24, tek koşum) `other-suites` 8 dk 17 s sürdü: `scripts` komutu 166 s, `poc` komutu 95 s, paketler ve sunucu 203 s, kalanı kurulum. Bu yüzden `scripts` ve `poc` kendi parçalarını aldı. Adı yazılı komut `package.json`'daki metinle birebir aynı olmalıdır; `test:db` içinde değişirse parçalar kırmızıdır. Matrix'ten eksilen veritabanı parçasını yapı testleri (`workflow.test.ts`, `test-distribution.test.ts`) `ci-selftest` işinde kırmızı yapar.
 
-| İş (yerel, tmpfs, `db-integration.sh`; tek koşum, yük 3–17) | Süre |
-|---|---|
-| `db-tests (db-package)` | 245 s |
-| `db-tests (scripts)` | 172 s |
-| `db-tests (poc)` | 104 s |
-| `db-tests (other-suites)` | 234 s |
-| `db-check` | 10 s |
-| `db-leak (catalog-and-behaviour)` / `(mutation-1)` | 430 s / 318 s |
-
-GitHub süreleri yalnız PR koşumundan okunur; henüz ölçülmedi.
-
-
+## Yerelde çalıştırma
 
 Taze bir klonda ilk `pnpm test`, sabit sürümlü gitleaks arşivini github.com'dan indirir (SHA-256 ile doğrulanır, `node_modules/.cache/gitleaks/` altında kalır). Ağ yoksa arşivi başka bir yerden getirip `GITLEAKS_ARCHIVE=<yol>` verin; özet yine doğrulanır.
 

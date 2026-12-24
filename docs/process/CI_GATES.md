@@ -127,6 +127,8 @@ Turborepo'yu yalnız kökteki `turbo.json` yapılandırır. Bir paketteki `turbo
 
 Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compose veritabanını `-ci` ile biten bir projede kendisi için başlatır, `gate.sh`'nin aynı adlı adımını koşar, hata olursa container loglarını basar, her durumda ortamı siler. `db-tests` ve `db-leak` adımları `DB_SHARD` varsa yalnız o parçayı koşar; `db` adımı onu hiç okumaz. Argümansız betik `db` adımının tamamını koşar; argüman olarak verilen `pnpm` betiklerini veritabanı açıkken ardından koşar, `--no-gate` ile yalnız veritabanını başlatır (gecelik `stability`). `db-tests`, `db-leak` ve `db-check` adımlarının komutları birlikte `db` adımınınkilere eşittir (`gate.test.ts`). `ci.yml`, `post-merge.yml` ve `nightly.yml` aynı üç işi taşır; yapı testi her birini **bütünüyle** (adım, matrix, sınır, değişken) karşılaştırır, tek fark `db:check` tabanıdır. Hiçbir veritabanı işi yol koşulu, `if` veya `continue-on-error` taşımaz.
 
+**Veri dizini bellektedir (yalnız CI).** `db-integration.sh` `AIBOS_DB_IN_MEMORY` değişkenini kurar; `scripts/dev/db` o zaman `infra/compose/compose.ci.yml`'yi ekler ve `pgdata` volume'u en çok 4 GB'lık bir tmpfs olur. Sunucu ve bütün ayarları geliştiricininkiyle aynıdır: `fsync`, `full_page_writes` ve `synchronous_commit` açık kalır (`fsync` çalışır, yalnız hemen döner). Yerel geliştirme volume'unu korur. Hiçbir test PostgreSQL'i veriyi koruyarak yeniden başlatmaz; yeniden başlatan bir test eklenirse bu düzen veriyi kaybeder. Kendiliğinden testler: değişkenin verilmesi (`db-integration.test.ts`), dosyanın yalnız o zaman eklenmesi (`db.test.ts`), volume dışında hiçbir şeyin değişmemesi (`compose-config.test.ts`).
+
 **`db:check` tabanı:** PR'da hedef dal; `next` veya `main`'e `push` sonrasında (`post-merge.yml`) push'tan önceki commit (`github.event.before`, çözülemezse hata); yerelde `origin/next`. Geçmişin tamamı gerekir (`fetch-depth: 0`); bilinmeyen ref veya sığ klon hatadır. Migration kuralları: [infra/README.md](../../infra/README.md).
 
 ### Sızıntı kapısının parçaları
@@ -350,6 +352,25 @@ Koruyucu betiklerin adını veya argümanlarını değiştirmek onay yolunu kili
 2. `main`'in zorunlu kontrollerinden yalnız `promotion-guard`'ı çıkarır.
 3. Yalnız o bir PR'ı birleştirir.
 4. Kontrolü hemen geri koyar ve sonraki PR'da göründüğünü doğrular.
+
+### Disk bağımlılığı ve bellekteki veri dizini (H-18)
+
+**Ölçülen (GitHub; iki koşum, aynı içerik, 2026-12-23):** `db-tests (other-suites)` işi PR #28 koşumunda 13 dk 30 s, birleşme sonrası koşumda 5 dk 52 s sürdü. Komut komut: paketler ve server 3 dk 12 s / 2 dk 42 s, `scripts` 5 dk 12 s / 1 dk 44 s, `poc` 3 dk 49 s / 42 s. Süreç ve zamanlayıcı bekleyen testler iki koşumda aynı sürdü; veritabanı oluşturan testler yavaş koşumda 4–8 kat uzundu (`check-migrations.db.test.ts` 312 / 82,6 s, `proposals.db.test.ts` 153,9 / 20,8 s).
+
+**Çıkarım (loglar kanıtlamaz):** yavaş koşucuda disk yazmaları yavaştı.
+
+**Ölçülen (yerel, dört çekirdek, başka işlerle yüklü; her satır tek koşum):**
+
+| Koşul | volume | tmpfs |
+|---|---|---|
+| disk sınırsız, `check-migrations` (üç koşum, yük 3–21) | 55, 101, 104 s | 61, 97, 108 s |
+| disk sınırsız, `poc` (üç koşum, aynı yük) | 73, 133, 162 s | 112, 92, 108 s |
+| diske yazma sınırı 100 IOPS, `check-migrations` / `poc` | 590 s'de bitmedi / ölçülmedi | 56 s / 66 s |
+| diske yazma sınırı 150 IOPS, `db:check contract phase` (12 durum, sırayla; iki koşum) | 66 ve 70 s | ölçülmedi |
+
+Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` neredeyse bedavadır ve sınırsız koşumlarda fark beklenmez. Sınır (`device_write_iops`) yavaş diski taklit eder: `pg_test_fsync` ile bir `fdatasync` 68 µs'den 11,7 ms'ye çıkar. tmpfs bu sınırdan etkilenmez. Sınır, GitHub koşucusunun modeli değildir. Ayarların tamamı (`pg_settings`, 400 satır) iki düzende aynıdır. Veri dizininin ölçülen en büyük hâli **185 MB** (`du`, 2 saniyede bir; `db-tests` parçaları, `db-check`, `db-leak` `catalog-and-behaviour` ve `mutation-1`); sınır 4 GB, koşucu belleği 16 GB.
+
+**`check-migrations.db.test.ts`.** Süresi depodaki migration sayısıyla **büyümez**: her durum kendi sentetik deposunu ve fixture migration'larını kullanır; süre durum sayısıyla büyür. Bir koşum 236 geçici veritabanı oluşturur ve siler. Şablondan kopyalamak bunu kısaltmaz (boş veritabanı 89 ms, kopya 79 ms). 119 durum artık eşzamanlı koşar: aynı adlar, aynı doğrulamalar; 144 ve 135 s yerine 71 s (yük 3–8; sonrası tek koşum). **Bu, veri dizininin bellekte olmasına dayanır:** 150 IOPS sınırında volume üstünde 12 durumun 3'ü zaman aşımıyla düştü (60 s test sınırı veya 5 s bağlantı sınırı; iki koşum; aynı durumlar sırayla geçti). Yavaş diskli bir geliştirici makinesinde de aynısı olabilir.
 
 ## Yerelde çalıştırma
 

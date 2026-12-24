@@ -75,16 +75,20 @@ const queueName = (value: unknown): string | undefined =>
  * What the library says of a failed fetch or of its upkeep. A fetch hands over a plain copy of the
  * error, not an `Error`, so `describeError` finds no code in it: the server's SQLSTATE and the
  * queue are taken here, each only in its own form. A Node code such as EPIPE has five letters too;
- * only the server's errors have a severity.
+ * only the server's errors have a severity. It never throws: an error's getters are anybody's code.
  */
 function fromLibrary(error: unknown): Record<string, string> {
-  const { code, severity, queue } = (error ?? {}) as Record<string, unknown>;
-  const sqlstate =
-    typeof severity === 'string' && typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)
-      ? code
-      : undefined;
-  const name = queueName(queue);
-  return { ...(sqlstate && { sqlstate }), ...(name && { queue: name }) };
+  try {
+    const { code, severity, queue } = (error ?? {}) as Record<string, unknown>;
+    const sqlstate =
+      typeof severity === 'string' && typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)
+        ? code
+        : undefined;
+    const name = queueName(queue);
+    return { ...(sqlstate && { sqlstate }), ...(name && { queue: name }) };
+  } catch {
+    return {};
+  }
 }
 
 /**

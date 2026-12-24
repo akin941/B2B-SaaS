@@ -89,7 +89,7 @@ Günlüğe ve işin `output` alanına yalnız kimlik ve gerekçe kodu yazılır;
 - **16 KiB sınırı yalnız `app_runtime`'ı bağlar.** `app_queue` ve `app_owner` (migration, elle bakım) daha uzun iş yazabilir. Kütüphane işi okurken hata alırsa onu ayıklamaz, hep aynı işe döner: metin olarak yaklaşık 1 GB'ı aşan bir iş kuyruğu durdurur, 512 MB'ı aşan worker sürecini düşürür. Belirtisi, art arda `queue-error` satırları veya `ERR_STRING_TOO_LONG` ile kapanan süreçtir; çözüm o satırı silmektir. Elle yalnız `data`'sı değişmemiş işler taşınmalıdır. `queue-error` satırı şöyledir (kütüphane `Error` değil düz bir nesne verir, bu yüzden `error` alanı `object` yazar; `sqlstate` yalnız sunucu hatasında, `queue` yalnız kuyruk belliyse bulunur):
 
   ```text
-  {"time":"…","level":"error","event":"queue-error","error":"object","sqlstate":"54000","queue":"work.notify_owner"}
+  {"time":"…","level":"error","event":"queue-error","sqlstate":"54000","queue":"work.notify_owner","error":"object"}
   ```
 
 ## Dead letter kuyruğunu elle boşaltmak

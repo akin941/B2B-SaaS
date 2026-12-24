@@ -400,6 +400,9 @@ function judgeGrants(catalog: Catalog, libraries: Allowlisted['libraries'], add:
   for (const { role, privilege, object } of catalog.forbidden) {
     add('runtime-grants', object, `${role} has ${privilege}`, true);
   }
+  for (const { role, name } of catalog.lostBuiltins) {
+    add('needed-builtin', name, `${role} cannot execute it`, true);
+  }
   // app_auth works before a tenant is chosen: it holds nothing unless an entry says so. Its
   // policies are judged with their tables: any that is not in a replacement list is a finding.
   const auth = new Map<string, string[]>();

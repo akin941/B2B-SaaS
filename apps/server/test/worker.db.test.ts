@@ -184,6 +184,44 @@ it('records the actor of the job in the audit, once however often the event is d
   }
 });
 
+it('names the SQLSTATE and the queue of a queue that cannot be read, and nothing else', async () => {
+  const written: string[] = [];
+  vi.spyOn(process.stderr, 'write').mockImplementation((text) => {
+    written.push(String(text));
+    return true;
+  });
+  // By hand, as the owner: more than a gigabyte as text, which the server cannot write out. The one
+  // fetch of the queue reads it, and fails for as long as it is there.
+  const owner = await scratch.connect('app_owner');
+  const { rows } = await owner.query<{ id: string }>(
+    `INSERT INTO pgboss.job (name, data, dead_letter)
+     SELECT name, (SELECT jsonb_agg('1e131071'::numeric) FROM generate_series(1, 9000)), dead_letter
+     FROM pgboss.queue WHERE name = $1 RETURNING id`,
+    [NAME],
+  );
+  const consumer = defineConsumer({
+    ...{ name: NAME, event: Noted },
+    handle: () => Promise.resolve(),
+  });
+  const worker = await runWorker(env(), [consumer]);
+  try {
+    await vi.waitFor(() => {
+      expect(written.join('')).toContain('queue-error');
+    }, 60_000);
+  } finally {
+    await superuser.query('DELETE FROM pgboss.job WHERE id = $1', [rows[0]?.id]);
+    await worker.close();
+    await owner.end();
+  }
+  const line = written.find((text) => text.includes('queue-error')) ?? '';
+  const { time, ...entry } = JSON.parse(line) as Record<string, unknown>;
+  expect(entry).toEqual({
+    ...{ event: 'queue-error', level: 'error', error: 'object' },
+    ...{ sqlstate: '54000', queue: NAME },
+  });
+  expect(Date.parse(String(time))).not.toBeNaN();
+});
+
 it('does not start a consumer whose lease one transaction can outlast', async () => {
   const consumer = defineConsumer({
     ...{ name: NAME, event: Noted },

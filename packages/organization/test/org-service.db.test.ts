@@ -104,7 +104,7 @@ async function openWorld(poolSize = 4) {
       const { rows } = await superuser.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM pg_stat_activity
          WHERE datname = $1 AND (wait_event_type = 'Lock' OR
-           (state = 'idle in transaction' AND query LIKE '%pg_try_advisory_xact_lock%'))`,
+           (state = 'idle in transaction' AND query LIKE '%app.try_lock_tenant_topic%'))`,
         [scratch.name],
       );
       if ((rows[0]?.n ?? 0) >= count) return;

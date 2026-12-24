@@ -52,6 +52,45 @@ REVOKE EXECUTE ON FUNCTION
 FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 REVOKE UPDATE ON pg_catalog.pg_settings FROM PUBLIC, app_runtime, app_auth, app_queue CASCADE;
 
+-- Built-ins that act on other sessions, or leave something behind that no rollback takes back. A
+-- session-level advisory lock stays on a direct connection after its transaction and can hold up
+-- the maintenance of the queue for every tenant; a transaction-level one with a key of the caller's
+-- choosing is another tenant's, or the queue's, for as long as the transaction. So each role gets
+-- back exactly what it uses. app_owner: the migration runner and its library lock for the session,
+-- and app.try_lock_tenant_topic (the one way app_runtime locks) runs with its rights. app_queue:
+-- the two locks the queue library takes. Releasing a lock stays open: it needs one to release.
+REVOKE EXECUTE ON FUNCTION
+  pg_catalog.pg_advisory_lock(bigint),
+  pg_catalog.pg_advisory_lock(integer, integer),
+  pg_catalog.pg_advisory_lock_shared(bigint),
+  pg_catalog.pg_advisory_lock_shared(integer, integer),
+  pg_catalog.pg_try_advisory_lock(bigint),
+  pg_catalog.pg_try_advisory_lock(integer, integer),
+  pg_catalog.pg_try_advisory_lock_shared(bigint),
+  pg_catalog.pg_try_advisory_lock_shared(integer, integer),
+  pg_catalog.pg_advisory_xact_lock(bigint),
+  pg_catalog.pg_advisory_xact_lock(integer, integer),
+  pg_catalog.pg_advisory_xact_lock_shared(bigint),
+  pg_catalog.pg_advisory_xact_lock_shared(integer, integer),
+  pg_catalog.pg_try_advisory_xact_lock(bigint),
+  pg_catalog.pg_try_advisory_xact_lock(integer, integer),
+  pg_catalog.pg_try_advisory_xact_lock_shared(bigint),
+  pg_catalog.pg_try_advisory_xact_lock_shared(integer, integer),
+  pg_catalog.pg_cancel_backend(integer),
+  pg_catalog.pg_terminate_backend(integer, bigint),
+  pg_catalog.pg_notify(text, text),
+  pg_catalog.pg_logical_emit_message(boolean, text, text, boolean),
+  pg_catalog.pg_logical_emit_message(boolean, text, bytea, boolean)
+FROM PUBLIC, app_owner, app_runtime, app_auth, app_queue CASCADE;
+GRANT EXECUTE ON FUNCTION
+  pg_catalog.pg_advisory_lock(bigint),
+  pg_catalog.pg_try_advisory_xact_lock(bigint)
+TO app_owner;
+GRANT EXECUTE ON FUNCTION
+  pg_catalog.pg_advisory_xact_lock(bigint),
+  pg_catalog.pg_try_advisory_xact_lock(bigint)
+TO app_queue;
+
 -- Functions are executable by PUBLIC when created, and a SECURITY DEFINER one runs as app_owner.
 -- Not per schema: a default granted globally cannot be revoked IN SCHEMA.
 ALTER DEFAULT PRIVILEGES FOR ROLE app_owner REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
@@ -108,8 +147,9 @@ REVOKE ALL ON FUNCTION app.open_tenant_transaction(uuid, text)
 GRANT EXECUTE ON FUNCTION app.open_tenant_transaction(uuid, text) TO app_runtime;
 
 -- The same for the pre-login role: names the one person whose memberships app_auth may read in this
--- transaction. The two openers are the only SECURITY DEFINER functions (ADR-0025), and neither role
--- may execute the other's.
+-- transaction. Neither role may execute the other's opener. The SECURITY DEFINER functions are
+-- these two and app.try_lock_tenant_topic (packages/organization/migrations), which needs no right
+-- that takes a superuser to state and so is a migration's (ADR-0025).
 CREATE OR REPLACE FUNCTION app.open_user_transaction(user_id uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$

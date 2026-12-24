@@ -221,3 +221,35 @@ Katalog kapısı policy metnini kanonik metinle birebir karşılaştırdığı i
 - `SET app.tenant_id` ile tenant'ı kendisi değiştirebilir (utility deyimi). Bir `SELECT` içinden değiştiremez: `set_config` rolde yoktur. Ham yürütücü bağlamı bu yüzden `SET` ile kurar.
 
 **Diğer:** süre kanalları ve kütüphane şemaları denenmez. `SECURITY DEFINER` fonksiyon yalnız argümansız çağrılır; yalnız belirli bir tenant'a veya koşula açılan bir fonksiyon görülmez.
+
+## Route kapısı (T3, T6, T8)
+
+`routes.ts`: her route, bir tenant'ın kullanıcısıyla öbür tenant'ın kimliklerine karşı, sonra ikisi yer değiştirerek. `pnpm test:leak:routes` (önce `pnpm db:up`) kapıyı ve bilerek bozulmuş sunucularla kanıtını koşar; iki dosya da `apps/server`'ın veritabanı testidir (`pnpm test:db` içinde de koşar), `pnpm test:leak` içinde değil.
+
+**Yeni route eklerken** fixture'ını route testlerinin yanına yazın (`apps/server/test/*.fixtures.ts`): o tenant'ın kendi kayıtlarıyla başarılı bir istek, başarı durumu ve yazdığı tablolar. Fixture'ı olmayan `tenant` route'u ve kayıt kimliği taşıyan route kırmızıdır. Kayıt kimliği olmayan `session`/`public` route'u gerekçeli listeye yazılır. `GET` cevabı, öbür tenant'a satır eklenince değişmemelidir; yeni tenant tablosu `grow()`'a eklenmezse kapı kırmızıdır.
+
+| Kural | İhlal |
+|---|---|
+| `coverage` | fixture yok, fazla veya bayat; kontrol edilen route sayısı manifest'teki `tenant` route'larından az |
+| `fixture` | `resourceIds` girdisi dolmuyor; dolan kimlik kendi kaydı değil; yazdığını söylediği tablo değişmiyor |
+| `own-ok` | kendi isteği başarılı değil veya cevap şemaya uymuyor (bu yön başka hiçbir şey kanıtlamaz) |
+| `foreign-id` | öbür tenant'ın kimliği (tek tek, hepsi birden, dizide kendininkiyle karışık) 403/404 dışında cevap alıyor veya kendi verisine yazıyor |
+| `unknown-id` | yabancı kimlik ile hiç olmayan kimlik farklı cevap alıyor (durum, `requestId` hariç gövde, başlık adları) |
+| `undeclared-id` | istekte bir kayıt kimliği var ve `resourceIds`'te yazmıyor (`notRecordIds` dahil; yine de değiştirilip denenir) |
+| `no-foreign-data` | cevapta öbür tenant'ın kimliği veya kanaryası; ya da `GET` cevabı öbür tenant'ın satırlarıyla değişiyor |
+| `foreign-unchanged` | öbür tenant'ın herhangi bir tenant tablosundaki satırı değişiyor |
+| `trail` | kendi audit izine öbür tenant'ın kimliği yazılıyor veya yabancı ret, bilinmeyen retten farklı kayıt bırakıyor |
+| `injected-tenant` | header, query veya body'deki yabancı tenant kimliği cevabı değiştiriyor |
+| `no-session` | cookie yokken, bozukken veya oturum kapanmışken 401 dışında cevap ya da satır değişikliği |
+| `server-status`, `log`, `suite-error` | 429 veya 5xx; sunucu çıktısında kanarya ya da boş çıktı; kapının kendi hatası |
+
+**Hangi savunma hattını sınar:** M1'de RLS'ten başka uygulama düzeyi tenant filtresi yoktur (`scopeFilter`, A2-03). Güvenlik mimarisi §5'in "RLS kapalı, uygulama filtresi açık" yarısı A2-04 ile sınanabilir hale gelir.
+
+**Görmedikleri:**
+
+- Yazan bir route'un cevabında, kimlik ve kanarya taşımayan yabancı veri (sayı, toplam, ad): satır ekleyip karşılaştırma yalnız `GET` içindir.
+- Fixture'ın göndermediği isteğe bağlı alanlar, `union` dalları, kayıt durumuna bağlı yollar. Kayıt kimliği taşımayan bir adla gizlenen bir kimlik, ancak fixture onu gönderirse bulunur.
+- Kodlanmış kimlikler (base64, tiresiz, sayı) ve hiçbir tenant tablosunda geçmeyen kimlikler.
+- Tenant tabloları dışındaki yan etkiler: `app.active_tenant`, global ve auth tabloları, `pgboss` işleri, dosyalar, dış sistemler.
+- Zamanlama kanalı, eşzamanlılık, aynı tenant içindeki rol ve kapsam (A2-04).
+- `public` route'lara saldırılmaz. Sunucu çıktısı yalnız tek günlük fonksiyonundan yakalanır; o fonksiyon kanaryayı zaten hiçbir alanda taşıyamaz, `log` kuralı yalnız bunun dışında verilen çıktıda kırmızı olabilir.

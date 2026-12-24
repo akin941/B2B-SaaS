@@ -33,6 +33,8 @@ const SETTINGS = [
   'overrides:',
   "  'better-auth>vitest': '-'",
   "  'better-auth>pg': '-'",
+  "  'better-auth>react': '-'",
+  "  'better-auth>react-dom': '-'",
   '',
 ].join('\n');
 const CONFIG = {
@@ -89,8 +91,13 @@ const soon = (days: number): string =>
 const LIBRARY = {
   name: 'better-auth',
   dependencies: { left: '^1.0.0' },
-  peerDependencies: { vitest: '^5.0.0', pg: '^8.0.0', react: '^19.0.0' },
-  peerDependenciesMeta: { vitest: { optional: true }, pg: { optional: true } },
+  peerDependencies: { vitest: '^5.0.0', pg: '^8.0.0', react: '^19.0.0', 'react-dom': '^19.0.0' },
+  peerDependenciesMeta: {
+    vitest: { optional: true },
+    pg: { optional: true },
+    react: { optional: true },
+    'react-dom': { optional: true },
+  },
 };
 const GOOD: Answers = {
   config: CONFIG,

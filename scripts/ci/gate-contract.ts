@@ -17,6 +17,7 @@ export const REQUIRED_JOBS: readonly string[] = [
   'db-tests',
   'db-leak',
   'db-check',
+  'browser',
   'test-tamper',
   'select-targets',
 ];

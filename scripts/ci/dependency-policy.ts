@@ -49,6 +49,8 @@ const REMOVED_PEERS: Readonly<Record<string, Readonly<Record<string, string>>>> 
   'better-auth': {
     vitest: 'Only its test utilities import it, which auth-library-entries forbids',
     pg: 'It gets its database from our adapter: the driver ships with packages/db, not with it',
+    react: 'Only its browser client imports it, which nothing here does: React ships with apps/web',
+    'react-dom': 'As react: the server must not count as shipping it',
   },
 };
 

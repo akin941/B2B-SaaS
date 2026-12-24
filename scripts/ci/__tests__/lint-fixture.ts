@@ -29,7 +29,9 @@ export function lintFiles(
         extends: `${up}tsconfig.base.json`,
         compilerOptions: { allowImportingTsExtensions: true },
         include:
-          dir === '.' ? ['scripts/**/*.ts'] : ['src/**/*.ts', 'src/**/*.cts', 'test/**/*.ts'],
+          dir === '.'
+            ? ['scripts/**/*.ts']
+            : ['src/**/*.ts', 'src/**/*.cts', 'test/**/*.ts', 'e2e/**/*.ts'],
       }),
     );
   }

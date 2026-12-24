@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
-import { useApp, useSlow, useStoreState } from './context.tsx';
+import { useAnnounce, useApp, useSlow, useStoreState } from './context.tsx';
 import { Heading, Notice, Standalone } from './parts.tsx';
 
 type Missing = { readonly email: boolean; readonly password: boolean };
@@ -18,6 +18,15 @@ export function SignInScreen() {
   const summary = useRef<HTMLDivElement>(null);
   const sending = pending === 'sign-in';
   const slow = useSlow(sending);
+
+  const expired = session.kind === 'anonymous' && session.why === 'expired';
+  useAnnounce(
+    sending
+      ? [t('signIn.submitting'), ...(slow ? [t('common.slow')] : [])].join(' ')
+      : expired
+        ? t('signIn.expired')
+        : null,
+  );
 
   useEffect(() => {
     store.clearFailure();
@@ -52,15 +61,14 @@ export function SignInScreen() {
     <Standalone>
       <Heading>{t('signIn.title')}</Heading>
       <p className="lead">{t('signIn.intro')}</p>
-      {session.kind === 'anonymous' && session.why === 'expired' && !failure && !incomplete ? (
-        <Notice kind="info" role="status">
+      {expired && !failure && !incomplete ? (
+        <Notice kind="info">
           <p>{t('signIn.expired')}</p>
         </Notice>
       ) : null}
       {incomplete || failure ? (
         <Notice
           kind="error"
-          role="alert"
           ref={summary}
           {...(incomplete || refused ? { title: t('signIn.failedTitle') } : {})}
         >
@@ -129,8 +137,7 @@ export function SignInScreen() {
             <button
               type="button"
               className="reveal"
-              aria-label={t('signIn.showPasswordLabel')}
-              aria-pressed={visible}
+              aria-label={visible ? t('signIn.hidePasswordLabel') : t('signIn.showPasswordLabel')}
               aria-controls="password"
               onClick={() => {
                 setVisible((shown) => !shown);
@@ -145,12 +152,16 @@ export function SignInScreen() {
             </p>
           ) : null}
         </div>
-        <button type="submit" className="button button-primary button-wide" disabled={sending}>
+        {/* Not `disabled`: that would throw the focus away. `submit` ignores a second press. */}
+        <button
+          type="submit"
+          className="button button-primary button-wide"
+          aria-disabled={sending || undefined}
+          aria-busy={sending || undefined}
+        >
           {sending ? t('signIn.submitting') : t('signIn.submit')}
         </button>
-        <p className="slow" role="status">
-          {slow ? t('common.slow') : null}
-        </p>
+        {slow ? <p className="slow">{t('common.slow')}</p> : null}
       </form>
       <p className="help">{t('signIn.help')}</p>
     </Standalone>

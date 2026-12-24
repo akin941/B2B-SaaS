@@ -3,7 +3,7 @@ import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { NAVIGATION } from '../navigation.ts';
 import { activeMembership } from '../state/store.ts';
-import { useApp, useOnline, useStoreState } from './context.tsx';
+import { useAnnounce, useApp, useOnline, useStoreState } from './context.tsx';
 import { Brand, LanguageSwitch, Notice } from './parts.tsx';
 import { UserMenu } from './user-menu.tsx';
 
@@ -12,6 +12,7 @@ export function Shell() {
   const { t } = translator;
   const { session, failure } = useStoreState();
   const online = useOnline();
+  useAnnounce(online ? null : translator.t('common.offline'));
   const path = useRouterState({ select: (state) => state.location.pathname });
   // A notice of a failure belongs to the page where it happened.
   useEffect(() => {
@@ -71,12 +72,12 @@ export function Shell() {
       {/* Keyed: nothing that was on the screen survives a change of tenant. */}
       <main id="content" className="content" tabIndex={-1} key={epoch}>
         {online ? null : (
-          <Notice kind="error" role="status">
+          <Notice kind="info">
             <p>{t('common.offline')}</p>
           </Notice>
         )}
         {failure ? (
-          <Notice kind="error" role="alert">
+          <Notice kind="error" alert>
             <p>{translator.failure(failure)}</p>
           </Notice>
         ) : null}

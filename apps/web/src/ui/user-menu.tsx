@@ -48,7 +48,7 @@ export function UserMenu({
       className="user-menu"
       ref={root}
       onBlur={(event) => {
-        // Tabbing on closes it. A disabled button has no next element: then it stays.
+        // Tabbing on closes it.
         const next = event.relatedTarget;
         if (next && !event.currentTarget.contains(next)) setOpen(false);
       }}
@@ -78,7 +78,8 @@ export function UserMenu({
         <button
           type="button"
           className="button button-wide"
-          disabled={pending !== null}
+          aria-disabled={pending !== null || undefined}
+          aria-busy={pending === 'sign-out' || undefined}
           onClick={() => void store.signOut()}
         >
           {pending === 'sign-out' ? t('common.signingOut') : t('common.signOut')}

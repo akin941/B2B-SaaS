@@ -1,8 +1,8 @@
 /** The small pieces that several screens share. */
 import { useMatch } from '@tanstack/react-router';
-import { useEffect, useRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
 import { LOCALES } from '../i18n/index.ts';
-import { useApp, useSlow } from './context.tsx';
+import { useAnnounce, useApp, useSlow } from './context.tsx';
 
 /**
  * The one `h1` of a screen. It names the document, and after a navigation it takes the focus, so
@@ -70,27 +70,37 @@ export function Brand() {
   );
 }
 
-/** A message in a box. The sign before it says its kind without colour. */
+/**
+ * A message in a box. The sign before it says its kind without colour. One that is given a `ref`
+ * takes the focus and is read then; `alert` is for one that nothing moves the focus to.
+ */
 export function Notice({
   kind,
   title,
   children,
   ref,
-  role,
+  alert = false,
 }: {
   readonly kind: 'error' | 'info';
   readonly title?: string;
   readonly children: ReactNode;
   readonly ref?: Ref<HTMLDivElement>;
-  readonly role?: 'alert' | 'status';
+  readonly alert?: boolean;
 }) {
+  const text = useId();
   return (
-    <div className={`notice notice-${kind}`} ref={ref} role={role} tabIndex={ref ? -1 : undefined}>
+    <div
+      className={`notice notice-${kind}`}
+      ref={ref}
+      tabIndex={ref ? -1 : undefined}
+      role={alert ? 'alert' : ref ? 'group' : undefined}
+      aria-labelledby={ref && !alert ? text : undefined}
+    >
       <svg className="notice-sign" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
         <circle cx="10" cy="10" r="8.25" />
         <path d={kind === 'error' ? 'M10 5.75v5M10 13.75v.5' : 'M10 9.25v5M10 5.75v.5'} />
       </svg>
-      <div className="notice-text">
+      <div className="notice-text" id={text}>
         {title === undefined ? null : <p className="notice-title">{title}</p>}
         {children}
       </div>
@@ -99,14 +109,16 @@ export function Notice({
 }
 
 /** Says that something is loading, and after a while that it takes long. */
-export function Loading({ label }: { readonly label?: string }) {
+export function Loading() {
   const { translator } = useApp();
+  const { t } = translator;
   const slow = useSlow(true);
+  useAnnounce(slow ? `${t('common.loading')} ${t('common.slow')}` : t('common.loading'));
   return (
-    <div className="loading" role="status">
+    <div className="loading">
       <span className="spinner" aria-hidden="true" />
-      <span>{label ?? translator.t('common.loading')}</span>
-      {slow ? <span className="loading-slow">{translator.t('common.slow')}</span> : null}
+      <span>{t('common.loading')}</span>
+      {slow ? <span className="loading-slow">{t('common.slow')}</span> : null}
     </div>
   );
 }

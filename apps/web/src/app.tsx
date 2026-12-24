@@ -18,10 +18,12 @@ export function App({
 }) {
   const [locale, setLocale] = useState(initialLocale);
   const [shown] = useState<{ path: string | null }>(() => ({ path: null }));
+  const [said, setSaid] = useState('');
   const value = useMemo<AppContextValue>(
     () => ({
       store,
       shown,
+      announce: setSaid,
       translator: createTranslator(locale),
       setLocale: (next) => {
         rememberLocale(storage, next);
@@ -51,6 +53,9 @@ export function App({
   return (
     <AppContext value={value}>
       <RouterProvider router={router} />
+      <div className="visually-hidden" role="status">
+        {said}
+      </div>
     </AppContext>
   );
 }

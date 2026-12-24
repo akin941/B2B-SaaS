@@ -7,6 +7,8 @@ export interface AppContextValue {
   readonly store: Store;
   readonly translator: Translator;
   readonly setLocale: (locale: Locale) => void;
+  /** Puts a text into the live region of the app; an empty one empties it. */
+  readonly announce: (text: string) => void;
   /** The path whose heading was last shown: at the next one the heading gets the focus. */
   readonly shown: { path: string | null };
 }
@@ -17,6 +19,21 @@ export function useApp(): AppContextValue {
   const value = use(AppContext);
   if (!value) throw new Error('no AppContext');
   return value;
+}
+
+/**
+ * Has a screen reader say `text` while it applies. A region that appears together with its text is
+ * often not read out, so there is one region that stays, and only its content changes.
+ */
+export function useAnnounce(text: string | null): void {
+  const { announce } = useApp();
+  useEffect(() => {
+    if (text === null) return;
+    announce(text);
+    return () => {
+      announce('');
+    };
+  }, [text, announce]);
 }
 
 export function useStoreState(): State {

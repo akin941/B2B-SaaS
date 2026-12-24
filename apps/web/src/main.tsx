@@ -25,11 +25,7 @@ async function start(element: HTMLElement): Promise<void> {
   const view = createRoot(element);
   const storage = localStore();
   const loading = createTranslator(chosenLocale(storage, 'tr'));
-  view.render(
-    <div className="splash" role="status">
-      {loading.t('common.loading')}
-    </div>,
-  );
+  view.render(<main className="splash">{loading.t('common.loading')}</main>);
 
   const result = await loadConfig((input, init) => fetch(input, init));
   if (!result.ok) {

@@ -27,7 +27,7 @@ export function ConfigError({
       <main id="content" className="standalone-main">
         <div className="card standalone-card">
           <h1>{first.t('config.title')}</h1>
-          <Notice kind="error" role="alert">
+          <Notice kind="error" alert>
             <p>{first.t(`config.${reason}`)}</p>
           </Notice>
           <div className="other-language" lang={second.locale}>

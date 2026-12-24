@@ -31,7 +31,9 @@ function Root() {
   }, [router, target]);
 
   if (session.kind === 'loading') return <Splash />;
-  if (session.kind === 'unreachable') return <Unreachable failure={session.failure} />;
+  if (session.kind === 'unreachable') {
+    return <Unreachable failure={session.failure} trying={session.trying} />;
+  }
   // Not a frame of a screen that the person is about to leave.
   return target === undefined ? <Outlet /> : null;
 }

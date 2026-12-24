@@ -23,6 +23,7 @@ export const en: Catalogue = {
   'signIn.showPassword': 'Show',
   'signIn.hidePassword': 'Hide',
   'signIn.showPasswordLabel': 'Show password',
+  'signIn.hidePasswordLabel': 'Hide password',
   'signIn.submit': 'Sign in',
   'signIn.submitting': 'Signing in…',
   'signIn.help': 'If you do not have an account, ask your administrator.',
@@ -38,7 +39,7 @@ export const en: Catalogue = {
     one: 'You are a member of {count} workspace.',
     other: 'You are a member of {count} workspaces. Choose the one to work in.',
   },
-  'tenant.current': 'Open now',
+  'tenant.current': 'Current',
   'tenant.switching': 'Opening the workspace…',
   'tenant.back': 'Back to the home page',
   'tenant.signedInAs': 'You are signed in as {email}.',
@@ -46,6 +47,8 @@ export const en: Catalogue = {
   'tenant.none':
     'Your account does not belong to a workspace yet. Ask your administrator to add you.',
   'tenant.checkAgain': 'Check again',
+  'tenant.checking': 'Checking…',
+  'tenant.stillNone': 'You have not been added to a workspace yet.',
 
   'shell.navigation': 'Main menu',
   'shell.workspace': 'Workspace',
@@ -87,13 +90,13 @@ export const en: Catalogue = {
   'error.FORBIDDEN': 'You are not allowed to do this.',
   'error.NOT_FOUND': 'The record was not found.',
   'error.CONFLICT': 'This conflicts with the current state of the record. Reload the page.',
-  'error.VERSION_CONFLICT': 'Someone else changed the record meanwhile. Reload the page.',
-  'error.IDEMPOTENCY_MISMATCH': 'This request was sent before with other content.',
+  'error.VERSION_CONFLICT': 'Someone else changed this record in the meantime. Reload the page.',
+  'error.IDEMPOTENCY_MISMATCH': 'The action could not be completed. Reload the page and try again.',
   'error.RATE_LIMITED': 'Too many requests in a short time. Wait a moment and try again.',
   'error.rateLimitedFor': {
     one: 'Too many requests in a short time. Try again in {count} second.',
     other: 'Too many requests in a short time. Try again in {count} seconds.',
   },
-  'error.UNAVAILABLE': 'The service cannot answer right now. Try again shortly.',
-  'error.INTERNAL': 'The server had an error. Request number for support: {requestId}',
+  'error.UNAVAILABLE': 'The service is temporarily unavailable. Try again shortly.',
+  'error.INTERNAL': 'Something went wrong on the server. Request number for support: {requestId}',
 };

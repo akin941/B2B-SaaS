@@ -10,7 +10,7 @@ export const tr = {
   'common.loading': 'Yükleniyor…',
   'common.slow': 'Bu işlem beklenenden uzun sürüyor. Lütfen bekleyin.',
   'common.retry': 'Yeniden dene',
-  'common.offline': 'İnternet bağlantınız yok görünüyor.',
+  'common.offline': 'İnternet bağlantısı yok gibi görünüyor.',
   'common.signOut': 'Çıkış yap',
   'common.signingOut': 'Çıkış yapılıyor…',
 
@@ -21,6 +21,7 @@ export const tr = {
   'signIn.showPassword': 'Göster',
   'signIn.hidePassword': 'Gizle',
   'signIn.showPasswordLabel': 'Parolayı göster',
+  'signIn.hidePasswordLabel': 'Parolayı gizle',
   'signIn.submit': 'Giriş yap',
   'signIn.submitting': 'Giriş yapılıyor…',
   'signIn.help': 'Hesabınız yoksa yöneticinize başvurun.',
@@ -34,7 +35,7 @@ export const tr = {
   'tenant.title': 'Çalışma alanı seçin',
   'tenant.memberships': {
     one: '{count} çalışma alanında üyeliğiniz var.',
-    other: '{count} çalışma alanında üyeliğiniz var. Çalışmak istediğinizi seçin.',
+    other: '{count} çalışma alanında üyeliğiniz var. Hangisinde çalışacağınızı seçin.',
   },
   'tenant.current': 'Şu an açık',
   'tenant.switching': 'Çalışma alanı açılıyor…',
@@ -44,11 +45,13 @@ export const tr = {
   'tenant.none':
     'Hesabınız henüz bir çalışma alanına bağlı değil. Yöneticinizden sizi eklemesini isteyin.',
   'tenant.checkAgain': 'Yeniden kontrol et',
+  'tenant.checking': 'Kontrol ediliyor…',
+  'tenant.stillNone': 'Henüz bir çalışma alanına eklenmediniz.',
 
   'shell.navigation': 'Ana menü',
   'shell.workspace': 'Çalışma alanı',
   'shell.switchWorkspace': 'Değiştir',
-  'shell.switchWorkspaceLabel': 'Değiştir: çalışma alanı',
+  'shell.switchWorkspaceLabel': 'Çalışma alanını değiştir',
   'shell.account': 'Hesap menüsü: {name}',
 
   'nav.home': 'Ana sayfa',
@@ -67,14 +70,13 @@ export const tr = {
 
   'unreachable.title': 'Sunucuya ulaşılamıyor',
 
-  'crash.title': 'Bir şeyler ters gitti',
+  'crash.title': 'Beklenmeyen bir sorun oluştu',
   'crash.body': 'Sayfa gösterilemedi. Sayfayı yeniden yükleyin.',
   'crash.reload': 'Sayfayı yeniden yükle',
 
   'config.title': 'Uygulama açılamadı',
-  'config.missing':
-    'Yapılandırma dosyası (config.json) okunamadı. Sistem yöneticinize haber verin.',
-  'config.invalid': 'Yapılandırma dosyası (config.json) geçersiz. Sistem yöneticinize haber verin.',
+  'config.missing': 'Yapılandırma dosyası (config.json) okunamadı. Sistem yöneticinize bildirin.',
+  'config.invalid': 'Yapılandırma dosyası (config.json) geçersiz. Sistem yöneticinize bildirin.',
 
   'error.network': 'Sunucuya ulaşılamadı. İnternet bağlantınızı kontrol edip yeniden deneyin.',
   'error.schema': 'Sunucudan beklenmeyen bir yanıt geldi. Sayfayı yeniden yükleyin.',
@@ -86,7 +88,7 @@ export const tr = {
   'error.CONFLICT': 'İşlem, kaydın şu anki durumuyla çakışıyor. Sayfayı yeniden yükleyin.',
   'error.VERSION_CONFLICT':
     'Kayıt bu sırada başkası tarafından değiştirildi. Sayfayı yeniden yükleyin.',
-  'error.IDEMPOTENCY_MISMATCH': 'Bu istek daha önce farklı bilgilerle gönderilmiş.',
+  'error.IDEMPOTENCY_MISMATCH': 'İşlem tamamlanamadı. Sayfayı yeniden yükleyip tekrar deneyin.',
   'error.RATE_LIMITED': 'Kısa sürede çok fazla istek gönderildi. Biraz bekleyip yeniden deneyin.',
   'error.rateLimitedFor': {
     one: 'Kısa sürede çok fazla istek gönderildi. {count} saniye sonra yeniden deneyin.',

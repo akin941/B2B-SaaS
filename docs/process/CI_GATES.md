@@ -52,6 +52,8 @@ Adlar sözleşmedir; değiştirmek koruma ayarını da değiştirmeyi gerektirir
 
 `pnpm test:browser` (`scripts/dev/browser-tests.ts`) Compose veritabanını migrate edip sentetik fixture ile doldurur, API'yi ve derlenmiş web uygulamasını loopback'te başlatır ve paketi koşar. Tarayıcı **kurulu olandır**: yolu `AIBOS_BROWSER_PATH`'tedir (GitHub koşucusunda `/usr/bin/google-chrome`), indirme adımı ve yeni action yoktur; yol ve sürüm iş günlüğüne yazılır. Depo ve dolayısıyla iş günlüğü herkese açıktır: trace, video ve otomatik ekran görüntüsü kapalıdır; hata anındaki tek görüntü parola alanı boşaltılarak alınır ve yüklenmez. Ekran görüntüsünü boşaltmak tek başına yetmez, çünkü Playwright başarısız bir doğrulamada öğeyi öznitelikleriyle yazar: uygulama parolayı `value` özniteliğine yazmaz (alan React'e bağlı değildir; `keyboard.spec.ts` bunu denetler), testler parolayı `fill` ile değil klavyeden girer ve alan gerçek parola tutarken üzerinde doğrulama yapmaz. Playwright'ın `error-context.md` dosyaları koşum sonunda silinir (`e2e/no-page-snapshots.ts`, ayrıca `PLAYWRIGHT_NO_COPY_PROMPT`): içlerindeki sayfa görüntüsü erişilebilirlik ağacından alınır ve parola alanının metnini işaretlemeden bağımsız olarak içerir. Paketin kendi denetimleri (yatay kaydırma, adsız kontrol, Tab ile erişilemeyen kontrol, yabancı adrese istek, sayfa hatası) `apps/web/e2e/checks.spec.ts`'te bilerek bozulmuş girdiyle kırmızı gösterilir.
 
+**Paketin içi boşaltılamasın diye:** listelenen her test koşmazsa koşum kırmızıdır (`e2e/all-ran.ts`); `test:browser` script'inin metni dağılım testinde sabittir; `playwright.config.*`, `scripts/dev/browser-*` ve `e2e/` yardımcılarındaki değişiklik `test-tamper`'da `gate-file` bulgusudur; `apps/web/e2e/**` kritik yoldur.
+
 ## Testlerin işlere dağılımı
 
 Bir PR koşumunda **her test dosyası tam bir işte** koşar ve her PR hepsini koşar.
@@ -280,7 +282,7 @@ Yalnız `main` hedefli PR'larda karar verir. Kritik yola (`scripts/ci/critical-p
 
 | Kural | Ne |
 |---|---|
-| `test-switched-off` | test dosyasına veya test yardımcısına (`__tests__/`, `test/`, `tests/`) eklenen `.only`, `.skip`, `.todo`, `.fails`, `.fixme`, `skipIf`/`runIf`, `xit`/`xtest`/`xdescribe`, `fit`/`fdescribe`, `{ skip/only/todo/fails }` seçeneği (aynı dosyada tanımlı nesne dahil), `ctx.skip()`/`context.skip()`, hesaplanan üye (`it[x]`), gövdesiz test. İçe aktarılan yardımcılarda değeri sayı olan seçenek (`{ skip: 10 }` sayfalama) anahtar sayılmaz. `vitest.setup.*` da taranır. Zaten atlanmış bir testin yalnız adını değiştirmek bulgu değildir |
+| `test-switched-off` | test dosyasına veya test yardımcısına (`__tests__/`, `test/`, `tests/`) eklenen `.only`, `.skip`, `.todo`, `.fails`, `.fixme`, `skipIf`/`runIf`, `xit`/`xtest`/`xdescribe`, `fit`/`fdescribe`, `{ skip/only/todo/fails }` seçeneği (aynı dosyada tanımlı nesne dahil), `ctx.skip()`/`context.skip()`, hesaplanan üye (`it[x]`), gövdesiz test. İçe aktarılan yardımcılarda değeri sayı olan seçenek (`{ skip: 10 }` sayfalama) anahtar sayılmaz. `vitest.setup.*` da taranır. `e2e/` altında (tarayıcı paketi) `skip`, `fixme`, `fail` ve `only` hangi nesneye ait olursa olsun sayılır (`testInfo.skip()`, `const { skip } = testInfo` dahil). Zaten atlanmış bir testin yalnız adını değiştirmek bulgu değildir |
 | `test-commented-out` | yorum satırına alınmış test çağrısı |
 | `failure-ignored` | workflow, `scripts/ci/` betiği veya `package.json` script'ine eklenen `\|\| true` (`\|\| :`, `\|\| exit 0`) ya da `continue-on-error` |
 | `pass-with-no-tests` | testi olan bir paketin script'ine eklenen `--passWithNoTests` |

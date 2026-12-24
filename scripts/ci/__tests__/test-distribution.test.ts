@@ -194,6 +194,11 @@ describe('the distribution of the test files over the jobs', { timeout: 600_000 
     expect(rootScripts['test']).toBe(`${rootScripts['test:packages'] ?? ''} //#test:root`);
   });
 
+  // What the job `browser` runs is read from the script of this name: it has to be this one.
+  it('keeps `pnpm test:browser` the runner of the browser suite', () => {
+    expect(rootScripts['test:browser']).toBe('node scripts/dev/browser-tests.ts');
+  });
+
   it.each<[string, Workflow, string | RegExp, string, string]>([
     [
       'the root self-tests twice',

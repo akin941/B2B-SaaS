@@ -7,6 +7,9 @@ scripts/ci/**
 # The database job and the gate's database step start, check and wipe the database with these.
 scripts/dev/**
 
+# The browser suite that `gate` requires: its checks and helpers
+apps/web/e2e/**
+
 # Gate configuration: any of these can switch a check off
 **/vitest.config.*
 **/vitest.workspace.*

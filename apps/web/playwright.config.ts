@@ -23,7 +23,8 @@ export default defineConfig({
   workers: 1,
   forbidOnly: true,
   retries: 0,
-  reporter: 'list',
+  // The second turns a run red in which a test did not run.
+  reporter: [['list'], ['./e2e/all-ran.ts']],
   use: {
     baseURL: process.env['AIBOS_WEB_URL'] ?? 'http://127.0.0.1:4173',
     launchOptions: { executablePath: process.env['AIBOS_BROWSER_PATH'] ?? '' },

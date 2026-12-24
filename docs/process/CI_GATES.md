@@ -368,11 +368,13 @@ Koruyucu betiklerin adını veya argümanlarını değiştirmek onay yolunu kili
 | diske yazma sınırı 100 IOPS, `check-migrations` / `poc` | 590 s'de bitmedi / ölçülmedi | 56 s / 66 s |
 | diske yazma sınırı 150 IOPS, `db:check contract phase` (12 durum, sırayla; iki koşum) | 66 ve 70 s | ölçülmedi |
 
+İlk ve üçüncü satırdaki `check-migrations` süreleri, sonradan geri alınan eşzamanlı sürümle ölçüldü; birleşen sıralı sürüm bu makinede 135–158 s sürer. Üçüncü satırın gösterdiği, tmpfs'in yazma sınırından etkilenmemesidir.
+
 Bu makinenin kök diski `nobarrier` ile bağlıdır, yani yerelde `fsync` neredeyse bedavadır ve sınırsız koşumlarda fark beklenmez. Sınır (`device_write_iops`) yavaş diski taklit eder: `pg_test_fsync` ile bir `fdatasync` 68 µs'den 11,7 ms'ye çıkar. tmpfs bu sınırdan etkilenmez. Sınır, GitHub koşucusunun modeli değildir. Ayarların tamamı (`pg_settings`, 400 satır) iki düzende aynıdır. Veri dizininin ölçülen en büyük hâli **185 MB** (`du`, 2 saniyede bir; `db-tests` parçaları, `db-check`, `db-leak` `catalog-and-behaviour` ve `mutation-1`); sınır 4 GB, koşucu belleği 16 GB.
 
 **`check-migrations.db.test.ts`** süresi depodaki migration sayısıyla **büyümez**: her durum kendi sentetik deposunu ve fixture migration'larını kullanır; süre durum sayısıyla büyür. Durumları eşzamanlı koşmak denendi ve alınmadı: iş toplamda kısalmadı, yanında koşan `event-worker.db.test.ts` ise artan yük altında bilerek eklenen bir hatayı 16 koşumun 5'inde kaçırdı.
 
-**GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 6 dk 4 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
+**GitHub'da, bellekteki dizinle (PR #30, tek koşum, olağan hızda bir koşucu):** `other-suites` 5 dk 55 s (önceki olağan koşumlar 5 dk 52 s ve 6 dk 25 s). Yavaş diskli bir koşucu bu düzenle henüz görülmedi.
 
 ## Yerelde çalıştırma
 

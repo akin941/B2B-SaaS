@@ -173,6 +173,16 @@ const refused: [title: string, files: Record<string, string>, expected: string][
     { 'apps/web/src/h.es': '', [HTML]: script('/src/h.es') },
     KIND,
   ],
+  [
+    'a page script that climbs out of public/',
+    { 'apps/web/src/h.es': '', [HTML]: script('/../src/h.es') },
+    'script "/../src/h.es"',
+  ],
+  [
+    'a page script of another package',
+    { [HTML]: script('../../packages/db/src/other.ts') },
+    'leads out of apps/web',
+  ],
   ['an inline page script', { [HTML]: `<script type="module">import '${PG}';</script>\n` }, INLINE],
   ['a page script in other letters', { [HTML]: '<SCRIPT SRC=/src/gone.es></SCRIPT>\n' }, NO_FILE],
   ['a second page', { 'apps/web/other.html': '<script\n type="module">x()</script>\n' }, INLINE],
@@ -252,6 +262,10 @@ const accepted: [title: string, files: Record<string, string>][] = [
   ],
   ['a page of public/, which is copied', { 'apps/web/public/x.html': '<script>x()</script>\n' }],
   ['a page script by a relative path', { [HTML]: script('./src/main.tsx') }],
+  [
+    'a page script of a file of public/',
+    { 'apps/web/public/theme.js': '', [HTML]: script('/theme.js') },
+  ],
   ['a page script of another host', { [HTML]: script('https://example.invalid/x.js') }],
 ];
 

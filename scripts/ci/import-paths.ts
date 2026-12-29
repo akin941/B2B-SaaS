@@ -205,11 +205,18 @@ function checkPage(file: string): void {
     if (src === undefined) {
       problems.push(`${file}: an inline script: move its code into a file and name it with src`);
     } else if (!/^(https?:)?\/\//i.test(src)) {
-      // Another host is no file of ours. `/…` starts at the root of the application.
+      // Another host is no file of ours. `/…` starts at the root of the application, and Vite
+      // looks in public/ first: a file there is copied, not bundled.
+      const copied = posix.join('apps/web/public', src);
+      if (src.startsWith('/') && copied.startsWith('apps/web/public/') && isFile(copied)) continue;
       const path = src.startsWith('/')
         ? posix.relative(posix.dirname(file), `apps/web${src}`)
         : src;
-      const reason = refused(file, /^\.\.?\//.test(path) ? path : `./${path}`, false);
+      const reason =
+        refused(file, /^\.\.?\//.test(path) ? path : `./${path}`, false) ??
+        (WEB.test(posix.join(posix.dirname(file), path))
+          ? undefined
+          : 'leads out of apps/web: name a file of the application');
       if (reason !== undefined) problems.push(`${file}: script ${JSON.stringify(src)} ${reason}`);
     }
   }
@@ -231,7 +238,10 @@ function main(): void {
     const extension = posix.extname(file);
     const lower = extension.toLowerCase();
     if (!CODE.includes(extension) && [...CODE, ...UNREAD_CODE].includes(lower)) {
-      problems.push(`${file}: code that no gate reads: rename it to one of ${CODE.join(' ')}`);
+      const remedy = ['.node', '.wasm'].includes(lower)
+        ? 'remove it, or add the kind in a reviewed change'
+        : `rename it to one of ${CODE.join(' ')}`;
+      problems.push(`${file}: code that no gate reads: ${remedy}`);
     }
     // What is in public/ is copied as it is, not built.
     const page = extension === '.html' && WEB.test(file) && !file.startsWith('apps/web/public/');

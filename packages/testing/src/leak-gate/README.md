@@ -121,7 +121,7 @@ Kapı bunları yargılamaz:
 
 `behaviour.ts` ve `indirect.ts`, gerçek PgBouncer üzerinden gerçek uygulama rolleriyle sorgu çalıştırır. Tablo listesi **her zaman** `auditCatalog` çıktısıdır; elle yazılan liste veya atlama listesi yoktur. Hiçbir sorgu kendi tenant koşulunu taşımaz: satırları yalnız RLS ayırabilir. Her deyim ayrıca tenant'ın **kendi** satırlarına ulaştığını da göstermek zorundadır; "hiçbir şey görünmediği için geçen" koşum kırmızıdır.
 
-**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. Süre tablo başına yaklaşık 40 saniye artar (geliştirme makinesinde iki tabloyla ölçülen 2,5–3 dakika; on tabloyla 8 dakika civarı beklenir); CI işi birden çok runner'a bölünür (`docs/process/CI_GATES.md`); yerelde `pnpm test:leak` her şeyi koşar.
+**Kapsam owner kararıdır:** bu paketi durum, tablo veya deyim eksilterek (ya da örnekleyerek) kısaltmak owner onayı ister. CI işi birden çok runner'a bölünür, süreler oradadır (`docs/process/CI_GATES.md`); yerelde `pnpm test:leak` her şeyi koşar.
 
 | Bulgu | Anlamı |
 |---|---|
@@ -143,6 +143,20 @@ Saldırı **iki yönde** denenir (A→B ve B→A; kimliklerden biri küçük, bi
 "Reddedildi" yalnız beklenen SQLSTATE **ve** mesajdır (RLS ihlali ile eksik yetki aynı `42501` kodunu taşır); başka her hata `unexpected-error` bulgusudur.
 
 Koşulsuz (`WHERE`'siz) deyimler bilerek ayrıca, hem satırı olan hem olmayan tenant olarak denenir: koşul bir sütun okuduğu için PostgreSQL SELECT policy'sini de uygular ve açık kalmış bir UPDATE/DELETE policy'sini veya eksik `WITH CHECK`'i gizler. Koşulsuz deyim **tam olarak** tenant'ın kendi satır sayısına ulaşmalıdır.
+
+### Tablo başına bir test ve yapılanın kaydı
+
+`behaviour.db.test.ts` testlerini **koşum anında katalogdan** üretir: her yol (pooler üzerinden `withTenantTx`, doğrudan `withTenantTx`, yalnız veritabanı) için her tenant, global ve kişi tablosuna bir test. Yeni tablo kimse listelemeden kendi testini alır; bir testin süresi tablo sayısıyla artmaz (60 s sınırı tablo başınadır). Bir yolun testleri aynı bağlantı havuzlarını ve aynı geçici veritabanını sırayla paylaşır; her yola ait son test tek tablonun gösteremeyeceklerini denetler (hiçbir tablo atlanmadı, satır alan her view bilinen bir tabloya uyuyor).
+
+Paket yargıladığı her deyimi bildirir (`onProbe`). Dosyanın sonundaki test bunu katalogdan türetilen beklentiyle karşılaştırır: tablo × yol × parça × kontrol türü, iki yönde. Sayılar `behaviour.db.test.ts` içinde sabittir (`TENANT_TABLE` ve yanındakiler); foreign key sayısı ve tekil sütunlar katalogdan ve fabrikadan hesaplanır. Eksik tablo, yol, tür veya tek bir deyim ve boş kayıt kırmızıdır; karşılaştırmanın kendisi de her biri için kırmızıya döndürülerek sınanır. **Deyim ekleyen veya çıkaran değişiklik sayıyı da değiştirir**; sayı küçülüyorsa owner onayı gerekir. Satır sayısı fabrikasına bağlı tablolar (`app.app_user`, `app.tenant`, `app.membership`, `app.active_tenant`) adıyla yazılıdır: böyle yeni bir tablo ekleyen görev sayısını da yazar. Dolaylı yolların yalnız okumaları, kaynak × rol × context olarak tek tek beklenir.
+
+**Sıraya bağlı olanlar** (hepsi bir tablonun kendi testi içinde kalır, `-t app.tablo` ile tek başına koşar):
+
+- her parçada önce iki tenant'ın kendi satırını gördüğü kanıtlanır (`own-visible`); koşulsuz silen deyimlerin ardından satır yeniden eklenir;
+- foreign key denemeleri saldırılardan sonradır: FK denetimi yalnız o sırada açıktır ve ardından kapatılır (geçici veritabanı genelinde bir ayardır, bu yüzden testler sırayla koşar);
+- `TRUNCATE` çalışma zamanı parçasının sonuncusudur: çalıştığı yerde bütün satırları alır;
+- "context yok, kullanılmış bağlantıda" daha önce tenant'a hizmet etmiş bir oturum ister (kopya açılırken satırlar o oturumdan eklenir); "context yok" ise ayarın hiç kullanılmadığı kendi oturumunu;
+- satırlar testler arasında birikir; her deyim kendinden önceki ve sonraki hali karşılaştırdığı için sonuç birikime bağlı değildir. Bir test başında bir tenant tablosunda iki tenant'tan birinin satırı kalmamışsa (bir sızıntı silmiştir) bütün tablolar yeniden doldurulur.
 
 ### İki yürütücü
 

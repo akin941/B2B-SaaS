@@ -1,4 +1,7 @@
 /** Roles, grants and assignments: the commands, what they refuse, and what the audit says. */
+import type { ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import {
   archiveRole,
   assignRole,
@@ -15,12 +18,20 @@ import { archiveNode, moveNode } from '@aibos/organization';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRolesWorld, type RolesWorld, type Tenant } from './support/roles-world.ts';
 
-let world: RolesWorld;
+/** Every migration in a database of its own. */
+const migrated = async () => ({
+  scratch: await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  }),
+  connection: localConnection,
+});
+
+let world: RolesWorld<ScratchDb>;
 let here: Tenant;
 let there: Tenant;
 
 beforeAll(async () => {
-  world = await createRolesWorld();
+  world = await createRolesWorld(await migrated());
   [here, there] = [await world.tenant(), await world.tenant()];
 });
 afterAll(async () => {

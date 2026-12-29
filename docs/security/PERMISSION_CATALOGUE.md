@@ -95,7 +95,7 @@ Provisioning, veritabanında (senkronlanmadığı için) olmayan izni grant etme
 
 ### Owner kuralı
 
-Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında iki trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi ve üyeliğin pasifleşmesi. İkisi de `authz.roles` kilidini **beklemeden** ister (alamazsa `VERSION_CONFLICT`), sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Hata: `CONFLICT` `role.last_owner`.
+Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında iki trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi ve üyeliğin pasifleşmesi. İkisi de `authz.roles` kilidini **beklemeden** ister, sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Kilit alınamazsa ya da kalan owner'ın satırı o an başka bir işlemdeyse `VERSION_CONFLICT` (yeniden denenir); başka owner yoksa `CONFLICT` `role.last_owner`. Aynı anda gelen iki kaldırmanın **ikisi de** `VERSION_CONFLICT` alabilir.
 
 - Yeni tenant'ın owner'ı **yoktur** (üyesi de yoktur), var olan tenant'lara senkron atama yapmaz: ilk owner `assignRole` ile verilir; bunu kimin yapacağı A2-03 / kurulum işidir.
 - Kapsamaz: kişinin **hesabının** devre dışı bırakılması (`app.app_user`, global; güvenlik için her zaman mümkün olmalı) ve üyeliğin silinmesi (uygulamada yok). İleride tenant purge bu trigger'ları hesaba katmalıdır.

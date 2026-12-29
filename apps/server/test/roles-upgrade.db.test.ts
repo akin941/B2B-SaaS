@@ -75,14 +75,14 @@ describe('a database of the version before the roles, with rows', () => {
          VALUES ($1, $2, $3, 'internal', $4)`,
         [tenant, member, user, node],
       );
-      const rows = async () =>
+      const rows = async (): Promise<unknown[]> =>
         (
           await client.query(
             `SELECT to_jsonb(t)::text AS row FROM app.tenant AS t
              UNION ALL SELECT to_jsonb(n)::text FROM app.org_node AS n
              UNION ALL SELECT to_jsonb(m)::text FROM app.membership AS m ORDER BY 1`,
           )
-        ).rows;
+        ).rows as unknown[];
       const before = await rows();
 
       await migrate(scratch, roots);
@@ -127,13 +127,13 @@ async function withGrant(
     );
     await work(
       scratch,
-      async () =>
+      async (): Promise<unknown[]> =>
         (
           await client.query(
             `SELECT permission_key FROM app.role_grant WHERE role_id = $1 ORDER BY 1`,
             [role],
           )
-        ).rows,
+        ).rows as unknown[],
     );
   } finally {
     await client.end();

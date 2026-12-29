@@ -1,26 +1,39 @@
 /**
- * A migrated database with the catalogue synchronised, and the means to make tenants, people, nodes
- * and members in it, for the tests of roles. Test-only.
+ * The catalogue synchronised into a database, and the means to make tenants, people, nodes and
+ * members in it, for the tests of roles. The test file makes the database and hands it over: a
+ * helper of the server makes none (.dependency-cruiser.cjs, `db-test-support-restricted`).
  */
 import type { Preset } from '@aibos/authz';
 import { Secret } from '@aibos/config';
 import { newId, TenantId, type TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext, type AuthDb } from '@aibos/db/bootstrap';
-import { findMigrationRoots } from '@aibos/db/migrate';
-import {
-  createScratchDatabase,
-  localConnection,
-  repositoryRoot,
-  type ScratchDb,
-} from '@aibos/db/test-support';
 import { writeCatalogue } from '../../src/sync-catalogue.ts';
 
-export type Client = Awaited<ReturnType<ScratchDb['connect']>>;
+/** As much of a `pg` client as the helper asks for. */
+interface Client {
+  query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>;
+  end(): Promise<void>;
+}
 
-export interface RolesWorld {
-  readonly scratch: ScratchDb;
-  readonly superuser: Client;
+/** A scratch database with the migrations applied, and how to reach it as a role. */
+export interface MigratedDatabase<S extends Scratch = Scratch> {
+  readonly scratch: S;
+  readonly connection: (target: {
+    role: 'app_owner' | 'app_runtime' | 'app_auth';
+    database: string;
+    via?: 'pooler';
+  }) => object;
+}
+interface Scratch {
+  readonly name: string;
+  connect(role: 'superuser' | 'app_runtime'): Promise<Client>;
+  drop(): Promise<void>;
+}
+
+export interface RolesWorld<S extends Scratch = Scratch> {
+  readonly scratch: S;
+  readonly superuser: Awaited<ReturnType<S['connect']>>;
   readonly db: Db;
   readonly auth: AuthDb;
   /** Runs the synchronisation of a deploy; its lines. */
@@ -44,28 +57,32 @@ export interface Tenant {
   readonly department: string;
 }
 
-export async function createRolesWorld(roots?: string[]): Promise<RolesWorld> {
-  const scratch = await createScratchDatabase({
-    migrationRoots: roots ?? (await findMigrationRoots(repositoryRoot)),
-  });
-  const superuser = await scratch.connect('superuser');
+export async function createRolesWorld<S extends Scratch>({
+  scratch,
+  connection,
+}: MigratedDatabase<S>): Promise<RolesWorld<S>> {
+  const superuser = (await scratch.connect('superuser')) as Awaited<ReturnType<S['connect']>>;
   const sync = async (presets?: readonly Preset[]) => {
     const lines: string[] = [];
-    const owner = localConnection({ role: 'app_owner', database: scratch.name });
+    const owner = connection({ role: 'app_owner', database: scratch.name }) as Parameters<
+      typeof writeCatalogue
+    >[0];
     await writeCatalogue(owner, (line) => lines.push(line), undefined, {}, presets);
     return lines;
   };
   await sync();
   const gate = (role: 'app_runtime' | 'app_auth') => {
     const target = { role, via: 'pooler', database: scratch.name } as const;
-    const { host = '', port = 0, user = '', password } = localConnection(target);
+    const reach = connection(target) as { host: string; port: number; user: string };
+    const { host, port, user } = reach;
+    const { password } = reach as { password?: unknown };
     const secret = new Secret(password as string);
     return { host, port, user, database: scratch.name, password: secret, poolSize: 8 };
   };
   const db = await createDb(gate('app_runtime'));
   const auth = await createAuthDb(gate('app_auth'));
-  const rows = async <R extends object>(text: string, values: unknown[] = []) =>
-    (await superuser.query<R>(text, values)).rows;
+  const rows = async <R extends object>(text: string, values: unknown[] = []): Promise<R[]> =>
+    (await superuser.query(text, values)).rows as R[];
 
   return {
     ...{ scratch, superuser, db, auth, sync, rows },

@@ -2,6 +2,9 @@
  * A tenant keeps an owner: whichever way the last one would go, one writer or two at once, through
  * the commands or past them. And the other things that two writers do at once.
  */
+import type { ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import {
   assignRole,
   createRole,
@@ -9,23 +12,28 @@ import {
   setRoleGrants,
   type AssignmentView,
 } from '@aibos/authz';
-import { MembershipId, newId } from '@aibos/contracts';
+import { MembershipId, newId, type AppError } from '@aibos/contracts';
 import { setMembershipStatus } from '@aibos/identity';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import {
-  createRolesWorld,
-  type Client,
-  type RolesWorld,
-  type Tenant,
-} from './support/roles-world.ts';
+import { createRolesWorld, type RolesWorld, type Tenant } from './support/roles-world.ts';
 
-let world: RolesWorld;
+/** Every migration in a database of its own. */
+const migrated = async () => ({
+  scratch: await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  }),
+  connection: localConnection,
+});
+
+let world: RolesWorld<ScratchDb>;
 beforeAll(async () => {
-  world = await createRolesWorld();
+  world = await createRolesWorld(await migrated());
 });
 afterAll(async () => {
   await world.close();
 });
+
+type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 
 let tenant: Tenant;
 let owner: string;
@@ -242,8 +250,9 @@ describe('two writers at once', () => {
          VALUES ($1, $2, $3, $4)`,
         [tenant.id, newId(), next.id, owner],
       );
+      // Their row is locked and their state not known: refused, to be asked again.
       await expect(two.query(DELETE, [only.assignment.id])).rejects.toMatchObject({
-        constraint: 'tenant_last_owner',
+        constraint: 'tenant_owner_busy',
       });
       await one.query('COMMIT');
     });
@@ -281,10 +290,20 @@ describe('two writers at once', () => {
           ? [revoke(a.assignment), revoke(b.assignment)]
           : [deactivate(a.id), revoke(b.assignment)],
       );
-      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-      const lost = results.find((r) => r.status === 'rejected');
-      expect(['CONFLICT', 'VERSION_CONFLICT']).toContain((lost?.reason as { code?: string }).code);
-      expect(await owners()).toHaveLength(1);
+      // At most one goes through. Both may be told to ask again: each saw the other at work.
+      const through = results.filter((r) => r.status === 'fulfilled').length;
+      expect(through).toBeLessThanOrEqual(1);
+      for (const result of results) {
+        if (result.status === 'fulfilled') continue;
+        const { code, params } = result.reason as AppError;
+        // "The last owner" is said only when the other one has gone.
+        expect(
+          code === 'VERSION_CONFLICT' ||
+            (through === 1 && params?.['reason'] === 'role.last_owner'),
+          `${code} ${String(params?.['reason'])}`,
+        ).toBe(true);
+      }
+      expect(await owners()).toHaveLength(2 - through);
     }
   });
 

@@ -81,6 +81,18 @@ BEGIN
     LIMIT 1
     FOR SHARE OF m SKIP LOCKED;
   IF NOT FOUND THEN
+    -- There, and its row locked by another writer: whether it stays is not known yet.
+    IF EXISTS (
+      SELECT FROM app.role_assignment AS a
+      JOIN app.role AS r ON r.tenant_id = a.tenant_id AND r.id = a.role_id
+      JOIN app.membership AS m ON m.tenant_id = a.tenant_id AND m.id = a.membership_id
+      JOIN app.app_user AS u ON u.id = m.user_id
+      WHERE a.tenant_id = OLD.tenant_id AND a.org_node_id IS NULL AND r.preset_key = 'owner'
+        AND m.id <> member AND m.status = 'active' AND m.type = 'internal' AND u.status = 'active'
+    ) THEN
+      RAISE EXCEPTION 'the remaining owner of this tenant is being changed'
+        USING ERRCODE = 'lock_not_available', CONSTRAINT = 'tenant_owner_busy';
+    END IF;
     RAISE EXCEPTION 'a tenant keeps an active member who holds the owner role for all of it'
       USING ERRCODE = 'restrict_violation', CONSTRAINT = 'tenant_last_owner';
   END IF;

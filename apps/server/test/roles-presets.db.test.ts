@@ -2,6 +2,9 @@
  * The system presets: made at provisioning and by the synchronisation of a deploy, offered and never
  * applied when a version adds to one, and not edited.
  */
+import type { ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import { recordPlatformAudit } from '@aibos/audit';
 import {
   archiveRole,
@@ -17,16 +20,23 @@ import {
   type RoleView,
 } from '@aibos/authz';
 import { newId } from '@aibos/contracts';
-import { localConnection } from '@aibos/db/test-support';
 import { provisionTenant } from '@aibos/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOGUE, DECLARATIONS } from '../src/catalogue.ts';
 import { writeCatalogue } from '../src/sync-catalogue.ts';
 import { createRolesWorld, type RolesWorld } from './support/roles-world.ts';
 
-let world: RolesWorld;
+/** Every migration in a database of its own. */
+const migrated = async () => ({
+  scratch: await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  }),
+  connection: localConnection,
+});
+
+let world: RolesWorld<ScratchDb>;
 beforeAll(async () => {
-  world = await createRolesWorld();
+  world = await createRolesWorld(await migrated());
 });
 afterAll(async () => {
   await world.close();
@@ -81,7 +91,7 @@ describe('the declared presets', () => {
   });
 
   it('give the owner every permission of the roles and the tree', () => {
-    const owner = SYSTEM_PRESETS[0]?.grants.map((g) => g.permission as string).sort();
+    const owner = SYSTEM_PRESETS[0]?.grants.map((g) => g.permission).sort();
     expect(owner).toEqual(CATALOGUE.permissions.map((p) => p.key as string).sort());
   });
 });

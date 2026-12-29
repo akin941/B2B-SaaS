@@ -3,6 +3,9 @@
  * 200 grants each and 5,000 members. It goes by the indexes and touches the rows of that member
  * alone, as `app_runtime` under row-level security.
  */
+import type { ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import { memberGrantsQuery } from '@aibos/authz';
 import { MembershipId } from '@aibos/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -10,12 +13,20 @@ import { createRolesWorld, type RolesWorld, type Tenant } from './support/roles-
 
 const [ROLES, GRANTS, MEMBERS, HELD] = [200, 200, 5_000, 3];
 
-let world: RolesWorld;
+/** Every migration in a database of its own. */
+const migrated = async () => ({
+  scratch: await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  }),
+  connection: localConnection,
+});
+
+let world: RolesWorld<ScratchDb>;
 let tenant: Tenant;
 let member: string;
 
 beforeAll(async () => {
-  world = await createRolesWorld();
+  world = await createRolesWorld(await migrated());
   // Two tenants of the same size: the other one must not be read either.
   const tenants = [await world.tenant(), await world.tenant()];
   const [first] = tenants;

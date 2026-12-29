@@ -4,6 +4,9 @@
  * external member is given a role, and no assignment is there twice. The sequence comes from a
  * seed, which a failure names.
  */
+import type { ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import {
   archiveRole,
   assignRole,
@@ -20,9 +23,17 @@ import { archiveNode } from '@aibos/organization';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRolesWorld, type RolesWorld } from './support/roles-world.ts';
 
-let world: RolesWorld;
+/** Every migration in a database of its own. */
+const migrated = async () => ({
+  scratch: await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  }),
+  connection: localConnection,
+});
+
+let world: RolesWorld<ScratchDb>;
 beforeAll(async () => {
-  world = await createRolesWorld();
+  world = await createRolesWorld(await migrated());
 });
 afterAll(async () => {
   await world.close();

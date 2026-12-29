@@ -1,3 +1,4 @@
+-- contract: 20261222100200_membership.sql covers trigger app.membership.membership_keeps_owner -- the previous version assigns no role, so it deactivates no owner and the trigger returns at once
 -- A tenant that has an owner keeps one: an active internal member, of an active account, who holds
 -- the preset `owner` for the whole tenant. Held in the database, because two writers can take the
 -- last one away: the removal of an assignment (packages/authz) and the deactivation of a membership

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createARuntime, installedSdk, SDK_NAME, SDK_VERSION } from '../src/index.ts';
 import { loadSdk } from '../src/sdk.ts';
 
@@ -47,9 +47,23 @@ describe('the installation, without the Agent SDK', () => {
     expect(() => installedSdk(directory)).toThrow(`${entry} is not the file that was installed`);
   });
 
-  it('is not loaded from another place than the one that was checked', async () => {
-    // Here `#agent-sdk` is the stand-in, and nobody has said that it is this file.
-    await expect(loadSdk('/checked/sdk.mjs')).rejects.toThrow('is not the one that was checked');
+  it('is not loaded, nor run, from another place than the one that was checked', async () => {
+    let ran = false;
+    vi.doMock('#agent-sdk', () => {
+      ran = true;
+      return { query: vi.fn(), createSdkMcpServer: vi.fn() };
+    });
+    try {
+      vi.stubEnv('AIBOS_AGENT_SDK_ENTRY', '/another/sdk.mjs');
+      await expect(loadSdk('/checked/sdk.mjs')).rejects.toThrow('is not the one that was checked');
+      expect(ran).toBe(false);
+      vi.stubEnv('AIBOS_AGENT_SDK_ENTRY', '/checked/sdk.mjs');
+      await loadSdk('/checked/sdk.mjs');
+      expect(ran).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.doUnmock('#agent-sdk');
+    }
   });
 
   it.each<[string, () => string, string]>([

@@ -68,9 +68,9 @@ export function installedSdk(directory: string, files = FILES): { entry: string;
  * AIBOS_AGENT_SDK_ENTRY (vitest.trial.config.ts); it has to be the one that was checked.
  */
 export async function loadSdk(entry: string): Promise<AgentSdk> {
-  const sdk = await import('#agent-sdk');
+  // Before the import: what is imported has run.
   if (process.env['AIBOS_AGENT_SDK_ENTRY'] !== entry) {
     throw new Error('the Agent SDK that is loaded is not the one that was checked');
   }
-  return sdk;
+  return await import('#agent-sdk');
 }

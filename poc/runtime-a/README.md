@@ -61,7 +61,7 @@ Ayrıca: bellek, işlemci ve süreç sayısı sınırlanmaz (P-07). Çıkış, b
 
 Hiçbiri burada alıntılanmaz; kod onları özetleriyle (hash) tanır, yerleri ve sayıları sabittir.
 
-- Sistem isteminde, talimatımızın yanında, her isteğin içinde birer kez: SDK'nın kendini modele tanıttığı bir cümle ve sağlayıcı için sürümünü taşıyan en çok 120 karakterlik bir satır.
+- Sistem isteminde, talimatımızın yanında, her isteğin içinde birer kez: SDK'nın kendini modele tanıttığı bir cümle ve sağlayıcı için sürümünü taşıyan en çok 140 karakterlik bir satır.
 - Kopan ya da uzunluk sınırına gelen bir yanıttan sonra, kullanıcı ağzından tek bir "sürdür" notu.
 - Bizden: kayıt araç sonucuyla bitiyorsa "Continue.".
 

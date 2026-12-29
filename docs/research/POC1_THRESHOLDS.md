@@ -1,6 +1,6 @@
 # PoC-1 eşikleri — ölçümden önce sabitlenen değerler (P-04)
 
-Durum: Proposed — ücretli ölçüm, owner onayından önce başlamaz.
+Durum: Accepted (owner, 2026-12-29). Değerler kilitlidir; onay harcama başlatmaz: anahtar ve sınır P-08'den önce ayrıca kurulur.
 
 Amaç: sonuca bakıp eşik seçmemek. Aşağıdaki değerler ölçülmedi; ürünün ihtiyacından ve [bütçe](RUNTIME_POC_BUDGET.md) varsayımlarından türetilmiş önerilerdir. Bir eşik ölçümden sonra değişirse eski değer, yeni değer ve gerekçe raporda yan yana durur.
 

@@ -1,8 +1,8 @@
 # ADR-0025 — Giriş öncesi sorgular için ayrı veritabanı rolü ve kendi açıcısı
 
-- Durum: Proposed
+- Durum: Accepted (owner, 2026-12-29)
 - Tarih: 2026-12-23
-- Karar veren: owner (onay artım sonunda); öneri ve ara karar koordinatörün
+- Karar veren: owner; öneri ve ara karar koordinatörün
 - İlgili: D-066, D-026, D-061, D-062, [ADR-0014](0014-auth-behind-port-better-auth.md), [ADR-0021](0021-tenancy-shared-schema-rls.md), [SECURITY_ARCHITECTURE](../../security/SECURITY_ARCHITECTURE.md) §2, §4.1, [DOMAIN_MODEL](../../data/DOMAIN_MODEL.md) §8 soru 2
 
 ## Bağlam
@@ -25,7 +25,7 @@ A1-01'in güvenlik incelemesi ayrıca şunu gösterdi: sorguyu metin parametresi
 2. **Kendi açıcısı `app.open_user_transaction(uuid)`**: `app.user_id`'yi transaction kapsamında bir kez kurar, ikinci çağrıyı reddeder, başka hiçbir şey yapmaz. Yalnız `app_auth` çalıştırabilir; tenant açıcısını (`app.open_tenant_transaction`) çalıştıramaz, `app_runtime` da bunu çalıştıramaz.
 3. **Bu iki açıcı veritabanındaki tek `SECURITY DEFINER` fonksiyonlardır.** Nedeni yalnız yukarıdaki açıktır: rolün kendisinde olmayan `set_config` hakkıyla tek bir ayarı kurarlar. Hiçbir satır okumaz, hiçbir satır yazmazlar; tanımları sızıntı kapısında özetle sabittir.
 
-   > **Not (2026-12-24, H-17):** 3. maddedeki "tek" artık doğru değildir; `SECURITY DEFINER` fonksiyon üçtür. İki açıcıya `app.try_lock_tenant_topic(text)` eklendi (`packages/organization/migrations`, yalnız `app_runtime`). Nedeni: advisory kilit fonksiyonları uygulama rollerinden alındı, çünkü anahtarı kendisi seçen bir deyim başka tenant'ın veya iş kuyruğunun kilidini tutabiliyordu. Fonksiyon anahtarı transaction'ın tenant'ı ile kapalı listedeki konudan üretir, beklemez, hiçbir satır okumaz ve yazmaz; `app_owner`'ın `pg_try_advisory_xact_lock(bigint)` hakkıyla çalışır ve tanımı sızıntı kapısında özetle sabittir. Onay için owner'a ayrıca gösterilecektir.
+   > **Not (2026-12-24, H-17):** 3. maddedeki "tek" artık doğru değildir; `SECURITY DEFINER` fonksiyon üçtür. İki açıcıya `app.try_lock_tenant_topic(text)` eklendi (`packages/organization/migrations`, yalnız `app_runtime`). Nedeni: advisory kilit fonksiyonları uygulama rollerinden alındı, çünkü anahtarı kendisi seçen bir deyim başka tenant'ın veya iş kuyruğunun kilidini tutabiliyordu. Fonksiyon anahtarı transaction'ın tenant'ı ile kapalı listedeki konudan üretir, beklemez, hiçbir satır okumaz ve yazmaz; `app_owner`'ın `pg_try_advisory_xact_lock(bigint)` hakkıyla çalışır ve tanımı sızıntı kapısında özetle sabittir. Onay sorusunda ayrıca anılmadı; owner'a ayrıca gösterilir ([HANDOVER](../../roadmap/HANDOVER.md)).
 
 4. Uygulama tarafında `createAuthDb`, `createDb` ile **aynı kodu** kullanır (açılış denetimleri, süre sınırları, deyim filtresi, geri okuma). İki tür iç içe açılamaz.
 

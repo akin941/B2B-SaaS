@@ -594,7 +594,7 @@ Pilot testinde gerçek veri sisteme girmeden önce tamamı doğru olmalıdır. P
 Yalnız hâlâ açık olan noktalar:
 
 1. **Anthropic saklama beyanları:** "varsayılan olarak saklanmaz" ve "30 gün". Sözleşme ve yazılı teyit (Ek B).
-2. **Agent SDK koşulları:** SaaS içinde kendi API anahtarımızla ve OpenRouter üzerinden kullanım; Anthropic yazılı teyidi (N16 §6).
+2. **Agent SDK koşulları:** SaaS içinde müşterinin kendi anahtarıyla ve OpenRouter üzerinden kullanım ([ADR-0027](../decisions/adr/0027-model-access-in-the-offer.md): müşteriye API anahtarı verilmez; kendi Anthropic anahtarımızla sunum yoktur); Anthropic yazılı teyidi (N16 §6).
 3. **Doğrulanmamış davranışlar:** transaction pooler altında `SET LOCAL` (M1); Tunnel arkasında SSE (M1); Agent SDK ile `eu.openrouter.ai` (PoC-1).
 4. **Yüksek riskli alan kapsamı:** hangi action'ların girdiği doğrulanmadı (Ek B).
 5. **Crypto-shredding ve yedekler:** yedekteki sarılı DEK kopyası imhayı geciktirir; O-14 ile çözülmeli.

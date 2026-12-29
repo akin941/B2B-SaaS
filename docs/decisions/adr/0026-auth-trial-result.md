@@ -1,8 +1,8 @@
 # ADR-0026 — Auth denemesinin sonucu: Better Auth, kendi veritabanı bağdaştırıcımızla
 
-- Durum: Proposed
+- Durum: Accepted (owner, 2026-12-29)
 - Tarih: 2026-12-23
-- Karar veren: owner (onay artım sonunda); öneri uygulayıcının, ara kararlar koordinatörün
+- Karar veren: owner; öneri uygulayıcının, ara kararlar koordinatörün
 - İlgili: D-067, D-026, D-066, [ADR-0014](0014-auth-behind-port-better-auth.md), [ADR-0025](0025-pre-login-database-role.md), [SECURITY_ARCHITECTURE](../../security/SECURITY_ARCHITECTURE.md) §2, [PROOF_OF_CONCEPT_PLAN](../../research/PROOF_OF_CONCEPT_PLAN.md) PoC-10
 
 ## Bağlam
@@ -11,7 +11,7 @@ ADR-0014, Better Auth seçiminin M1'in başında kısa bir denemeyle doğrulanma
 
 ## Karar
 
-**Öneri: kabul.** `better-auth` 1.7.31 yalnız e-posta ve parola ile, `AuthPort`'un arkasında kullanılır. İncelenen kaynaklarda bu sürümü etkileyen açık bir advisory bulunmadı; GitHub'ın kendi advisory listesine bu makineden ulaşılamadı ([doğrulanamayanlar](#doğrulanamayanlar)).
+**Kabul.** `better-auth` 1.7.31 yalnız e-posta ve parola ile, `AuthPort`'un arkasında kullanılır. İncelenen kaynaklarda bu sürümü etkileyen açık bir advisory bulunmadı; GitHub'ın kendi advisory listesine bu makineden ulaşılamadı ([doğrulanamayanlar](#doğrulanamayanlar)).
 
 1. **Port** (`packages/identity/src/auth-port.ts`) kütüphanenin hiçbir tipini taşımaz. Kütüphaneyi yalnız `packages/identity/src/better-auth/` içe aktarır (sınır kuralı `auth-library-restricted`); o klasör de yalnız beş girişini kullanabilir: veritabanı açan veya migration yapan giriş yasaktır (`auth-library-entries`). Bağdaştırıcı ayrı bir giriştir (`@aibos/identity/better-auth`) ve yalnız `apps/server` kullanabilir.
 2. **Veritabanına tek yol giriş öncesi kapıdır.** Kütüphaneye havuz, bağlantı metni veya Kysely nesnesi verilmez; bağdaştırıcı arayüzünü biz yazdık. Her işlem Kysely ile kurulan tek deyimdir ve kendi `withAuthTx` transaction'ında çalışır. Bilinmeyen tablo, sütun, operatör ve koşulsuz değişiklik reddedilir; değer olarak yalnız metin, mantıksal değer, sonlu sayı ve tarih kabul edilir (Kysely bir fonksiyonu SQL ifadesine, bir diziyi listeye çevirirdi). Parola özeti transaction dışında hesaplanır.
@@ -135,7 +135,7 @@ Port yalnız insanın e-posta ve parolasını alır; `VerifiedSession` bir aktö
 1. **Fark eden:** gecelik `pnpm audit` geç kalabildiği için birincil kanal yayıncının [güvenlik yazıları ve RSS'i](https://better-auth.com/blog/rss.xml) ile GitHub advisory sekmesidir. İzlemeyi koordinatör kurar; **otomatik bir izleyici henüz yoktur (açık iş).**
 2. **Değerlendirme:** advisory yukarıdaki tabloya bir satır olarak yazılır. Kullandığımız özellikteyse acildir.
 3. **Yükseltme:** kendi `chore(deps)` commit'i; şema karşılaştırma testi ve port sözleşme testleri yeşil olmalıdır.
-4. **Üç günlük bekleme:** bugün **aşılamaz**. Süre hem `pnpm-workspace.yaml`'da hem kapıda zorunludur ve istisna anahtarı (`minimumReleaseAgeExclude`) yasaktır. Üç günden yeni bir düzeltme gerekiyorsa kapıya tek paket, tam sürüm, gerekçe ve bitiş tarihiyle bir istisna türü eklenir: bu bir kapı değişikliğidir, kritik incelemeden ve owner onayından geçer ve bu ADR'ye kaydedilir. İstisna türünü önceden kurmak önerilir.
+4. **Üç günlük bekleme:** bugün **aşılamaz**. Süre hem `pnpm-workspace.yaml`'da hem kapıda zorunludur ve istisna anahtarı (`minimumReleaseAgeExclude`) yasaktır. Üç günden yeni bir düzeltme gerekiyorsa kapıya tek paket, tam sürüm, gerekçe ve bitiş tarihiyle bir istisna türü eklenir: bu bir kapı değişikliğidir, kritik incelemeden ve owner onayından geçer ve bu ADR'ye kaydedilir. İstisna türünü önceden kurmak önerilir. **Not (2026-12-29):** owner, bu istisnanın her seferinde kendisine sorulmasına karar verdi; onay görev kaydına da yazılır.
 5. **O arada:** oturumlar `AUTH_SECRET` değiştirilerek topluca bitirilebilir.
 
 ## Vazgeçme koşulu

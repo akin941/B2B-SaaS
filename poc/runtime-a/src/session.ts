@@ -22,7 +22,7 @@ export const environment = (maxOutputTokens: number): Readonly<Record<string, st
   HOME: '/session/home',
   CLAUDE_CONFIG_DIR: '/session/config',
   TMPDIR: '/session/tmp',
-  // The only way out. The address is never looked up: a name that cannot exist says so.
+  // The only way to an IP network. The address is never looked up: a name that cannot exist says so.
   ANTHROPIC_UNIX_SOCKET: '/model.sock',
   ANTHROPIC_BASE_URL: 'http://model.invalid',
   ANTHROPIC_API_KEY: 'placeholder',

@@ -8,6 +8,7 @@ import type {
   ToolHandle,
   ToolOutcome,
 } from '@aibos/ai-ports';
+import { ODD_ANSWERS, startOddModel } from '@aibos/poc-common/driving';
 import {
   assertNoProviderEgress,
   startFakeModel,
@@ -672,6 +673,40 @@ describe('the adapter with a fake of the Agent SDK: what it holds itself', () =>
     ]);
   });
 
+  it('a request that went out without an answer is a step, and keeps its reserve', async () => {
+    let asked = 0;
+    const lost: typeof fetch = () => {
+      asked += 1;
+      // As when the connection drops before the first byte: what came of it is not known.
+      return Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } }));
+    };
+    const events = await run(
+      runtimeWith(fakeSdk({ persists: true }), { fetch: lost }),
+      [],
+      spec({}, { maxSteps: 1 }),
+    );
+    expect(asked).toBe(1);
+    expect(ofType(events, 'usage')).toEqual([
+      { type: 'usage', inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 },
+    ]);
+    expect(events.at(-1)).toEqual({ type: 'done', reason: 'limit' });
+  });
+
+  it('a request that never reached anybody is no step', async () => {
+    let asked = 0;
+    const closed: typeof fetch = () => {
+      asked += 1;
+      return Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } }));
+    };
+    const events = await run(
+      runtimeWith(fakeSdk({ persists: true }), { fetch: closed }),
+      [],
+      spec({}, { maxSteps: 1 }),
+    );
+    expect(asked).toBe(3);
+    expect(events).toMatchObject([{ type: 'error', retryable: true }]);
+  });
+
   it('a refused request is no step, and is not sent for ever', async () => {
     const limited = { reply: { type: 'rate_limit', retryAfterSeconds: 0 } } as const;
     model.load('run', [limited, limited, says('Done.')]);
@@ -687,7 +722,8 @@ describe('the adapter with a fake of the Agent SDK: what it holds itself', () =>
     model.load('run', [{ ...says('Done.'), forever: true }]);
     const events = await run(runtimeWith(fakeSdk({ persists: true })));
     expect(model.callCount('run')).toBe(1);
-    expect(events.at(-1)).toEqual({ type: 'done', reason: 'failed' });
+    // As the answer says, whatever the runtime still wanted.
+    expect(events.at(-1)).toEqual(COMPLETED);
   });
 
   it('refuses a body over the limit, before it is held', async () => {
@@ -764,6 +800,18 @@ describe('the adapter with a fake of the Agent SDK: what it holds itself', () =>
 });
 
 describe('the adapter with a fake of the Agent SDK: how a run ends', () => {
+  it.each(ODD_ANSWERS)('as in every arm, for $name', async (odd) => {
+    const server = await startOddModel(odd, TOOL);
+    const tool = handle();
+    // It moves texts before calls, and asks again after an answer that says nothing.
+    const sdk = fakeSdk({ asksAfterNothing: true });
+    const events = await run(runtimeWith(sdk, { baseUrl: server.baseUrl }), [tool]);
+    server.close();
+    expect(events.at(-1)).toEqual(odd.ends);
+    expect(tool.invoke.mock.calls.map(([call]) => call.callId)).toEqual(odd.runs);
+    expect(server.asked()).toBe(odd.responses.length);
+  });
+
   it.each(['max_tokens', 'refusal'])('failed for an answer that ends by %s', async (reason) => {
     const raw = await rawModel([{ events: [start, ...textBlock('Part'), ...stops(reason)] }]);
     const events = await run(runtimeWith(fakeSdk(), { baseUrl: raw.baseUrl }));

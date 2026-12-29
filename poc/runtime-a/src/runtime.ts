@@ -9,7 +9,9 @@
 //
 // Limits: a step and the most that its response can cost are reserved when the request goes out.
 // The cost that came of it takes the place of the reserve; a response that was cut off keeps it,
-// since what it cost is not known. A request that could cross the limit is not sent.
+// since what it cost is not known, and so does a request that went out and was not answered. A
+// request that could cross the limit, as far as that can be estimated, is not sent: a document
+// counts nothing, and four characters to a token is optimistic for some languages.
 //
 // Tool calls: the SDK starts a call while the response that makes it is still coming. A handle is
 // invoked only after the response was heard to its end, with the arguments as the model wrote
@@ -70,7 +72,7 @@ export interface ModelPrice {
 }
 
 /**
- * What came out of the process of a run: all of it, since the relay is its only way out. A request
+ * What the process of a run asked for through the relay, its only way to an IP network. A request
  * is as the runtime wrote it, before the relay puts our words in it.
  */
 export type Traffic = { readonly request: ApiRequest } | { readonly refused: string };
@@ -322,6 +324,7 @@ async function* run(
   /** What the response that is awaited can cost. */
   let reserved = 0;
   let failures = 0;
+  /** The model has nothing more to say, by the SDK's word or because it has given its answer. */
   let completed = false;
 
   const costOf = (heard: Answer['heard']): number =>
@@ -459,12 +462,19 @@ async function* run(
           put({ kind: 'request', request, reply });
         }),
       refused: (what) => options.onTraffic?.({ refused: what }),
-      failed: (status) => {
+      failed: (status, sent) => {
         trouble = { status };
-        // Nothing was answered: no step, and no cost.
+        failures += 1;
+        if (sent && status === undefined) {
+          // The provider may have answered and may charge for it: as a response that was cut off.
+          const heard = { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+          const answer = { heard, said: [], stopReason: undefined, ended: Promise.resolve(false) };
+          unreported = { answer, whole: false };
+          return;
+        }
+        // Refused, or never there: no step, and no cost.
         steps -= 1;
         reserved = 0;
-        failures += 1;
       },
       answer: () => {
         failures = 0;
@@ -672,14 +682,18 @@ async function* run(
       for (const callId of [...open.keys()]) {
         yield* result(callId, await (executions.get(callId) ?? refusalOf(callId)));
       }
-      const body = unread ? request.body : bodyFor(system, request);
       const { whole = true } = last ?? {};
+      const reason = last?.whole === true ? last.answer.stopReason : 'tool_use';
+      if (whyNot() === undefined && reason !== 'tool_use' && reason !== 'max_tokens') {
+        // The model has given its answer. The SDK asks again where it is empty or a refusal, with a
+        // note; the run ends as the answer says, and the request is not read any further.
+        completed = true;
+        break;
+      }
+      const body = unread ? request.body : bodyFor(system, request);
       // Of a response that was cut off, what the runtime has the model go on from.
       yield* closeStep(whole || unread ? text : told.keptText());
       if (whyNot() !== undefined) break;
-      // The model has given its answer, and is not asked for another.
-      const reason = last?.whole === true ? last.answer.stopReason : 'tool_use';
-      if (reason !== 'tool_use' && reason !== 'max_tokens') break;
       if (failures >= MAX_FAILURES) break;
       const reserve = reserveFor(body);
       if (steps >= maxSteps || reached.limit || spent + reserve > maxCostUsd) {

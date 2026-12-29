@@ -1,4 +1,5 @@
-// The only way from the process of the runtime to a model: a socket in the directory of the run.
+// The only way from the process of the runtime to an IP network, and so to a model: a socket in the
+// directory of the run (what is still open beside it: README.md).
 // It holds the key, which the process never sees. It forwards nothing that the process wrote: a
 // request is a question whether the model may be asked, one at a time, and the body that goes out
 // is written by the adapter. It reads what the model answers, so that calls, usage and the end of
@@ -42,8 +43,11 @@ export interface RelayEvents {
   request(request: ApiRequest): Promise<object | null>;
   /** What was refused, and why. */
   refused(what: string): void;
-  /** The provider refused it, or could not be reached (`undefined`). */
-  failed(status: number | undefined): void;
+  /**
+   * The provider refused it, or no answer has begun (`undefined`). `sent`: it may have reached the
+   * provider, and what came of it there is not known.
+   */
+  failed(status: number | undefined, sent: boolean): void;
   answer(answer: Answer): void;
   text(text: string): void;
   /** The response has made a call; more of it may come. Told before the runtime hears of it. */
@@ -51,6 +55,8 @@ export interface RelayEvents {
   ended(answer: Answer, whole: boolean): void;
 }
 
+/** No connection was made, so that nothing has been sent. */
+const NOBODY_THERE = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH']);
 /** More than the provider takes itself. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const RETURNED = ['content-type', 'retry-after', 'retry-after-ms', 'x-should-retry', 'request-id'];
@@ -180,7 +186,7 @@ export async function startRelay(given: {
 
   async function forward(response: ServerResponse, body: object, gone: AbortSignal): Promise<void> {
     if (signal.aborted || gone.aborted) {
-      events.failed(undefined);
+      events.failed(undefined, false);
       return;
     }
     let answered: Response;
@@ -200,8 +206,10 @@ export async function startRelay(given: {
         // A redirect would lead to an address we were not given.
         redirect: 'error',
       });
-    } catch {
-      events.failed(undefined);
+    } catch (error) {
+      const cause = error instanceof Error ? error.cause : undefined;
+      const code = isObject(cause) ? cause['code'] : undefined;
+      events.failed(undefined, !NOBODY_THERE.has(String(code)));
       response.destroy();
       return;
     }
@@ -211,7 +219,7 @@ export async function startRelay(given: {
     });
     response.writeHead(answered.status, Object.fromEntries(returned));
     if (!answered.ok || answered.body === null) {
-      events.failed(answered.status);
+      events.failed(answered.status, true);
       response.end(await answered.text());
       return;
     }

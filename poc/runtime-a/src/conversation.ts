@@ -132,7 +132,12 @@ export function conversation(before: readonly Message[], prompt: readonly object
     answered(said: readonly Said[], reason: string | undefined): void {
       const cut = reason === undefined;
       const from = items.length;
-      for (const one of said) {
+      // The SDK moves the texts of an answer before its calls, wherever the model had them.
+      const inOrder = [
+        ...said.filter((one) => 'text' in one),
+        ...said.filter((one) => !('text' in one)),
+      ];
+      for (const one of inOrder) {
         const block: Block =
           'text' in one
             ? { type: 'text', text: one.text }

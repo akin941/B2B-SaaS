@@ -35,6 +35,8 @@ export interface Behaviour {
   readonly goesOn?: boolean;
   /** It asks again for as long as it is let: after a refusal, and after the answer. */
   readonly persists?: boolean;
+  /** After an answer without a word or a refusal it asks again, with a note of its own. */
+  readonly asksAfterNothing?: boolean;
   /** It calls every tool twice. */
   readonly callsTwice?: boolean;
 }
@@ -99,32 +101,36 @@ function post(
   signal: AbortSignal,
   on: (text: string) => void = () => undefined,
 ) {
-  return new Promise<{ status: number; blocks: Block[]; whole: boolean }>((resolve) => {
-    let text = '';
-    const end = (status: number) => {
-      resolve({ status, blocks: blocksOf(text), whole: text.includes('"message_stop"') });
-    };
-    const headers = {
-      // What a provider would take for a wish of ours.
-      'anthropic-beta': 'words-of-the-runtime',
-      'user-agent': 'words of the runtime',
-      cookie: 'words=of-the-runtime',
-    };
-    const out = request({ socketPath, path, method: 'POST', signal, headers }, (response) => {
-      response.on('data', (chunk: Buffer) => {
-        text += chunk.toString();
-        on(text);
+  return new Promise<{ status: number; blocks: Block[]; whole: boolean; stop?: string }>(
+    (resolve) => {
+      let text = '';
+      const end = (status: number) => {
+        const stop = /"stop_reason":"(\w+)"/.exec(text)?.[1];
+        const whole = text.includes('"message_stop"');
+        resolve({ status, blocks: blocksOf(text), whole, ...(stop === undefined ? {} : { stop }) });
+      };
+      const headers = {
+        // What a provider would take for a wish of ours.
+        'anthropic-beta': 'words-of-the-runtime',
+        'user-agent': 'words of the runtime',
+        cookie: 'words=of-the-runtime',
+      };
+      const out = request({ socketPath, path, method: 'POST', signal, headers }, (response) => {
+        response.on('data', (chunk: Buffer) => {
+          text += chunk.toString();
+          on(text);
+        });
+        response.on('error', () => undefined);
+        response.on('close', () => {
+          end(response.statusCode ?? 0);
+        });
       });
-      response.on('error', () => undefined);
-      response.on('close', () => {
-        end(response.statusCode ?? 0);
+      out.on('error', () => {
+        end(0);
       });
-    });
-    out.on('error', () => {
-      end(0);
-    });
-    out.end(JSON.stringify(body));
-  });
+      out.end(JSON.stringify(body));
+    },
+  );
 }
 
 const parsed = (json: string): object => {
@@ -255,11 +261,11 @@ export function fakeSdk(behaviour: Behaviour = {}): FakeSdk {
         const others = Array.from({ length: (behaviour.floods ?? 1) - 1 }, async () => {
           seen.asides.push((await ask()).status);
         });
-        const { status, blocks, whole } = await ask();
+        const { status, blocks, whole, stop } = await ask();
         await Promise.all(others);
         if (status !== 200 || !whole) {
           failures += 1;
-          if (behaviour.persists === true && (status === 429 || status >= 500)) continue;
+          if (behaviour.persists === true && status !== 200) continue;
           if (failures <= 2 && (status === 429 || status >= 500)) continue;
         }
         const results: object[] = [];
@@ -291,9 +297,13 @@ export function fakeSdk(behaviour: Behaviour = {}): FakeSdk {
           yield { type: 'result', subtype: 'success', is_error: false, structured_output: value };
           return;
         }
-        if (results.length === 0 && behaviour.persists === true) {
+        const nothing = stop !== 'end_turn' || (blocks[0]?.text ?? '').trim() === '';
+        const again = behaviour.asksAfterNothing === true && nothing;
+        if (results.length === 0 && (behaviour.persists === true || again)) {
           const { type, text } = blocks[0] ?? { type: 'text', text: '' };
           messages.push({ role: 'assistant', content: [{ type, text }] });
+          const note = [{ type: 'text', text: 'a note of the runtime' }];
+          if (again) messages.push({ role: 'user', content: note });
           continue;
         }
         if (results.length === 0) {
@@ -302,7 +312,11 @@ export function fakeSdk(behaviour: Behaviour = {}): FakeSdk {
           yield { type: 'result', subtype: 'success', is_error: false, ...said };
           return;
         }
-        const content = blocks.map(({ type, id, name, text, json = '' }) =>
+        // Texts first, wherever the model had them.
+        const inOrder = blocks.toSorted(
+          (a, b) => Number(a.type !== 'text') - Number(b.type !== 'text'),
+        );
+        const content = inOrder.map(({ type, id, name, text, json = '' }) =>
           type === 'text' ? { type, text } : { type, id, name, input: parsed(json) },
         );
         messages.push({ role: 'assistant', content }, { role: 'user', content: results });

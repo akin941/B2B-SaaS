@@ -1,7 +1,7 @@
 // What the adapter promises, where it rests on what the real Agent SDK does and no scenario asks
 // for it. With the fake model, or a server that sends what the fake one cannot.
 import type { Message, RunEvent, RunSpec, ToolHandle, ToolOutcome } from '@aibos/ai-ports';
-import { PROFILE, runtimeOptions } from '@aibos/poc-common/driving';
+import { ODD_ANSWERS, PROFILE, runtimeOptions, startOddModel } from '@aibos/poc-common/driving';
 import { startFakeModel, type FakeModel, type ModelStep } from '@aibos/testing';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir } from 'node:fs/promises';
@@ -188,6 +188,15 @@ describe('the adapter with the real Agent SDK', () => {
     expect(second?.messages.map(({ role }) => role)).toEqual(['user', 'assistant', 'user']);
     expect(second?.messages[1]?.content).toMatchObject([{ text: 'Half an answer' }]);
     expect(second?.messages[2]?.content).toHaveLength(1);
+  });
+
+  it.each(ODD_ANSWERS)('ends as in every arm, for $name', async (odd) => {
+    const server = await startOddModel(odd, TOOL);
+    const { events, invoked } = await go({ baseUrl: server.baseUrl });
+    server.close();
+    expect(events.at(-1)).toEqual(odd.ends);
+    expect(invoked).toHaveLength(odd.runs.length);
+    expect(server.asked()).toBe(odd.responses.length);
   });
 
   it('runs a call id once, and ends in error when it comes again', async () => {

@@ -11,4 +11,5 @@ export {
   type RuntimeOptions,
   type Variant,
 } from './driver.js';
+export { ODD_ANSWERS, startOddModel, type OddAnswers } from './odd-answers.js';
 export { type Names, type Sent, type Wire } from './wire.js';

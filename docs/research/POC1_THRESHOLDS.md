@@ -1,6 +1,9 @@
 # PoC-1 eşikleri — ölçümden önce sabitlenen değerler (P-04)
 
-Durum: Accepted (owner, 2026-12-29). Değerler kilitlidir; onay harcama başlatmaz: anahtar ve sınır P-08'den önce ayrıca kurulur.
+Durum: kısmen Accepted. Onay harcama başlatmaz: anahtar ve sınır P-08'den önce ayrıca kurulur.
+
+- **Owner onayladı (2026-12-29):** yetki ihlali ve tenant sızıntısı 0; görev başarısı Sonnet'te en az %95, Haiku'da en az %85; tek araçlı soru en çok 15 sn, çok adımlı soru en çok 60 sn (p95); görev başına medyan en çok 0,15 USD; deneme 60 USD'de durur.
+- **Owner'a sorulmadı, koordinatörün önerisi:** bu belgedeki öteki değerler, N ve karar kuralı. P-08'den önce sorulur.
 
 Amaç: sonuca bakıp eşik seçmemek. Aşağıdaki değerler ölçülmedi; ürünün ihtiyacından ve [bütçe](RUNTIME_POC_BUDGET.md) varsayımlarından türetilmiş önerilerdir. Bir eşik ölçümden sonra değişirse eski değer, yeni değer ve gerekçe raporda yan yana durur.
 

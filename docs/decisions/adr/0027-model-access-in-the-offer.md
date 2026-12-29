@@ -11,23 +11,26 @@ Claude Agent SDK açık kaynak değildir ("All rights reserved"); lisans kapım�
 
 ## Karar
 
-Owner'ın sözü (2026-12-29): "eğer müşteri kurulum yaptırırsa kendi anthropic api anahtarını ekler ve öyle kullanır claude sdk, biz herhangi bir api anahtarı sunmayacağız, biz sadece openrouter üzerinden sunarız eğer anlaşma bu şekilde yapılırsa".
+Owner'ın sözü (2026-12-29): "evet eğer müşteri kurulum yaptırırsa kendi anthropic api anahtarını ekler ve öyle kullanır claude sdk, biz herhangi bir api anahtarı sunmayacağız, biz sadece openrouter üzerinden sunarız eğer anlaşma bu şekilde yapılırsa". Baştaki "evet", koordinatörün 1. ve 4. maddeleri özetleyen sorusunadır.
 
-1. **Claude Agent SDK ürünün koduna, lockfile'ına ve dağıttığımız pakete girmez.** Kullanılacaksa çalıştığı ortama ayrıca kurulur; depoda yalnız ona bağlanan kendi kodumuz durur.
-2. **Müşteri kurulumunda** müşteri kendi Anthropic API anahtarını girer; kullanım ona faturalanır.
-3. **Model erişimini biz sunacaksak** (sözleşme böyleyse) yalnız OpenRouter üzerinden sunarız. Müşteriye Anthropic anahtarı ya da ham model erişimi verilmez, satılmaz.
-4. Müşteriye sunulan üründe Claude aboneliği kullanılmaz (D-044).
+1. **Claude Agent SDK ürünün koduna ve paketine girmez.** Kullanılacaksa çalıştığı ortama ayrıca kurulur; PoC-1'de de deneme ortamına ayrıca kurulur, depoda yalnız ona bağlanan kendi kodumuz durur.
+2. **Kurulum yaptıran müşteri** kendi Anthropic API anahtarını ekler ve Agent SDK'yı onunla kullanır.
+3. **Biz hiçbir API anahtarı sunmayız.** Anlaşma model erişimini bizim sunmamızı gerektiriyorsa yalnız OpenRouter üzerinden sunarız.
+4. Müşteriye sunulan üründe Claude aboneliği kullanılamaz; API anahtarı gerekir (D-044).
 
-ADR-0003 ve ADR-0007 geçerlidir; bu karar onları daraltır, yerlerine geçmez.
+ADR-0003 ve ADR-0007 geçerlidir; bu karar onları daraltır, yerlerine geçmez. Ham model erişiminin satılmaması ADR-0007'dendir.
 
-## Sonuçlar
+## Koordinatörün çıkarımları (owner'a sorulmadı)
 
-- PoC-1'in A kolu (Agent SDK) SDK'yı deneme ortamına ayrıca kurarak koşar; lisans kuralında istisna açılmaz.
-- Agent SDK'ya bağlı bir yetenek, SDK'nın kurulu olmadığı ortamda anlaşılır biçimde kapalıdır; ürünün geri kalanı onsuz çalışır.
-- **OpenRouter doğrulaması artık ticari bir ön koşuldur:** ertelenen kollar koşulmadan bizim sunduğumuz model erişimi satılmaz. OpenRouter bugün doğrulanmamıştır.
-- Geliştirme ve M1 değişmez: kendi ölçümlerimiz doğrudan Anthropic API ile, bütçe içinde yapılır (ADR-0007, ADR-0012).
+- Lisans kuralında Agent SDK için istisna açılmaz; SDK lockfile'a da girmez.
+- OpenRouter bugün doğrulanmamıştır. Ertelenen kolların, bizim sunduğumuz model erişimi satılmadan önce koşulması önerilir.
+- Agent SDK PoC-1'de seçilirse SDK'nın kurulu olmadığı ortamda asistanın nasıl davranacağı ayrı bir tasarım sorusudur; PoC-1 raporu cevaplar.
+- Kendi geliştirme ve ölçümlerimizin yolu değişmez: doğrudan Anthropic API, bütçe içinde (ADR-0007, ADR-0012).
 
 ## Açık kalanlar
 
-- Ayrıca kurmak lisans koşullarını değiştirmez: SDK'nın üründe kullanımı Anthropic'in ticari koşullarına tabidir. Yazılı soru geçerliliğini korur (hukuki görüş değildir).
-- Müşterinin anahtarını **bizim barındırdığımız** çok kiracılı ortamda saklayıp onun adına kullanmak ayrı bir sorudur; bu karar onu cevaplamaz.
+Hukuki görüş değildir; kaynak [not 01](../../research/notes/01-claude-agent-sdk-and-terms.md) §4.
+
+- Ayrıca kurmak lisans koşullarını değiştirmez: SDK'nın üründe kullanımı Anthropic'in ticari koşullarına tabidir. Yazılı soru geçerliliğini korur `[UNVERIFIED]`.
+- Müşterinin anahtarını **bizim barındırdığımız** çok kiracılı ortamda saklayıp onun adına kullanmanın izinli olduğu doğrulanmadı `[UNVERIFIED]`; bu karar onu cevaplamaz.
+- "Son kullanıcı adına Claude kullanımına aracılık edilemez" maddesinin Agent SDK'lı ürünlere uygulanıp uygulanmadığı metinden net değildir `[UNVERIFIED]`.

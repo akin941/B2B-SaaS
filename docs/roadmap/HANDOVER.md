@@ -7,8 +7,10 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 ## Neredeyiz
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
-- `next` yeşildir ve son durumu taşır; `main` Phase 0'dadır. İlk terfi denemesi `gate`'te durdu: seçim betiği paketsiz bir tabanı kabul etmiyordu (H-21). Düzeltmeden sonra donmuş bir daldan yeni terfi PR'ı açılır.
-- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04 onaylandı; sırada P-06 (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
+- `next` yeşildir ve son durumu taşır; `main` Phase 0'dadır. İlk terfi denemesi `gate`'te durdu: seçim betiği paketsiz bir tabanı kabul etmiyordu (H-21). PR #39 (dal `promote/a1`) bu yüzden kapatılacak; düzeltmeden sonra donmuş yeni bir daldan terfi PR'ı açılır. `owner-approved` etiketi depoda kuruludur, hiçbir PR'da yoktur.
+- **Süren görevler:** A2-01 (izin kataloğu), H-21 (ilk terfi).
+- `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
+- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-08'den önce sorulur; sırada P-06 (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
 
 ## Çalışma düzeni
 
@@ -23,12 +25,13 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 ## Owner kararları
 
-2026-12-29'da karara bağlananlar: PoC-1 eşikleri, ADR-0025, ADR-0026, ADR-0027 (model erişimi), yalnız `isbot` için lisans izni, acil güvenlik düzeltmesinin her seferinde owner'a sorulması. Kalanlar:
+2026-12-29'da karara bağlananlar: PoC-1'in ana eşikleri, ADR-0025, ADR-0026, ADR-0027 (model erişimi), yalnız `isbot` için lisans izni, acil güvenlik düzeltmesinin her seferinde owner'a sorulması. Kalanlar:
 
 | Konu | Öneri |
 |---|---|
 | A1'in `main`'e terfisi (`promotion-guard`'ın ilk canlı denemesi; kapı dosyası bulguları dahil) | Kanıt paketiyle onayla |
 | Dal koruması, sır tarama ve push koruması, birleşen dalların otomatik silinmesi, varsayılan dalın `main` olması ve eski dalın silinmesi | Aç |
+| PoC-1'in kalan değerleri, N ve karar kuralı ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-08'den önce onayla |
 | İkinci GitHub kimliği | Değerlendir |
 | Üçüncü `SECURITY DEFINER` işlevi (ADR-0025'teki not) | Bilgi olarak göster |
 | Ücretli PoC öncesi: ayrı Anthropic workspace'i, anahtar, 60 USD sınır; harcama defterinin tek ortak yeri | P-08'den önce |
@@ -63,5 +66,5 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 | P-08 | Kesilen cevap ayrılan tavan kadar sayılır; koşumdan önce `assertBudget` |
 | `packages/db`'nin sıradaki değişikliği | Kurulum betiği koşmamış veritabanında açılış iletisi `database.sql`'i adıyla söylemeli (`schema-missing` → `curedByBootstrap`). `tenant-lock.db.test.ts`'te etkisiz bir koşul; `bool` ve `uuid` durumları bir şey kanıtlamıyor. "Durdurma henüz bitmedi" testleri `stop` içinden bir işaret ister |
 | H-13 | Açılıştaki `session-isolation` denetimi yüklü makinede bir kez gereksiz yere reddetti: sıklığı ve nedeni ölçülür |
-| CI | `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
+| CI | Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
 | Deployment | İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |

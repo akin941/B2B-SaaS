@@ -135,7 +135,7 @@ Port yalnız insanın e-posta ve parolasını alır; `VerifiedSession` bir aktö
 1. **Fark eden:** gecelik `pnpm audit` geç kalabildiği için birincil kanal yayıncının [güvenlik yazıları ve RSS'i](https://better-auth.com/blog/rss.xml) ile GitHub advisory sekmesidir. İzlemeyi koordinatör kurar; **otomatik bir izleyici henüz yoktur (açık iş).**
 2. **Değerlendirme:** advisory yukarıdaki tabloya bir satır olarak yazılır. Kullandığımız özellikteyse acildir.
 3. **Yükseltme:** kendi `chore(deps)` commit'i; şema karşılaştırma testi ve port sözleşme testleri yeşil olmalıdır.
-4. **Üç günlük bekleme:** bugün **aşılamaz**. Süre hem `pnpm-workspace.yaml`'da hem kapıda zorunludur ve istisna anahtarı (`minimumReleaseAgeExclude`) yasaktır. Üç günden yeni bir düzeltme gerekiyorsa kapıya tek paket, tam sürüm, gerekçe ve bitiş tarihiyle bir istisna türü eklenir: bu bir kapı değişikliğidir, kritik incelemeden ve owner onayından geçer ve bu ADR'ye kaydedilir. İstisna türünü önceden kurmak önerilir.
+4. **Üç günlük bekleme:** bugün **aşılamaz**. Süre hem `pnpm-workspace.yaml`'da hem kapıda zorunludur ve istisna anahtarı (`minimumReleaseAgeExclude`) yasaktır. Üç günden yeni bir düzeltme gerekiyorsa kapıya tek paket, tam sürüm, gerekçe ve bitiş tarihiyle bir istisna türü eklenir: bu bir kapı değişikliğidir, kritik incelemeden ve owner onayından geçer ve bu ADR'ye kaydedilir. İstisna türünü önceden kurmak önerilir. **Not (2026-12-29):** owner, bu istisnanın her seferinde kendisine sorulmasına karar verdi; onay görev kaydına da yazılır.
 5. **O arada:** oturumlar `AUTH_SECRET` değiştirilerek topluca bitirilebilir.
 
 ## Vazgeçme koşulu

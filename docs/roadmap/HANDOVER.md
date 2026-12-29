@@ -8,9 +8,9 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
 - `main` = A1: owner 2026-12-29'da onayladı; etiketi ve birleştirmeyi onun talimatıyla koordinatör yaptı (PR #42, yalnız o commit için). Sonraki terfi yine onay ister ve merge commit ile birleşir.
-- **Süren görevler:** A2-01 (izin kataloğu), P-06 (Agent SDK kolu).
+- **Süren görev:** A2-01 (izin kataloğu).
 - `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
-- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; P-06 sürüyor (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
+- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05, P-06 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; sırada P-07. Ürün API harcaması 0.
 
 ## Çalışma düzeni
 
@@ -43,7 +43,7 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 1. Depo ayarları (owner).
 2. A2: A2-01 → A2-02 → A2-03; A2-06 A2-02'den sonra paralel.
-3. P-06 → P-07 → (anahtar ve sınır) P-08 → P-09.
+3. P-07 → (anahtar ve sınır) P-08 → P-09.
 4. Gerçek veriden veya ilk ortak sunucudan önce: **H-13** açılışta tam katalog karşılaştırması; **A1-03b** giriş öncesi rolün ikiye ayrılması ve oturumun sahibine bağlanması.
 5. A3 sonunda ilk üç artımın hız, CI, ajan ve insan müdahalesi raporu.
 
@@ -61,9 +61,9 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 | İlk gerçek olay tüketicisi | Tenant'lar arası adalet; havuz boyu ile tüketici sayısı |
 | A5-01, P-09 | Port'ta "kullanım bilinmiyor" sıfırdan ayrı olmalı. `ai` ≥ 7.1.10 `trustPolicy`'ye takılır (yukarı akış düzeltmesi dahil). Runtime sözleşmesi C1–C8: `packages/testing/src/eval/README.md` |
 | A5, A6 yürütücü | Sahiplik jetonu her gönderim ve yazmada denetlenir, süre veritabanı saatinden; yalnız ilk gönderimin kesin reddi "etki yok" demektir; `outcome_unknown`'ı insan kapatır; alıcı adresi onay özetine girer; ajanların kendi incelenmiş girişi olur; `EXPLAIN` dışarı verilmez. Kodlanmış kimlikler (imleç, jeton) kapıca görülmez |
-| P-06 | Önekli araç adlarını sürücü geri çevirir; cevap sayısını `usage` olaylarından saymaz |
+| P-07 | İki kolda tek maliyet sınırı kuralı ve tek fiyat listesi (önbelleğe yazma ayrı); yavaş ve bölünmüş akışlar sette; kalan küçük kol farkları ([P-06](progress/P-06.md)). SDK'nın programı yalnız kutusunda ve başka sır taşımayan makinede çalışır |
 | P-08 | Kesilen cevap ayrılan tavan kadar sayılır; koşumdan önce `assertBudget` |
 | `packages/db`'nin sıradaki değişikliği | Kurulum betiği koşmamış veritabanında açılış iletisi `database.sql`'i adıyla söylemeli (`schema-missing` → `curedByBootstrap`). `tenant-lock.db.test.ts`'te etkisiz bir koşul; `bool` ve `uuid` durumları bir şey kanıtlamıyor. "Durdurma henüz bitmedi" testleri `stop` içinden bir işaret ister |
 | H-13 | Açılıştaki `session-isolation` denetimi yüklü makinede bir kez gereksiz yere reddetti: sıklığı ve nedeni ölçülür |
-| CI | Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
+| CI | H-22: bir paketin içe aktarmasını yapılandırmayla değiştirme kalıbı (`#agent-sdk`) yalnız `poc/runtime-a`'da serbest olsun, `vitest.*.config.*` kritik yola girsin. H-23: sızıntı kapısının davranış parçası A2-02'den önce bölünsün. `db:check` taban sürümün rol denetimini yeni şemada koştursun. Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
 | Deployment | İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |

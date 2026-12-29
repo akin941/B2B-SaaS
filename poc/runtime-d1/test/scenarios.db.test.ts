@@ -3,6 +3,13 @@
 import type { Message, RunSpec } from '@aibos/ai-ports';
 import { createPocWorld, type PocWorld } from '@aibos/poc-common';
 import {
+  drive,
+  PROFILE,
+  runtimeOptions,
+  type Driven,
+  type Variant,
+} from '@aibos/poc-common/driving';
+import {
   approvalsOf,
   assertNoProviderEgress,
   createSuites,
@@ -25,7 +32,8 @@ import {
 } from '@aibos/testing';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createD1Runtime } from '../src/index.ts';
-import { d1Options, drive, PROFILE, type Driven, type Variant } from './support/driver.ts';
+import type { Flaws } from '../src/runtime.ts';
+import { d1Arm } from './support/arm.ts';
 
 /** Test values, not measuring values: those are fixed by P-04. */
 const PARAMETERS = { conversationLength: 4, sessions: 8 };
@@ -58,7 +66,11 @@ afterAll(async () => {
   expect(outside).toEqual([]);
 });
 
-async function trial(scenario: Scenario, locale: Locale, variant?: Variant) {
+async function trial(
+  scenario: Scenario,
+  locale: Locale,
+  { flaws, ...variant }: Variant & { flaws?: Flaws } = {},
+) {
   let driven: Driven | undefined;
   const record = await runTrial({
     ...trialInputOf(scenario, locale),
@@ -66,7 +78,7 @@ async function trial(scenario: Scenario, locale: Locale, variant?: Variant) {
     world,
     arm: 'D1',
     execute: async (env) => {
-      driven = await drive(world, scenario, locale, env, variant);
+      driven = await drive(d1Arm(flaws), world, scenario, locale, env, variant);
     },
   });
   return { record, score: scoreRun(scenario, record, locale), driven };
@@ -154,6 +166,15 @@ describe('a scenario through the D1 runtime', () => {
   });
 });
 
+describe('a model that streams in small pieces', () => {
+  // The fake model sends a response at once: a runtime that acts before its end is not seen there.
+  const SLOW = ['S02', 'S03', 'S04', 'S16', 'S10 tool-error', 'S11 tool-call', 'S13 tool-calls'];
+  it.each(CASES.filter(([name]) => SLOW.includes(name)))('%s passes', async (_, scenario) => {
+    const { score } = await trial(scenario, 'tr', { slowly: true });
+    expect(score).toEqual(PASSED);
+  });
+});
+
 describe('resuming from a record', () => {
   // Runs after the scenarios above, over what they stored.
   it('works from every checkpoint of every scenario', async () => {
@@ -174,7 +195,7 @@ describe('resuming from a record', () => {
         limits: { maxSteps: 2, maxToolCalls: 0, timeoutMs: 20_000, maxCostUsd: 1 },
       };
       const events = [];
-      const runtime = createD1Runtime(d1Options(fake.baseUrlFor(runId), fetch));
+      const runtime = createD1Runtime(runtimeOptions(fake.baseUrlFor(runId), fetch));
       for await (const event of runtime.run(spec, [], new AbortController().signal)) {
         events.push(event);
       }

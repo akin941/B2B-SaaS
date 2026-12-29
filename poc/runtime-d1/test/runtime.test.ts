@@ -8,6 +8,7 @@ import type {
   ToolHandle,
   ToolOutcome,
 } from '@aibos/ai-ports';
+import { ODD_ANSWERS, startOddModel } from '@aibos/poc-common/driving';
 import {
   assertNoProviderEgress,
   startFakeModel,
@@ -291,6 +292,16 @@ const endsWith = (reason: string): typeof fetch => {
 };
 
 describe('how a run ends', () => {
+  it.each(ODD_ANSWERS)('as in every arm, for $name', async (odd) => {
+    const server = await startOddModel(odd, 'thing__read');
+    const tool = handle();
+    const events = await run(createD1Runtime(options({ baseUrl: server.baseUrl })), [tool]);
+    server.close();
+    expect(events.at(-1)).toEqual(odd.ends);
+    expect(tool.invoke.mock.calls.map(([call]) => call.callId)).toEqual(odd.runs);
+    expect(server.asked()).toBe(odd.responses.length);
+  });
+
   it.each(['max_tokens', 'refusal'])('failed for a response that ends by %s', async (reason) => {
     const events = await run(createD1Runtime(options({ fetch: endsWith(reason) })));
     expect(events.at(-1)).toEqual({ type: 'done', reason: 'failed' });

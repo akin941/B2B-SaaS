@@ -59,7 +59,7 @@ run_step() {
     typecheck) pnpm run typecheck ;;
     lint) pnpm run lint ;;
     format) pnpm run format:check ;;
-    boundaries) pnpm run boundaries && pnpm run boundaries:generated && pnpm run boundaries:stand-ins ;;
+    boundaries) pnpm run boundaries && pnpm run boundaries:generated && pnpm run boundaries:stand-ins && pnpm run boundaries:paths ;;
     test) run_tests test ;;
     test-packages) run_tests test:packages ;;
     test-tamper) pnpm run test-tamper ;;

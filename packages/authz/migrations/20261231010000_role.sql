@@ -111,7 +111,10 @@ CREATE TABLE app.role_assignment (
     UNIQUE NULLS NOT DISTINCT (tenant_id, membership_id, role_id, org_node_id),
   CONSTRAINT role_assignment_membership_fkey FOREIGN KEY (tenant_id, membership_id)
     REFERENCES app.membership (tenant_id, id),
-  CONSTRAINT role_assignment_role_fkey FOREIGN KEY (tenant_id, role_id, role_must_be_active)
+  CONSTRAINT role_assignment_role_fkey FOREIGN KEY (tenant_id, role_id)
+    REFERENCES app.role (tenant_id, id),
+  CONSTRAINT role_assignment_active_role_fkey
+    FOREIGN KEY (tenant_id, role_id, role_must_be_active)
     REFERENCES app.role (tenant_id, id, is_active),
   CONSTRAINT role_assignment_node_fkey FOREIGN KEY (tenant_id, org_node_id)
     REFERENCES app.org_node (tenant_id, id)

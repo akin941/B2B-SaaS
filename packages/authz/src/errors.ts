@@ -47,7 +47,7 @@ export function asRoleError(
   if (constraint === 'role_assignment_once_key') {
     return new AppError('CONFLICT', { reason: 'role.already_assigned' });
   }
-  if (constraint === 'role_assignment_role_fkey') return refused(assigned);
+  if (constraint === 'role_assignment_active_role_fkey') return refused(assigned);
   if (constraint === 'role_grant_permission_check') return refused('role.grant');
   if (constraint === 'role_grant_permission_fkey') return refused('role.grant');
   return error;

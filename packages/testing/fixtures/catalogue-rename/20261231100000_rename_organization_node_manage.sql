@@ -9,4 +9,10 @@ INSERT INTO app.permission
   VALUES ('organization.node.manage', 'organization', 'node', 'manage', 'write',
           ARRAY['organization'], 'Removed: see organization.node.edit', now())
   ON CONFLICT (key) DO UPDATE SET removed_at = now();
--- A task that has grants moves or removes them here, in the same transaction, and says which.
+-- The grants of the key that goes: REMOVED here, not moved, so that nobody holds a right under a
+-- name that they were not given. A preset role is offered the new one; a role of a tenant's own is
+-- given it by the tenant. (To move them instead: PERMISSION_CATALOGUE.md.) The owner sees no row of
+-- a tenant under forced row-level security, and the statement would do nothing without saying so.
+ALTER TABLE app.role_grant NO FORCE ROW LEVEL SECURITY;
+DELETE FROM app.role_grant WHERE permission_key = 'organization.node.manage';
+ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;

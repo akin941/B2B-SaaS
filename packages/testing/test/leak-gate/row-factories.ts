@@ -285,3 +285,60 @@ registerPersonFactory('app.active_tenant', {
     ];
   },
 });
+
+/** A custom role of the tenant, made as its parent. */
+async function ownRole(tx: Tx, tenantId: string): Promise<string> {
+  await ownTenant(tx, tenantId);
+  const id = randomUUID();
+  await tx.query('INSERT INTO app.role (tenant_id, id, name) VALUES ($1, $2, $3)', [
+    tenantId,
+    id,
+    `role ${id}`,
+  ]);
+  return id;
+}
+
+registerRowFactory('app.role', {
+  // A role ends by its status, and whose it is stays.
+  denied: ['DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    const id = randomUUID();
+    return {
+      values: { id, name: `role ${id}` },
+      change: { column: 'version', value: 2 },
+    };
+  },
+});
+
+registerRowFactory('app.role_grant', {
+  // Added or removed, never edited.
+  denied: ['UPDATE', 'MOVE'],
+  row: async (tx, tenantId) => ({
+    // A permission of fixtures/module-rows.
+    values: {
+      ...{ role_id: await ownRole(tx, tenantId), permission_key: 'leak_1.thing.read' },
+      scope: 'organization',
+    },
+    change: { column: 'scope', value: 'own' },
+  }),
+});
+
+registerRowFactory('app.role_assignment', {
+  denied: ['UPDATE', 'MOVE'],
+  row: async (tx, tenantId, auth) => {
+    const role = await ownRole(tx, tenantId);
+    const membership = randomUUID();
+    await tx.query(
+      `INSERT INTO app.membership (tenant_id, id, user_id, type) VALUES ($1, $2, $3, 'internal')`,
+      [tenantId, membership, await person(auth)],
+    );
+    return {
+      values: {
+        ...{ id: randomUUID(), membership_id: membership, role_id: role },
+        org_node_id: (await ownNodes(tx, tenantId)).root,
+      },
+      change: { column: 'assigned_at', value: '2026-01-02T03:04:05.000Z' },
+    };
+  },
+});

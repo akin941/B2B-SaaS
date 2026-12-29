@@ -1,0 +1,26 @@
+{
+  "name": "@aibos/poc-runtime-a",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "imports": {
+    "#agent-sdk": "./src/agent-sdk.absent.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@aibos/ai-ports": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@aibos/contracts": "workspace:*",
+    "@aibos/poc-common": "workspace:*",
+    "@aibos/testing": "workspace:*"
+  }
+}

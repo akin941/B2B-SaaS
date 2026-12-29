@@ -46,6 +46,8 @@ export interface GlobalTableRef {
   schema: string;
   name: string;
   privileges: RolePrivileges;
+  /** Read whole by every tenant, and written by no application role. */
+  lookup: boolean;
 }
 
 /** A table that belongs to a person (`person` of its allowlist entry). */
@@ -215,6 +217,16 @@ function invalidEntry(entry: AllowlistEntry): string | undefined {
     }
     for (const role of ['app_runtime', 'app_queue'] as const) {
       if (entry.privileges?.[role].length !== 0) return `${role} has nothing on a person's table`;
+    }
+  }
+  if (entry.lookup !== undefined) {
+    if (!exempts('tenant-column') || entry.isolation !== undefined) {
+      return 'a lookup table is a global one';
+    }
+    const { app_runtime = [], app_auth = [], app_queue = [] } = entry.privileges ?? {};
+    const onlyReads = app_runtime.length === 1 && app_runtime[0]?.startsWith('SELECT(') === true;
+    if (!onlyReads || app_auth.length > 0 || app_queue.length > 0) {
+      return 'of a lookup table app_runtime reads named columns, and no role does anything else';
     }
   }
   if (exempts('table-trigger') !== (entry.trigger !== undefined)) {
@@ -623,7 +635,10 @@ function judge(catalog: Catalog, { exemptions, entries, libraries }: Allowlisted
         tenantTables.push({ schema, name, tenantColumn, auth: entry?.privileges?.app_auth ?? [] });
       }
     } else if (entry?.privileges) {
-      globalTables.push({ schema, name, privileges: entry.privileges });
+      globalTables.push({
+        ...{ schema, name, privileges: entry.privileges },
+        lookup: entry.lookup === true,
+      });
     }
     judgeTable(catalog, relation, entry, add);
   }

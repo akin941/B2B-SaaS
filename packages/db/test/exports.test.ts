@@ -54,7 +54,7 @@ describe('the exports', () => {
       ...['AllowedRoleSettingsError', 'DbCheckError', 'DbConfigError', 'RuntimeRoleError'],
       'POOL_WAIT_MS',
       ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'createQueueDatabase'],
-      ...['issueTenantContext', 'longestAttemptMs'],
+      ...['issueTenantContext', 'longestAttemptMs', 'readStoredCatalogue'],
     ];
     const types = [
       ...['DbCheck', 'DbConfig', 'RoleCheckClient', 'RoleViolation', 'RoleViolationProperty'],

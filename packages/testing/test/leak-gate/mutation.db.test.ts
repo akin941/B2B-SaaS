@@ -1001,6 +1001,26 @@ const SHARED: readonly SharedBreak[] = [
     catalog: [change === 'DISABLE' ? 'rls-enabled' : 'rls-forced', ACTIVE] as const,
     preLogin: [`auth-access ${ACTIVE}`],
   })),
+  // A list that is the same for every tenant: nobody but the deploy writes it, and all of it shows.
+  ...['app.permission', 'app.module'].flatMap((table): SharedBreak[] => [
+    ...['INSERT', 'UPDATE (key)', 'DELETE'].map((privilege): SharedBreak => ({
+      ...granted(privilege, table, 'app_runtime'),
+      global: [`global-access ${table}`],
+    })),
+    ...['SELECT (key)', 'INSERT'].map((privilege): SharedBreak => ({
+      ...granted(privilege, table, 'app_auth'),
+      global: [`global-access ${table}`],
+    })),
+    {
+      ...granted('TRUNCATE', table, 'app_runtime'),
+      ...{ catalog: ['runtime-grants', table], global: [`global-access ${table}`] },
+    },
+    { ...using('read_all', table, 'true')('false'), global: [`own-visible ${table}`] },
+    {
+      ...using('read_all', table, 'true')(`key LIKE '%1%'`),
+      global: [`own-visible ${table}`],
+    },
+  ]),
   {
     name: 'the migration journal opened to a tenant',
     mutate: `GRANT USAGE ON SCHEMA migrations TO app_runtime;

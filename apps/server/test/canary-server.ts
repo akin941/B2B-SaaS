@@ -4,6 +4,7 @@
  * could, and fail in every way. With `CANARY_PASSTHROUGH` set the log writes what it is given,
  * without the redaction: the red control of that test.
  */
+import { definePermissions } from '@aibos/authz';
 import { newId } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { issueTenantContext } from '@aibos/db/bootstrap';
@@ -69,8 +70,18 @@ const failing = (kind: string, text: string): Error => {
   }
 };
 
+/** What the careless routes ask for; no module of the product. */
+const TEST_PERMISSIONS = definePermissions({
+  module: 'canary',
+  entities: ['echo', 'fail', 'denied'].map((resource) => ({
+    ...{ resource, table: `app.canary_${resource}`, scopes: ['organization'] as const },
+    actions: [{ action: 'create', effect: 'write' as const, description: 'Careless on purpose' }],
+  })),
+});
+
 const server = await startApi(process.env, {
   log,
+  testPermissions: [TEST_PERMISSIONS],
   routes: () => [
     defineRoute({
       id: 'canary.echo.create',

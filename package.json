@@ -37,6 +37,7 @@
     "test:leak:routes": "pnpm --filter @aibos/server test:db route-",
     "test:db": "pnpm --filter @aibos/db test:db && pnpm --filter @aibos/audit test:db && pnpm --filter @aibos/platform test:db && pnpm --filter @aibos/identity test:db && pnpm --filter @aibos/organization test:db && pnpm --filter @aibos/events test:db && pnpm --filter @aibos/testing test:db && pnpm --filter @aibos/server test:db && vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 .db.test. && vitest run --dir poc --testTimeout=60000 --hookTimeout=60000 .db.test.",
     "db:migrate": "node packages/db/src/migrate/cli.ts",
+    "db:sync-catalogue": "node scripts/dev/sync-catalogue.ts",
     "db:seed": "node scripts/dev/seed.ts",
     "routes:list": "node apps/server/src/list-routes.ts",
     "db:check": "node scripts/ci/check-migrations/main.ts"

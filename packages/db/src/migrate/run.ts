@@ -342,3 +342,53 @@ async function apply(
     await db.destroy();
   }
 }
+
+/** A connection of the schema's owner inside one transaction. */
+export interface OwnerTx {
+  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+/** For how long `withOwnerTransaction` waits for a lock unless told otherwise. */
+const OWNER_LOCK_WAIT_MS = 60_000;
+
+/**
+ * One transaction as `app_owner`, for what a deploy writes beside the migrations (the catalogue).
+ * It holds the lock of the migration runner, so that no migration and no other such run goes on
+ * beside it: a second one waits and then reads what the first has committed. Rejects with the
+ * error of `work`, after a rollback. As the runner, straight to PostgreSQL.
+ *
+ * @throws MigrationError `locked` where that lock, or one on a table, is not free within
+ * `lockWaitMs`: a deploy step says why it stops instead of standing still
+ */
+export async function withOwnerTransaction<T>(
+  connection: pg.ClientConfig,
+  work: (tx: OwnerTx) => Promise<T>,
+  { lockWaitMs = OWNER_LOCK_WAIT_MS }: { readonly lockWaitMs?: number } = {},
+): Promise<T> {
+  // It becomes part of a statement, and 0 would switch the bound off.
+  if (!Number.isInteger(lockWaitMs) || lockWaitMs < 1) throw new TypeError('lockWaitMs');
+  const client = new pg.Client(connection);
+  client.on('error', () => undefined);
+  await client.connect();
+  try {
+    await client.query(OWN_PATH);
+    await assertOwnerRole(client);
+    await client.query(`SET lock_timeout = ${String(lockWaitMs)}`);
+    await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [LOCK_KEY]);
+    await client.query('BEGIN');
+    const result = await work({ query: (text, values) => client.query(text, values) });
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== '55P03') throw error;
+    throw new MigrationError(
+      'locked',
+      'Nothing was written: another migration or synchronisation holds a lock: gave up after ' +
+        `${String(lockWaitMs)} ms. Run it again when that one is done`,
+      { cause: error },
+    );
+  } finally {
+    // Ending the session rolls back what was not committed and releases the lock.
+    await client.end();
+  }
+}

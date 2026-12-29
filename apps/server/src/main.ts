@@ -1,11 +1,12 @@
 /**
- * The one entry of the server: `node apps/server/src/main.ts api|worker|migrate`.
+ * The one entry of the server: `node apps/server/src/main.ts api|worker|migrate|sync-catalogue`.
  *
  * An error that nobody handles ends the process. The handler below only writes it through the log,
  * without its message, and ends the process itself; none may be added that lets it live. No
  * `unhandledRejection` handler is added: the one listener of packages/db keeps to its own queries
  * (packages/db/README.md).
  */
+import { CatalogueError } from '@aibos/authz';
 import { ConfigError } from '@aibos/config';
 import { AllowedRoleSettingsError, DbCheckError, DbConfigError } from '@aibos/db/bootstrap';
 import { MigrationError } from '@aibos/db/migrate';
@@ -14,6 +15,7 @@ import { AuthConfigError } from '@aibos/identity';
 import { startApi } from './api.ts';
 import { endOnUncaught } from './logging.ts';
 import { migrate } from './migrate.ts';
+import { syncCatalogueMode } from './sync-catalogue.ts';
 import { runWorker } from './worker.ts';
 
 endOnUncaught();
@@ -32,6 +34,7 @@ const SAFE = [
   DbCheckError,
   AllowedRoleSettingsError,
   MigrationError,
+  CatalogueError,
   WorkerStartError,
 ];
 
@@ -91,9 +94,11 @@ const [mode, ...rest] = process.argv.slice(2);
 try {
   if (rest.length === 0 && mode === 'api') await api();
   else if (rest.length === 0 && mode === 'migrate') await migrate(process.env, say);
-  else if (rest.length === 0 && mode === 'worker') await worker();
+  else if (rest.length === 0 && mode === 'sync-catalogue') {
+    await syncCatalogueMode(process.env, say);
+  } else if (rest.length === 0 && mode === 'worker') await worker();
   else {
-    say('usage: main.ts api|worker|migrate');
+    say('usage: main.ts api|worker|migrate|sync-catalogue');
     process.exitCode = EXIT.usage;
   }
 } catch (error) {

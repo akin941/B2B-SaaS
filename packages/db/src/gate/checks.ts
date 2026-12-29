@@ -21,7 +21,9 @@ export type DbCheck =
   /** A setting of one client's session is visible to another, or that could not be ruled out. */
   | 'session-isolation'
   /** The database did not open a transaction for whom it was asked to. */
-  | 'opener';
+  | 'opener'
+  /** The permission catalogue could not be read at once: a table of it is locked. */
+  | 'catalogue';
 
 /**
  * A check failed: at start-up there is no `Db`, later no transaction. The message holds no secret,

@@ -344,13 +344,13 @@ const noConsole = {
 // scripts/ci/__tests__/tree-writes-lint.test.ts.
 const TREE_WRITE =
   'Only packages/organization writes app.org_node: call its commands (packages/organization/README.md).';
-const TREE_TABLE = String.raw`/^\s*(app\s*\.\s*)?org_node($|\s)/`;
 // Between two words of a statement: space and comments. esquery cannot read a slash in a regex.
 // A block comment never runs past its own end, so a text splits one way only: were there more, the
 // time to fail would double with every comment.
 const GAP = String.raw`(\s|\u002F\*([^*]|\*(?!\u002F))*\*\u002F|--[^\n]*\n)+`;
 const DOT = String.raw`(${GAP})?\.(${GAP})?`;
-const TREE_STATEMENT = String.raw`/\b(INSERT${GAP}INTO|UPDATE|DELETE${GAP}FROM|MERGE${GAP}INTO|TRUNCATE(${GAP}TABLE)?)${GAP}(ONLY${GAP})?("?app"?${DOT})?"?org_node\b/i`;
+const WRITE_STATEMENT = (tables) =>
+  String.raw`\b(INSERT${GAP}INTO|UPDATE|DELETE${GAP}FROM|MERGE${GAP}INTO|TRUNCATE(${GAP}TABLE)?)${GAP}(ONLY${GAP})?("?app"?${DOT})?"?(${tables})\b`;
 // Block comments nest in PostgreSQL, which no pattern follows: a text is matched as it is and with
 // its comments taken out, so that neither way of reading it lets a write through.
 const uncommented = (text) => {
@@ -370,57 +370,80 @@ const uncommented = (text) => {
   }
   return left;
 };
-const statement = new RegExp(TREE_STATEMENT.slice(1, -2), 'i');
-const writesTree = (text) => statement.test(text) || statement.test(uncommented(text));
 const WRITERS = '/^(insertInto|replaceInto|updateTable|deleteFrom|mergeInto)$/';
 // `db.updateTable(…)`, `db['updateTable'](…)` and db[`updateTable`](…).
-const TREE_METHOD = ['name', 'value', 'quasis.0.value.raw']
+const WRITE_METHOD = ['name', 'value', 'quasis.0.value.raw']
   .map((key) => `[callee.property.${key}=${WRITERS}]`)
   .join(', ');
-const TREE_CALL = `CallExpression:matches(${TREE_METHOD})`;
+const WRITE_CALL = `CallExpression:matches(${WRITE_METHOD})`;
 // An argument as it is, or inside a list, `as const` or `satisfies`.
 const WRAPPED =
   ':matches(ArrayExpression, TSAsExpression, TSSatisfiesExpression, TSTypeAssertion, TSNonNullExpression).arguments';
-const TREE_SELECTORS = [
-  `${TREE_CALL} > Literal.arguments[value=${TREE_TABLE}]`,
-  `${TREE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${TREE_TABLE}]`,
-  `${TREE_CALL} > ${WRAPPED} Literal[value=${TREE_TABLE}]`,
-  `${TREE_CALL} > ${WRAPPED} TemplateElement[value.raw=${TREE_TABLE}]`,
-];
-const treeWrites = {
-  files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
-  ignores: [
-    'packages/organization/**',
-    // The seed and the leak gate, which write rows of their own.
-    'packages/testing/src/fixture/db-sink.ts',
-    'packages/testing/src/leak-gate/**',
-    '{apps/*,packages/*,modules/*}/test/**',
-    '**/*.test.ts',
-  ],
-  plugins: {
-    tree: {
-      rules: {
-        'no-write': {
-          meta: { type: 'problem', schema: [] },
-          create: (context) => {
-            const report = (node) => context.report({ node, message: TREE_WRITE });
-            return {
-              ...Object.fromEntries(TREE_SELECTORS.map((selector) => [selector, report])),
-              // Statements written as text.
-              Literal: (node) => {
-                if (typeof node.value === 'string' && writesTree(node.value)) report(node);
-              },
-              TemplateElement: (node) => {
-                if (writesTree(node.value.raw)) report(node);
-              },
-            };
+
+/**
+ * The rule `<plugin>/no-write`: `tables` of schema `app` are written under `owner` alone, and by
+ * the files of `ignores`. A rule of its own for each, so that they stand beside one another.
+ */
+const writtenBy = ({ plugin, tables, message, ignores }) => {
+  const table = String.raw`/^\s*(app\s*\.\s*)?(${tables})($|\s)/`;
+  const selectors = [
+    `${WRITE_CALL} > Literal.arguments[value=${table}]`,
+    `${WRITE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${table}]`,
+    `${WRITE_CALL} > ${WRAPPED} Literal[value=${table}]`,
+    `${WRITE_CALL} > ${WRAPPED} TemplateElement[value.raw=${table}]`,
+  ];
+  const statement = new RegExp(WRITE_STATEMENT(tables), 'i');
+  const writes = (text) => statement.test(text) || statement.test(uncommented(text));
+  return {
+    files: ['{apps,packages,modules}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+    ignores: [
+      ...ignores,
+      // The seed and the leak gate, which write rows of their own.
+      'packages/testing/src/fixture/db-sink.ts',
+      'packages/testing/src/leak-gate/**',
+      '{apps/*,packages/*,modules/*}/test/**',
+      '**/*.test.ts',
+    ],
+    plugins: {
+      [plugin]: {
+        rules: {
+          'no-write': {
+            meta: { type: 'problem', schema: [] },
+            create: (context) => {
+              const report = (node) => context.report({ node, message });
+              return {
+                ...Object.fromEntries(selectors.map((selector) => [selector, report])),
+                // Statements written as text.
+                Literal: (node) => {
+                  if (typeof node.value === 'string' && writes(node.value)) report(node);
+                },
+                TemplateElement: (node) => {
+                  if (writes(node.value.raw)) report(node);
+                },
+              };
+            },
           },
         },
       },
     },
-  },
-  rules: { 'tree/no-write': 'error' },
+    rules: { [`${plugin}/no-write`]: 'error' },
+  };
 };
+const treeWrites = writtenBy({
+  plugin: 'tree',
+  tables: 'org_node',
+  message: TREE_WRITE,
+  ignores: ['packages/organization/**'],
+});
+// Which modules a tenant may use and has switched on: each change is checked and recorded there.
+const licenceWrites = writtenBy({
+  plugin: 'licence',
+  tables: 'entitlement|module_state',
+  message:
+    'Only packages/platform writes app.entitlement and app.module_state: call setEntitlement, ' +
+    'enableModule or disableModule.',
+  ignores: ['packages/platform/**'],
+});
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -459,6 +482,7 @@ export default defineConfig(
   fakeServers,
   noConsole,
   treeWrites,
+  licenceWrites,
   webBuildEnv,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),

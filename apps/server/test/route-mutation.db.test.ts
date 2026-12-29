@@ -3,6 +3,7 @@
  * the suite must name by route and rule; and each with the defect taken out, which must be green.
  * The routes live in this file only: `collectRoutes` cannot register them.
  */
+import { definePermissions } from '@aibos/authz';
 import { recordAudit } from '@aibos/audit';
 import { AppError, newId, TenantId, type TenantContext } from '@aibos/contracts';
 import type { Db } from '@aibos/db';
@@ -36,7 +37,22 @@ afterAll(async () => {
 // -------------------------------------------------------------------------------------------------
 // What the mutant routes are made of
 
+/** What the mutant routes ask for; no module of the product. */
+const MUTANT_PERMISSIONS = definePermissions({
+  module: 'mutant',
+  entities: [
+    {
+      ...{ resource: 'node', table: 'app.mutant_node', scopes: ['organization'] },
+      actions: [
+        { action: 'read', effect: 'read', description: 'Read in a mutant route' },
+        { action: 'manage', effect: 'write', description: 'Change in a mutant route' },
+      ],
+    },
+  ],
+});
 const access = { kind: 'tenant', permission: 'mutant.node.read' } as const;
+/** Of a mutant that changes something. */
+const asWrite = { kind: 'tenant', permission: 'mutant.node.manage' } as const;
 const byId = z.strictObject({ id: z.uuid() });
 const idInPath = [{ in: 'params', field: 'id' }] as const;
 const Named = z.strictObject({ id: z.uuid(), name: z.string() });
@@ -87,7 +103,10 @@ interface Mutant {
 }
 
 async function suite({ served, manifest, fixtures, world: own }: Mutant): Promise<RouteLeakResult> {
-  const api = await world.serve(({ log }) => (typeof served === 'function' ? served(log) : served));
+  const api = await world.serve(
+    ({ log }) => (typeof served === 'function' ? served(log) : served),
+    [MUTANT_PERMISSIONS],
+  );
   try {
     return await runRouteLeakSuite({
       // What the server mounts, unless the defect is in the difference.
@@ -149,7 +168,7 @@ describe('the route leak suite goes red', () => {
     const ref = { in: 'body', field: 'workspace' } as const;
     return defineRoute({
       ...{ id: 'mutant.root.create', method: 'POST', path: '/api/v1/mutant/roots' },
-      ...{ access, body: Workspace, response: Named },
+      ...{ access: asWrite, body: Workspace, response: Named },
       ...(declared
         ? { resourceIds: [ref] }
         : { notRecordIds: [{ ...ref, reason: 'planted: it is one' }] }),
@@ -353,7 +372,7 @@ describe('the route leak suite goes red', () => {
   const batch = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.batch.update', method: 'POST', path: '/api/v1/mutant/batch' },
-      ...{ access, response: Done, body: z.strictObject({ nodeIds: z.array(z.uuid()) }) },
+      ...{ access: asWrite, response: Done, body: z.strictObject({ nodeIds: z.array(z.uuid()) }) },
       resourceIds: [{ in: 'body', field: 'nodeIds' }],
       handler: async ({ input, ctx, db }) => {
         const { nodeIds } = input.body;
@@ -382,7 +401,7 @@ describe('the route leak suite goes red', () => {
   const writingFirst = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.node.touch', method: 'POST', path: '/api/v1/mutant/touch/:id' },
-      ...{ access, params: byId, resourceIds: idInPath, response: Done },
+      ...{ access: asWrite, params: byId, resourceIds: idInPath, response: Done },
       handler: async ({ input, ctx, db }) => {
         if (broken) await touch(input.params.id);
         await ownNode(db, ctx, input.params.id);
@@ -657,7 +676,7 @@ describe('the route leak suite goes red', () => {
   const changing = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.name.update', method: 'PATCH', path: '/api/v1/mutant/by-name/:name' },
-      ...{ access, params: byName, response: Done },
+      ...{ access: asWrite, params: byName, response: Done },
       handler: async ({ input, ctx }) => {
         await touch((await named(broken, ctx, input.params.name)).id);
         return { done: true };
@@ -728,7 +747,7 @@ describe('the route leak suite goes red', () => {
   const grouped = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.group.update', method: 'POST', path: '/api/v1/mutant/groups' },
-      ...{ access, body: Groups, response: Done },
+      ...{ access: asWrite, body: Groups, response: Done },
       resourceIds: [{ in: 'body', field: 'groups.nodeIds' }],
       handler: async ({ input, ctx, db }) => {
         const { groups } = input.body;
@@ -760,7 +779,7 @@ describe('the route leak suite goes red', () => {
   const taking = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.pick.create', method: 'POST', path: '/api/v1/mutant/pick' },
-      ...{ access, response: z.strictObject({ before: z.uuid().nullable() }) },
+      ...{ access: asWrite, response: z.strictObject({ before: z.uuid().nullable() }) },
       handler: async ({ ctx, db }) => {
         const picked = (await rows()).find(
           (row) => (row.tenant_id === ctx.tenantId) !== broken && row.type === 'team',
@@ -794,7 +813,7 @@ describe('the route leak suite goes red', () => {
   const undoing = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.undo.create', method: 'POST', path: '/api/v1/mutant/undo' },
-      ...{ access, response: Done },
+      ...{ access: asWrite, response: Done },
       handler: async ({ ctx }) => {
         const all = await rows();
         const own = all.find((row) => row.tenant_id === ctx.tenantId);
@@ -895,7 +914,7 @@ describe('the route leak suite goes red', () => {
   const posted = (leaks: boolean, writes: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.find.create', method: 'POST', path: '/api/v1/mutant/find' },
-      ...{ access, response: Names, body: z.strictObject({ q: z.string() }) },
+      ...{ access, reads: true, response: Names, body: z.strictObject({ q: z.string() }) },
       handler: async ({ input, ctx }) => {
         const found = (await visible(leaks, ctx)).filter(({ name }) => name.includes(input.body.q));
         const first = (await rows(ctx.tenantId))[0];
@@ -903,7 +922,7 @@ describe('the route leak suite goes red', () => {
         return { names: found.map(({ name }) => name) };
       },
     });
-  const finding = listed('mutant.find.create', () => ({ body: { q: 'Team' } }), { reads: true });
+  const finding = listed('mutant.find.create', () => ({ body: { q: 'Team' } }));
   planted(
     'a search by POST that sees past row-level security',
     'mutant.find.create',
@@ -973,7 +992,7 @@ describe('the route leak suite goes red', () => {
   const takenByPost = (broken: boolean): RouteDefinition =>
     defineRoute({
       ...{ id: 'mutant.taken.create', method: 'POST', path: '/api/v1/mutant/taken' },
-      ...{ access, body: byName, response: Taken },
+      ...{ access, reads: true, body: byName, response: Taken },
       handler: ({ input, ctx }) => isTaken(broken, ctx, input.body.name),
     });
   planted(
@@ -986,7 +1005,7 @@ describe('the route leak suite goes red', () => {
         listed<RouteWorld>(
           'mutant.taken.create',
           async (w, key) => ({ body: { name: await nameOf(w, key) } }),
-          { ...asked, reads: true },
+          asked,
         ),
       ],
     }),

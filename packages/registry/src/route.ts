@@ -105,6 +105,11 @@ export interface RouteDefinition {
   readonly clientAddress: boolean;
   /** Of the route that ends the session: why the limit of a session does not count it. */
   readonly endsSession?: { readonly reason: string };
+  /**
+   * Of a tenant route that is no `GET` and changes nothing (a search): it takes a read permission,
+   * and the route leak gate judges it as a read.
+   */
+  readonly reads?: true;
   readonly handler: RouteHandler;
 }
 
@@ -142,6 +147,8 @@ export interface RouteSpec<
    * that ends it. It says why, for the reviewer.
    */
   readonly endsSession?: { readonly reason: string };
+  /** A tenant route that is no `GET` and only reads. */
+  readonly reads?: true;
   readonly handler: (
     args: HandlerArgs<A, RouteInput<Parsed<P>, Parsed<Q>, Parsed<B>>, C, H, N>,
   ) => z.input<R> | Promise<z.input<R>>;
@@ -151,7 +158,7 @@ const METHODS: readonly string[] = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 const LOCATIONS = ['params', 'query', 'body'] as const;
 const KEYS = new Set([
   ...['id', 'method', 'path', 'access', 'response', 'resourceIds', 'notRecordIds', 'handler'],
-  ...['cookies', 'headers', 'clientAddress', 'endsSession'],
+  ...['cookies', 'headers', 'clientAddress', 'endsSession', 'reads'],
   ...LOCATIONS,
 ]);
 const ID = /^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/;
@@ -218,7 +225,7 @@ export function defineRoute<
   // Read as unknown: a caller without types must be refused here, not later.
   const given = spec as unknown as Record<string, unknown>;
   const { id, method, path, response, handler, resourceIds = [], notRecordIds = [] } = given;
-  const { cookies, headers = [], clientAddress = false, endsSession } = given;
+  const { cookies, headers = [], clientAddress = false, endsSession, reads } = given;
   const fail = (what: string): never => {
     throw new TypeError(`Route ${String(id)}: ${what}`);
   };
@@ -324,6 +331,9 @@ export function defineRoute<
       fail("endsSession is only for the DELETE of a session, with cookies: ['session']");
     }
   }
+  if (reads !== undefined && (reads !== true || method === 'GET' || access.kind !== 'tenant')) {
+    fail('reads is true or absent, and only for a tenant route that is no GET');
+  }
   if (typeof clientAddress !== 'boolean') fail('clientAddress is true or absent');
   if (!Array.isArray(headers) || new Set(headers).size !== headers.length) {
     fail('headers is a list of different names');
@@ -357,6 +367,7 @@ export function defineRoute<
     ...(endsSession !== undefined && {
       endsSession: Object.freeze({ reason: (endsSession as { reason: string }).reason }),
     }),
+    ...(reads === true && { reads }),
     handler: handler as RouteHandler,
   });
   defined.add(route);

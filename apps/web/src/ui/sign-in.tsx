@@ -1,9 +1,17 @@
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react';
 import { useAnnounce, useApp, useSlow, useStoreState } from './context.tsx';
 import { Heading, Notice, Standalone } from './parts.tsx';
 
 type Missing = { readonly email: boolean; readonly password: boolean };
 const NOTHING: Missing = { email: false, password: false };
+
+/** A link of the error summary: the focus moves to its field, and no history entry is left. */
+function showField(event: MouseEvent<HTMLAnchorElement>): void {
+  // With a modifier key it stays a link, to be opened elsewhere.
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  document.getElementById(event.currentTarget.hash.slice(1))?.focus();
+}
 
 export function SignInScreen() {
   const { store, translator } = useApp();
@@ -80,12 +88,16 @@ export function SignInScreen() {
             <ul>
               {missing.email ? (
                 <li>
-                  <a href="#email">{t('signIn.emailMissing')}</a>
+                  <a href="#email" onClick={showField}>
+                    {t('signIn.emailMissing')}
+                  </a>
                 </li>
               ) : null}
               {missing.password ? (
                 <li>
-                  <a href="#password">{t('signIn.passwordMissing')}</a>
+                  <a href="#password" onClick={showField}>
+                    {t('signIn.passwordMissing')}
+                  </a>
                 </li>
               ) : null}
             </ul>

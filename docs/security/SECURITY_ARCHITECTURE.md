@@ -105,6 +105,8 @@ flowchart TD
 
 ### 3.4 Permission catalogue
 
+Uygulaması: [PERMISSION_CATALOGUE](PERMISSION_CATALOGUE.md).
+
 - Kaynak tektir: module manifest (D-047). Deploy sırasında veritabanına senkronlanır; elle seed komutu yoktur.
 - Silinen veya yeniden adlandırılan permission açık migration ister; senkron sessizce yetki genişletmez.
 - Pack uygulaması yetki genişletiyorsa dry-run'da ayrı listelenir ve onay ister (D-070).

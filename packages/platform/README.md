@@ -1,6 +1,6 @@
 # @aibos/platform
 
-Tenant kökü (`app.tenant`): `provisionTenant`, `getCurrentTenant`.
+Tenant kökü (`app.tenant`): `provisionTenant`, `getCurrentTenant`. Modül hakkı ve durumu (`app.entitlement`, `app.module_state`, `app.module`): `setEntitlement`, `enableModule`, `disableModule`, `usableModules`; kuralları [izin kataloğu](../../docs/security/PERMISSION_CATALOGUE.md) belgesinde.
 
 - **`provisionTenant(db, audit, input)` üç kayıt yazar, iki kapıdan:** platform audit'e `requested` (pre-login kapısı), sonra tenant ve **aynı transaction'da** tenant'ın kendi `audit_event` kaydı (`tenant.provision`), sonra platform audit'e `succeeded` veya `failed`. İç içe açılmaz; `audit` portunu composition root verir (`recordPlatformAudit` + `withAuthTx`). Üç kayıt aynı `request_id`'yi taşır.
   - `requested` yazılamazsa tenant yaratılmaz.

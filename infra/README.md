@@ -24,6 +24,7 @@ Migration, tabloya sahip paketin içinde düz bir SQL dosyasıdır: `packages/<a
 
 ```sh
 pnpm db:migrate                  # app_owner olarak, doğrudan PostgreSQL'e (pooler'a değil) uygular
+pnpm db:sync-catalogue           # migration'lardan sonra, süreçlerden önce (docs/security/PERMISSION_CATALOGUE.md)
 pnpm db:check --base origin/next # önceki sürümü bozacak bir değişiklik var mı?
 ```
 
@@ -35,6 +36,7 @@ Migration'da yasak olanlar (koşucu reddeder, hiçbir şey uygulanmaz): kayıt �
 
 ```sh
 pnpm db:migrate
+pnpm db:sync-catalogue
 pnpm db:seed    # iki örnek tenant: organizasyon ağacı, kişiler, üyelikler, parolalar
 ```
 

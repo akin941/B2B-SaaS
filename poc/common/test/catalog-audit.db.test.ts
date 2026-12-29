@@ -45,12 +45,14 @@ const POC_TRIGGERS: AllowlistItem[] = [
 const POC_ALLOWLIST = [...ALLOWLIST, POC_SCHEMA, ...POC_TRIGGERS];
 
 /** An entry of the product's list for a table that is not there would be a stale one. */
-const PRODUCT_MIGRATIONS = ['platform', 'audit', 'organization', 'identity', 'events'].map((name) =>
-  resolve(repositoryRoot, `packages/${name}/migrations`),
-);
+const PRODUCT_MIGRATIONS = [
+  ...['platform', 'audit', 'organization', 'identity', 'events', 'authz'],
+].map((name) => resolve(repositoryRoot, `packages/${name}/migrations`));
 const PRODUCT_TABLES = [
   'app.audit_event',
+  'app.entitlement',
   'app.membership',
+  'app.module_state',
   'app.org_node',
   'app.processed_event',
   'app.tenant',

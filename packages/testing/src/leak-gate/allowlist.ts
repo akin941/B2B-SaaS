@@ -750,7 +750,7 @@ const authzTable = (
   privileges: { app_runtime, app_auth: [], app_queue: [] },
 });
 /** The owner rule of packages/authz/migrations: one function behind both of its triggers. */
-const KEEP_OWNER = '6aace4e5d2350ae332943daaaf6b30496f3e1384ba42ecfe1db183e3867bdd2d';
+const KEEP_OWNER = 'a8a224ed6ee08f7d48c35624d38e983415f6a5921275027c30c903f5abe2861a';
 const ROLES: readonly AllowlistEntry[] = [
   authzTable(
     'role',

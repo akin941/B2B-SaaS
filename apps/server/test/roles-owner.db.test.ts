@@ -129,9 +129,22 @@ describe('the last owner of a tenant', () => {
     ]);
     await expect(revoke(only.assignment)).rejects.toMatchObject(LAST);
     await expect(deactivate(only.id)).rejects.toMatchObject(LAST);
-    // Those who do not count may go.
+    // Those who do not count may go while one who does remains.
     await revoke(disabled.assignment);
     await revoke(inactive.assignment);
+  });
+
+  it('keeps the assignment of an only owner whose account is disabled', async () => {
+    const only = await anOwner();
+    await world.superuser.query(`UPDATE app.app_user SET status = 'disabled' WHERE id = $1`, [
+      only.userId,
+    ]);
+    // Nothing to come back to once the account is enabled again, were it removed.
+    await expect(revoke(only.assignment)).rejects.toMatchObject(LAST);
+    await expect(deactivate(only.id)).rejects.toMatchObject(LAST);
+    const next = await anOwner();
+    await revoke(only.assignment);
+    expect(await owners()).toEqual([next.id]);
   });
 
   it('does not stand in the way of a member who is no owner', async () => {

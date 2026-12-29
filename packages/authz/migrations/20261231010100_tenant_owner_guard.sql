@@ -36,15 +36,16 @@ AS $$
 DECLARE
   member pg_catalog.uuid;
 BEGIN
-  -- Whether what is taken away counted: an owner's assignment of a member who can act.
+  -- Whether what is taken away is an owner's: an assignment for the whole tenant of an active
+  -- member. Also where the account is disabled: it may be enabled again, and taking the last such
+  -- assignment would leave nothing to come back to.
   IF TG_TABLE_NAME = 'role_assignment' THEN
     member := OLD.membership_id;
     IF OLD.org_node_id IS NOT NULL OR NOT EXISTS (
       SELECT FROM app.role AS r
       JOIN app.membership AS m ON m.tenant_id = r.tenant_id AND m.id = OLD.membership_id
-      JOIN app.app_user AS u ON u.id = m.user_id
       WHERE r.tenant_id = OLD.tenant_id AND r.id = OLD.role_id AND r.preset_key = 'owner'
-        AND m.status = 'active' AND m.type = 'internal' AND u.status = 'active'
+        AND m.status = 'active' AND m.type = 'internal'
     ) THEN
       RETURN NULL;
     END IF;
@@ -53,9 +54,8 @@ BEGIN
     IF NOT EXISTS (
       SELECT FROM app.role_assignment AS a
       JOIN app.role AS r ON r.tenant_id = a.tenant_id AND r.id = a.role_id
-      JOIN app.app_user AS u ON u.id = OLD.user_id
       WHERE a.tenant_id = OLD.tenant_id AND a.membership_id = OLD.id AND a.org_node_id IS NULL
-        AND r.preset_key = 'owner' AND u.status = 'active'
+        AND r.preset_key = 'owner'
     ) THEN
       RETURN NULL;
     END IF;

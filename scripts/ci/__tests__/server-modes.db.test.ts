@@ -124,8 +124,19 @@ const open = join(directory, 'open');
 writeFileSync(open, randomBytes(32).toString('hex'));
 chmodSync(open, 0o666);
 
+/** As a deployment leaves it: migrated, and the catalogue written, by the modes themselves. */
+async function deployed() {
+  const database = await createScratchDatabase();
+  for (const mode of ['migrate', 'sync-catalogue']) {
+    const { code, output } = await run([mode], migrateEnv(database.name));
+    expect(code, output).toBe(0);
+    expectNoSecret(output);
+  }
+  return database;
+}
+
 beforeAll(async () => {
-  scratch = await createScratchDatabase();
+  scratch = await deployed();
   execFileSync('mkfifo', [pipe]);
 });
 
@@ -385,7 +396,7 @@ describe('api', () => {
   });
 
   it('is not ready once the database is gone, and stays live', async () => {
-    const own = await createScratchDatabase();
+    const own = await deployed();
     const server = start(['api'], apiEnv(own.name, 'app_runtime', 'direct'));
     const address = await server.listening();
     expect((await ready(address))[0]).toBe(200);

@@ -10,7 +10,7 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 - `next` yeşildir ve son durumu taşır; `main` Phase 0'dadır. İlk terfi denemesi `gate`'te durdu: seçim betiği paketsiz bir tabanı kabul etmiyordu (H-21). PR #39 (dal `promote/a1`) bu yüzden kapatılacak; düzeltmeden sonra donmuş yeni bir daldan terfi PR'ı açılır. `owner-approved` etiketi depoda kuruludur, hiçbir PR'da yoktur.
 - **Süren görevler:** A2-01 (izin kataloğu), H-21 (ilk terfi).
 - `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
-- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-08'den önce sorulur; sırada P-06 (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
+- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; sırada P-06 (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
 
 ## Çalışma düzeni
 
@@ -31,7 +31,7 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 |---|---|
 | A1'in `main`'e terfisi (`promotion-guard`'ın ilk canlı denemesi; kapı dosyası bulguları dahil) | Kanıt paketiyle onayla |
 | Dal koruması, sır tarama ve push koruması, birleşen dalların otomatik silinmesi, varsayılan dalın `main` olması ve eski dalın silinmesi | Aç |
-| PoC-1'in kalan değerleri, N ve karar kuralı ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-08'den önce onayla |
+| PoC-1'in kalan değerleri, N ve karar kuralının ayrıntıları ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-07'den önce onayla |
 | İkinci GitHub kimliği | Değerlendir |
 | Üçüncü `SECURITY DEFINER` işlevi (ADR-0025'teki not) | Bilgi olarak göster |
 | Ücretli PoC öncesi: ayrı Anthropic workspace'i, anahtar, 60 USD sınır; harcama defterinin tek ortak yeri | P-08'den önce |

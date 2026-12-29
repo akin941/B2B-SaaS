@@ -267,7 +267,7 @@ export async function openCopy(template: ScratchDb) {
         ...(await shared(only, db, authDb, catalogue)),
         ...reporting(part, run),
       });
-      const suite: Record<Exclude<Part, 'indirect'>, () => Promise<BehaviourResult>> = {
+      const runners: Record<Exclude<Part, 'indirect'>, () => Promise<BehaviourResult>> = {
         runtime: () => runPolicyBehaviour({ ...base, ...reporting('runtime', run) }),
         owner: () => runRoleBehaviour({ ...roles[0], ...reporting('owner', run) }),
         auth: () => runRoleBehaviour({ ...roles[1], ...reporting('auth', run) }),
@@ -280,7 +280,7 @@ export async function openCopy(template: ScratchDb) {
         if (!parts.includes(part)) continue;
         if (part === 'indirect')
           result.indirect = await indirect(only, undefined, factories, db, run);
-        else result[part] = await suite[part]();
+        else result[part] = await runners[part]();
       }
       return result;
     };

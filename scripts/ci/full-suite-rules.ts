@@ -69,6 +69,7 @@ export const RULE_IDS: readonly string[] = [
   'submodule',
   'unknown',
   'label',
+  'base-without-packages',
 ];
 
 /**

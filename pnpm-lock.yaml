@@ -471,6 +471,9 @@ importers:
       '@aibos/audit':
         specifier: workspace:*
         version: link:../audit
+      '@aibos/authz':
+        specifier: workspace:*
+        version: link:../authz
       '@aibos/contracts':
         specifier: workspace:*
         version: link:../contracts

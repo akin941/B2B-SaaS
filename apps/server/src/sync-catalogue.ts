@@ -3,7 +3,13 @@
  * owner of the schema: it runs at the same step, with the same secret, as the migrations, which can
  * rewrite these tables anyway, and no application role ever writes the catalogue.
  */
-import { CatalogueError, syncCatalogue, type Catalogue } from '@aibos/authz';
+import {
+  CatalogueError,
+  syncCatalogue,
+  SYSTEM_PRESETS,
+  type Catalogue,
+  type Preset,
+} from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
 import { withOwnerTransaction } from '@aibos/db/migrate';
 import { CATALOGUE } from './catalogue.ts';
@@ -15,10 +21,11 @@ export async function writeCatalogue(
   log: (line: string) => void,
   catalogue: Catalogue = CATALOGUE,
   options: Parameters<typeof withOwnerTransaction>[2] = {},
+  presets: readonly Preset[] = SYSTEM_PRESETS,
 ): Promise<void> {
   const done = await withOwnerTransaction(
     connection,
-    (tx) => syncCatalogue(tx, catalogue),
+    (tx) => syncCatalogue(tx, catalogue, presets),
     options,
   ).catch((error: unknown) => {
     // No such table.

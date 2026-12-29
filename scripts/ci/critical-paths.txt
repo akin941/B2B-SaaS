@@ -50,6 +50,12 @@ packages/testing/fixtures/migrations/**
 packages/testing/test/leak-gate/**
 packages/testing/vitest.leak.config.ts
 
+# Gate configuration under a name of its own, which a script starts with `--config`. After the
+# lines above, so that a file they name keeps that reason.
+**/vitest.*.config.*
+**/vite.*.config.*
+**/playwright.*.config.*
+
 # Authorization, identity, tenancy, audit and the shared core
 packages/authz/**
 packages/identity/**

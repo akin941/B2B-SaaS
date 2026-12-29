@@ -12,7 +12,7 @@ import {
   type ScratchDb,
 } from '@aibos/db/test-support';
 import { defineRoute } from '@aibos/registry';
-import { cp, mkdir, mkdtemp, readdir } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -179,6 +179,7 @@ describe('a database of the version before the catalogue, with rows', () => {
       previous.push(target);
     }
     old = await createScratchDatabase({ migrationRoots: previous });
+    await rm(directory, { recursive: true, force: true });
     scratch = old;
     superuser = await old.connect('superuser');
     await superuser.query(`

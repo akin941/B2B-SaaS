@@ -174,6 +174,11 @@ const refused: [title: string, files: Record<string, string>, expected: string][
   ],
   ['a new URL of an unread file', hidden(APP, "new URL('./helper.es', import.meta.url);\n"), KIND],
   [
+    'a new URL of a variable beside src',
+    { 'apps/web/extra.ts': 'new URL(name, import.meta.url);\n' },
+    'must be written out',
+  ],
+  [
     'a page script out of node_modules',
     { [HTML]: script('../../node_modules/pg/lib/index.js') },
     'under src/',

@@ -25,7 +25,7 @@ const WEB_DATA = [
 ];
 const DATA = ['.json'];
 /** What Vite builds for the browser: there `new URL(…, import.meta.url)` puts a file in the build. */
-const BUNDLED = /^(apps\/web|packages\/contracts)\/src\//;
+const BUNDLED = /^(apps\/web|packages\/contracts)\/(?!(test|e2e)\/)/;
 /** Files that are kept but never imported. A new kind of file is added here. */
 const WEB_KEPT = ['.html', '.md', '.txt', '.webmanifest'];
 const KEPT = ['.md', '.sql', '.sh'];

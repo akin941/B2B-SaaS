@@ -70,9 +70,20 @@ describe('the behaviour suite', () => {
     expect(result.findings.map((finding) => finding.check)).toEqual(['nothing-checked']);
   });
 
-  it('fails for a tenant table without a row factory, and checks the others', async () => {
+  // Three tables and not every one: what is tested is how the suite takes its factories, and the
+  // time of a test must not grow with the schema. The gate judges every table (behaviour.db.test.ts).
+  const few = async () => {
+    const names = [SAMPLE, `${SAMPLE}_child`, 'app.tenant'];
     const options = await copy.options();
-    const factories = new Map([...rowFactories].filter(([name]) => name !== SAMPLE));
+    const tables = options.tables.filter((ref) => names.includes(`${ref.schema}.${ref.name}`));
+    expect(tables).toHaveLength(names.length);
+    const factories = new Map([...rowFactories].filter(([name]) => names.includes(name)));
+    return { ...options, tables, factories };
+  };
+
+  it('fails for a tenant table without a row factory, and checks the others', async () => {
+    const options = await few();
+    const factories = new Map([...options.factories].filter(([name]) => name !== SAMPLE));
     const { checked, findings } = await runPolicyBehaviour({ ...options, factories });
     expect(findings.map((f) => `${f.check} ${f.table}`)).toEqual([`missing-factory ${SAMPLE}`]);
     expect(checked).not.toContain(SAMPLE);
@@ -80,8 +91,8 @@ describe('the behaviour suite', () => {
   });
 
   it('fails for a row factory of a table that does not exist', async () => {
-    const options = await copy.options();
-    const factories = new Map([...rowFactories, ['app.gone', always(row)]]);
+    const options = await few();
+    const factories = new Map([...options.factories, ['app.gone', always(row)]]);
     const { findings } = await runPolicyBehaviour({ ...options, factories });
     expect(findings.map((f) => `${f.check} ${f.table}`)).toEqual(['stale-factory app.gone']);
   });

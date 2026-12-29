@@ -32,7 +32,8 @@ const audit: PlatformAuditPort = { record, lost: (error) => lost.push(error) };
 
 beforeAll(async () => {
   scratch = await createScratchDatabase({
-    migrationRoots: ['platform', 'audit'].map((name) =>
+    // Provisioning writes the preset roles, whose tables stand on those of the other three.
+    migrationRoots: ['platform', 'audit', 'organization', 'identity', 'authz'].map((name) =>
       resolve(repositoryRoot, `packages/${name}/migrations`),
     ),
   });

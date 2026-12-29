@@ -1,0 +1,306 @@
+/** Entitlements and module states, through `app_runtime` and the pooler. */
+import { Secret } from '@aibos/config';
+import { newId, type TenantContext } from '@aibos/contracts';
+import type { Db, TenantTx } from '@aibos/db';
+import { createDb, issueTenantContext } from '@aibos/db/bootstrap';
+import {
+  createScratchDatabase,
+  localConnection,
+  repositoryRoot,
+  type ScratchDb,
+} from '@aibos/db/test-support';
+import { resolve } from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import {
+  disableModule,
+  enableModule,
+  setEntitlement,
+  usableModules,
+  type NewEntitlement,
+} from '../src/index.ts';
+
+let scratch: ScratchDb;
+let superuser: Awaited<ReturnType<ScratchDb['connect']>>;
+let db: Db;
+
+beforeAll(async () => {
+  scratch = await createScratchDatabase({
+    migrationRoots: ['platform', 'audit'].map((name) =>
+      resolve(repositoryRoot, `packages/${name}/migrations`),
+    ),
+  });
+  superuser = await scratch.connect('superuser');
+  await superuser.query(`INSERT INTO app.module (key, kind) VALUES
+    ('platform', 'core'), ('audit', 'core'), ('sample', 'optional'), ('other', 'optional')`);
+  const target = { role: 'app_runtime', database: scratch.name, via: 'pooler' } as const;
+  const { host = '', port = 0, user = '', password } = localConnection(target);
+  const secret = new Secret(password as string);
+  db = await createDb({ host, port, user, database: scratch.name, password: secret, poolSize: 4 });
+});
+
+afterAll(async () => {
+  await Promise.all([db.close(), superuser.end()]);
+  await scratch.drop();
+});
+
+/** A tenant of its own for each test. */
+let tenantId: string;
+beforeEach(async () => {
+  tenantId = newId();
+  await superuser.query(
+    `INSERT INTO app.tenant (id, slug, name, locale, base_currency)
+     VALUES ($1::uuid, $1::text, 'T', 'en', 'EUR')`,
+    [tenantId],
+  );
+});
+
+const inTenant = <T>(
+  work: (tx: TenantTx, ctx: TenantContext) => Promise<T>,
+  of = tenantId,
+): Promise<T> => {
+  const ctx = issueTenantContext(db, {
+    tenantId: of,
+    actor: { type: 'system', name: 'test' },
+    requestId: newId(),
+  });
+  return db.withTenantTx(ctx, (tx) => work(tx, ctx));
+};
+
+const FROM = new Date('2026-01-01T00:00:00Z');
+const grant = (change: Partial<NewEntitlement> = {}) =>
+  inTenant((tx, ctx) =>
+    setEntitlement(tx, ctx, {
+      ...{ moduleKey: 'sample', validFrom: FROM, validTo: null, expectedVersion: null },
+      ...change,
+    }),
+  );
+const enable = (expectedVersion: number | null = null, moduleKey = 'sample') =>
+  inTenant((tx, ctx) => enableModule(tx, ctx, { moduleKey, expectedVersion }));
+const disable = (expectedVersion: number | null) =>
+  inTenant((tx, ctx) => disableModule(tx, ctx, { moduleKey: 'sample', expectedVersion }));
+const usable = (of = tenantId) => inTenant((tx) => usableModules(tx), of);
+const events = async () =>
+  (
+    await superuser.query<{ action_key: string; reason: string; field_changes: unknown }>(
+      `SELECT action_key, reason, field_changes FROM app.audit_event
+       WHERE tenant_id = $1 ORDER BY id`,
+      [tenantId],
+    )
+  ).rows;
+const CORE = ['audit', 'platform'];
+const none = () => Promise.resolve();
+const conflict = (reason: string) => ({ code: 'CONFLICT', params: { reason } });
+
+describe('usable modules', () => {
+  it('are the core ones, and of the others those entitled now and enabled', async () => {
+    expect(await usable()).toEqual(CORE);
+    await grant();
+    expect(await usable()).toEqual(CORE);
+    await enable();
+    expect(await usable()).toEqual(['audit', 'platform', 'sample']);
+    await disable(1);
+    expect(await usable()).toEqual(CORE);
+  });
+
+  it('are those of the tenant of the transaction alone', async () => {
+    const other = newId();
+    await superuser.query(
+      `INSERT INTO app.tenant (id, slug, name, locale, base_currency)
+       VALUES ($1::uuid, $1::text, 'O', 'en', 'EUR')`,
+      [other],
+    );
+    await grant();
+    await enable();
+    expect(await usable(other)).toEqual(CORE);
+  });
+
+  it.each([
+    ['has ended', { validTo: new Date('2026-01-02T00:00:00Z') }],
+    ['has not begun', { validFrom: new Date('2999-01-01T00:00:00Z') }],
+  ])('lose a module whose entitlement %s, without a write to its state', async (_, period) => {
+    await grant();
+    await enable();
+    const state = async () => {
+      const { rows } = await superuser.query<Record<string, unknown>>(
+        'SELECT xmin::text, * FROM app.module_state WHERE tenant_id = $1',
+        [tenantId],
+      );
+      return rows;
+    };
+    const before = await state();
+    await grant({ ...period, expectedVersion: 1 });
+    expect(await usable()).toEqual(CORE);
+    expect(await state()).toEqual(before);
+    // And back, when it is renewed.
+    await grant({ expectedVersion: 2 });
+    expect(await usable()).toContain('sample');
+  });
+});
+
+describe('a change', () => {
+  it('is counted in the version and written to the audit with its module', async () => {
+    expect(await grant({ limits: { seats: 3 } })).toEqual({
+      ...{ moduleKey: 'sample', validFrom: FROM, validTo: null },
+      ...{ limits: { seats: 3 }, version: 1 },
+    });
+    expect((await grant({ limits: { seats: 5 }, expectedVersion: 1 })).version).toBe(2);
+    expect((await enable()).version).toBe(1);
+    expect((await disable(1)).version).toBe(2);
+    expect((await enable(2)).version).toBe(3);
+    const found = await events();
+    expect(found.map(({ action_key, reason }) => [action_key, reason])).toEqual([
+      ['platform.entitlement.set', 'sample'],
+      ['platform.entitlement.set', 'sample'],
+      ['platform.module.enable', 'sample'],
+      ['platform.module.disable', 'sample'],
+      ['platform.module.enable', 'sample'],
+    ]);
+    expect(found[1]?.field_changes).toEqual([
+      { field: 'limits', old: '[["seats",3]]', new: '[["seats",5]]' },
+      { field: 'version', old: 1, new: 2 },
+    ]);
+  });
+
+  it.each<[string, () => Promise<unknown>, () => Promise<unknown>, object]>([
+    ['an enable without an entitlement', none, () => enable(), conflict('module.not_entitled')],
+    [
+      'an enable with an ended entitlement',
+      () => grant({ validTo: new Date('2026-01-02T00:00:00Z') }),
+      () => enable(),
+      conflict('module.not_entitled'),
+    ],
+    [
+      'an enable of what is enabled',
+      async () => {
+        await grant();
+        await enable();
+      },
+      () => enable(1),
+      conflict('module.already_enabled'),
+    ],
+    [
+      'a disable of a core module',
+      none,
+      () =>
+        inTenant((tx, ctx) =>
+          disableModule(tx, ctx, { moduleKey: 'platform', expectedVersion: null }),
+        ),
+      { code: 'VALIDATION_FAILED', params: { reason: 'module.core' } },
+    ],
+    [
+      'an entitlement of a core module',
+      none,
+      () => grant({ moduleKey: 'audit' }),
+      { code: 'VALIDATION_FAILED', params: { reason: 'module.core' } },
+    ],
+    ['an unknown module', none, () => grant({ moduleKey: 'nothing' }), { code: 'NOT_FOUND' }],
+    [
+      'a period that ends before it begins',
+      none,
+      () => grant({ validTo: new Date('2025-01-01T00:00:00Z') }),
+      { code: 'VALIDATION_FAILED', params: { fields: 'validTo' } },
+    ],
+    [
+      'a limit that is no whole number',
+      none,
+      () => grant({ limits: { seats: 1.5 } }),
+      { code: 'VALIDATION_FAILED' },
+    ],
+    ['a second first grant', () => grant(), () => grant(), { code: 'VERSION_CONFLICT' }],
+    [
+      'a version that has passed',
+      async () => {
+        await grant();
+        await grant({ expectedVersion: 1 });
+      },
+      () => grant({ expectedVersion: 1 }),
+      { code: 'VERSION_CONFLICT' },
+    ],
+    [
+      'a version where there is no row',
+      none,
+      () => grant({ expectedVersion: 1 }),
+      { code: 'VERSION_CONFLICT' },
+    ],
+  ])('is refused and writes nothing for %s', async (_, arrange, attempt, error) => {
+    await arrange();
+    const before = await events();
+    await expect(attempt()).rejects.toMatchObject(error);
+    expect(await events()).toEqual(before);
+  });
+
+  it('made twice at the same moment happens once', async () => {
+    const results = await Promise.allSettled([grant(), grant(), grant()]);
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toMatchObject({ code: 'VERSION_CONFLICT' });
+      }
+    }
+    expect(await events()).toHaveLength(1);
+  });
+});
+
+describe('the database itself', () => {
+  const insert = (moduleKey: string, limits = '{}', extra = 'NULL') =>
+    inTenant(async (tx) => {
+      await tx
+        .$extendTables<{
+          'app.entitlement': {
+            tenant_id: string;
+            id: string;
+            module_key: string;
+            valid_from: Date;
+            valid_to: Date | null;
+            limits: string;
+          };
+        }>()
+        .insertInto('app.entitlement')
+        .values({
+          ...{ tenant_id: tenantId, id: newId(), module_key: moduleKey, limits },
+          valid_from: FROM,
+          valid_to: extra === 'NULL' ? null : new Date(extra),
+        })
+        .execute();
+    });
+
+  it('takes an object of whole numbers as limits', async () => {
+    await expect(insert('sample', '{"seats": 0, "max_files": 100}')).resolves.toBeUndefined();
+  });
+
+  it.each([
+    '[]',
+    '1',
+    'null',
+    '{"seats": -1}',
+    '{"seats": 1.5}',
+    '{"seats": "1"}',
+    '{"seats": [1]}',
+    '{"seats": {}}',
+    '{"Seats": 1}',
+    '{"a b": 1}',
+    `{"${'a'.repeat(64)}": 1}`,
+    JSON.stringify(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`k${String(i)}`, i]))),
+  ])('refuses the limits %s', async (limits) => {
+    await expect(insert('sample', limits)).rejects.toMatchObject({
+      constraint: 'entitlement_limits_check',
+    });
+  });
+
+  it('refuses a second period of one module, so that none can overlap', async () => {
+    await insert('sample');
+    await expect(insert('sample')).rejects.toMatchObject({
+      constraint: 'entitlement_module_key',
+    });
+    await expect(insert('other')).resolves.toBeUndefined();
+  });
+
+  it('refuses a row of a core module, and an empty period', async () => {
+    await expect(insert('platform')).rejects.toMatchObject({
+      constraint: 'entitlement_module_fkey',
+    });
+    await expect(insert('sample', '{}', FROM.toISOString())).rejects.toMatchObject({
+      constraint: 'entitlement_period_check',
+    });
+  });
+});

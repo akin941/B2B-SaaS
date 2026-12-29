@@ -7,10 +7,10 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 ## Neredeyiz
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
-- `next` yeşildir ve son durumu taşır; `main` Phase 0'dadır. İlk terfi denemesi `gate`'te durdu: seçim betiği paketsiz bir tabanı kabul etmiyordu (H-21). PR #39 (dal `promote/a1`) bu yüzden kapatılacak; düzeltmeden sonra donmuş yeni bir daldan terfi PR'ı açılır. `owner-approved` etiketi depoda kuruludur, hiçbir PR'da yoktur.
-- **Süren görevler:** A2-01 (izin kataloğu), H-21 (ilk terfi).
+- `main` = A1: owner 2026-12-29'da onayladı; etiketi ve birleştirmeyi onun talimatıyla koordinatör yaptı (PR #42, yalnız o commit için). Sonraki terfi yine onay ister ve merge commit ile birleşir.
+- **Süren görevler:** A2-01 (izin kataloğu), P-06 (Agent SDK kolu).
 - `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
-- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; sırada P-06 (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
+- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; P-06 sürüyor (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
 
 ## Çalışma düzeni
 
@@ -29,7 +29,6 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 | Konu | Öneri |
 |---|---|
-| A1'in `main`'e terfisi (`promotion-guard`'ın ilk canlı denemesi; kapı dosyası bulguları dahil) | Kanıt paketiyle onayla |
 | Dal koruması, sır tarama ve push koruması, birleşen dalların otomatik silinmesi, varsayılan dalın `main` olması ve eski dalın silinmesi | Aç |
 | PoC-1'in kalan değerleri, N ve karar kuralının ayrıntıları ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-07'den önce onayla |
 | İkinci GitHub kimliği | Değerlendir |
@@ -42,7 +41,7 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 ## Sıradaki işler
 
-1. H-21 ve A1 terfisi; ardından depo ayarları.
+1. Depo ayarları (owner).
 2. A2: A2-01 → A2-02 → A2-03; A2-06 A2-02'den sonra paralel.
 3. P-06 → P-07 → (anahtar ve sınır) P-08 → P-09.
 4. Gerçek veriden veya ilk ortak sunucudan önce: **H-13** açılışta tam katalog karşılaştırması; **A1-03b** giriş öncesi rolün ikiye ayrılması ve oturumun sahibine bağlanması.
@@ -55,7 +54,7 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 | A2-01…03 | `createMembership`, `provisionTenant`, `linkIdentity`, `setUserStatus` izin denetlemez. Atanan kişinin görünürlüğü ve atama izni ayrı kararlardır. `getSubtreeIds` için `[]` "erişim yok"tur; karar ve kullanım aynı transaction'dadır. Ağaç değişikliği için tenant başına bekleme sınırı (60 bekleyen istek başka bir tenant'ın okumasını 10 s geciktirdi). Geçici politika silinir; `demo-a1.ts` ve `route-leaks.db.test.ts` başlığı güncellenir. Rol ataması `(tenant_id, node_id)` bileşik anahtarıyla |
 | Üye yönetimi, davetler | `homeNodeId` eklenince `membership_home_node_active_fkey` → `org.home_node_archived`. Davet onaylıdır ve adresin kayıtlı olup olmadığını söylemez. Üye listesi `membership`'ten başlar (kişi tablosu taraması 20 bin kişide 3,9 s). Route fixture'ı hiçbir tenant'ta olmayan birini davet eder; global `app_user` yazması kapıca görülmez, kendi testini ister |
 | Yazan ilk ekran | Her değişiklik hangi tenant için yapıldığını taşır; uyuşmazlıkta reddedilir (eski sekme) |
-| `apps/web`'in sıradaki değişikliği | TanStack Router güncele çıkar; `isbot` izin listesine adıyla ve sürümüyle girer (owner, 2026-12-29). `test-tamper` deseni `*.spec.*` adlı yardımcıları atlar. `selectTenant` zaten açık tenant'la çağrılırsa sayfa yüklemede kalır (bugün ulaşılamaz). 360 px + %200 metinde üst çubuk |
+| `apps/web`'in sıradaki değişikliği | Kullanıcı menüsü düğmesinin görünen metni erişilebilir adında geçmeli; kalıcı axe denetimi. `test-tamper` deseni `*.spec.*` adlı yardımcıları atlar. `selectTenant` zaten açık tenant'la çağrılırsa sayfa yüklemede kalır (bugün ulaşılamaz). 360 px + %200 metinde üst çubuk |
 | A3-01, A3-02 | İstek başına tek transaction; 503 yeniden denenebilir olmalı; para ve büyük sayı metin olarak; metinlerde uzunluk sınırı. Her isteğe bağlı alan bir fixture isteğinde geçer. Yeni tenant tablosu: izin listesinde tam yetki, `grow()`'da satır, kaynağı olmayan FK eylemi yok |
 | A3-05 | "Bu vergi numarası kayıtlı" uyarısı başka tenant hakkında bir şey söylemez: kendi testi. Sayı döndüren ilk `POST`'un sayısı da kapıca görülmez |
 | A4 | Cevabın saydığı her durumdan (ör. gecikmiş görev) `grow()` bir satır ekler |

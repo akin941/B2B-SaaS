@@ -97,7 +97,7 @@ Dal push'u, merge sonrası ve gecelik katmanlar zorunlu kontrol değildir. Hiçb
 
 `scripts/ci/select-targets.ts`, değişikliğin **hedefli bir koşumda hangi paketleri** sınayacağını hesaplar ve iş özetine ve `selection` artifact'ine yazar. **Gölgedir: PR kapısı tam paketi koşmaya devam eder, hiçbir iş sonucu okumaz ve onun tavsiyesiyle atlanamaz** (yapı testi bunu zorlar). İş yalnız betiğin kendisi hata verirse kırmızıdır.
 
-- Tabanda hiç workspace paketi yoksa (monorepo öncesinden ilk terfi: `next` → `main`) sonuç `full`'dur ve `base-without-packages` yazılır; paketsiz bir **head**, iki taraftan birinde okunamayan ya da bozuk bir paket listesi ve bilinmeyen ref hata olmaya devam eder.
+- Ortak atada hiç workspace paketi yoksa (monorepo öncesinden ilk terfi: `next` → `main`) sonuç `full`'dur ve `base-without-packages` yazılır; paketsiz bir **head**, iki taraftan birinde okunamayan ya da bozuk bir paket listesi ve bilinmeyen ref hata olmaya devam eder.
 - Seçilen paketler: değişen paketler ve onlara doğrudan ya da dolaylı bağımlı olanlar (`devDependencies` dahil). Yeniden adlandırmanın iki tarafı da değişmiş sayılır.
 - `alwaysRun`: sızıntı kapısı (`packages/testing`, `packages/db`, `*.db.test.ts`), yetki testleri (`packages/authz`), migration denetimi ve **kök testler** (`//#test:root`, `scripts/**`; hiçbir pakete ait olmadıkları için paket seçimi onları adlandıramaz). Her iki modda listededir; daraltılamaz.
 - Tam paketi zorlayan kurallar (`scripts/ci/full-suite-rules.ts`): `toolchain`, `ci`, `database`, `security-core`, `shared-core`, `registry` (modül manifesti ve modül girişi, aşağıya bakın), `critical-path` (`critical-paths.txt`), `package-graph` (eklenen veya silinen paket, değişen bağımlılık bloğu, değişen workspace kalıpları), `symlink` (farktaki her sembolik bağ), `submodule` (her gitlink değişikliği; `.gitmodules` `ignore` ayarı gizleyemez), `unknown` (hiçbir pakete ait olmayan, `docs/**` veya `*.md` de olmayan dosya) ve `label` (`ci:full` etiketi). PR olmayan koşumda `no-pull-request` yazılır.
@@ -340,6 +340,7 @@ Bulgular çıktıya, iş özetine (job summary), uyarı notu (annotation) olarak
 - **Bilinen açıklar:** `pnpm audit`, `high` ve `critical` kırmızı. Manifest, lockfile, `.npmrc`, lisans listesi veya istisna dosyası değiştiyse (ve aralık bütün geçmişse) koşar; koşmadığında çıktıda `audit NOT RUN` yazar. Registry'ye ulaşılamazsa kırmızıdır. Gecelik koşum `--audit` ile her zaman koşar. İstisna: `audit-exceptions.txt` içinde `<GHSA> <YYYY-AA-GG> <gerekçe>`; süresi geçen, 90 günden uzun veya artık raporda olmayan bir açığa ait satır kırmızıdır.
 - **Çıktı:** URL içindeki kullanıcı bilgisi maskelenir; tam sürüm olmayan belirteç yazılmaz.
 - **Rapor:** bağımlılık değiştiren commit'leri listeler, `chore(deps)` olmayanları işaretler (engellemez).
+- **Paketlerin sunduğu agent "skill"leri onaylanmaz** (`pnpm approve…` çalıştırılmaz): bunlar paketten gelen ajan talimatlarıdır. Onay, klasörlerini `.claude/skills/` altına bağlar ve `pnpm-workspace.yaml`'a `permissions:` yazar; kapı kırmızı olur, ama bağlantılar silinene kadar o çalışma kopyasında kalır.
 
 ## SBOM
 

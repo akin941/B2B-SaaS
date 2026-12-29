@@ -341,6 +341,26 @@ describe('dependency policy', () => {
     const stale = { ...exception, name: 'gone' };
     red(policy(allowlist({ exceptions: [stale] })), 'stale exception: gone@1.0.0');
   });
+
+  // An exception for one package under a licence that is off the list opens nothing else.
+  const single = { name: 'left', version: '1.0.0', license: 'Unlicense', reason: 'the owner' };
+
+  it('accepts the one package that an exception names', () => {
+    const excepted = allowlist({ exceptions: [single] });
+    expect(policy(excepted, { licenses: list('Unlicense', 'left') }).status).toBe(0);
+  });
+
+  it.each([
+    ['another package', 'lightning', [single], 'lightning@1.0.0: Unlicense is not allowed'],
+    [
+      'another version of that package',
+      'left',
+      [{ ...single, version: '2.0.0' }],
+      'left@1.0.0: Unlicense is not allowed',
+    ],
+  ])('still rejects %s under the same licence', (_, name, exceptions, message) => {
+    red(policy(allowlist({ exceptions }), { licenses: list('Unlicense', name) }), message);
+  });
 });
 
 /** The shape of a real `pnpm audit --json` report. */
@@ -468,23 +488,30 @@ describe('dependency policy: the real repository', () => {
     },
   );
 
-  it('accepts copyleft only for the lightningcss family, for development', () => {
+  it('excepts from the licence list only lightningcss for development, and isbot', () => {
     const file = join(root, 'scripts/ci/license-allowlist.json');
     const { licenses, exceptions } = JSON.parse(readFileSync(file, 'utf8')) as {
       licenses: string[];
-      exceptions: { family?: string; license: string; devOnly?: boolean; reason: string }[];
+      exceptions: { license: string; reason: string }[];
     };
-    for (const each of exceptions) {
-      expect(each.reason).not.toBe('');
-      if (!licenses.includes(each.license)) {
-        expect(each).toMatchObject({
-          family: 'lightningcss',
-          license: 'MPL-2.0',
-          devOnly: true,
-        });
-      }
-    }
-    expect(licenses.filter((id) => /GPL|MPL/.test(id))).toEqual([]);
+    for (const each of exceptions) expect(each.reason).not.toBe('');
+    // The whole list, so that a second package or another version cannot slip in beside these.
+    expect(exceptions.filter((each) => !licenses.includes(each.license))).toEqual([
+      {
+        family: 'lightningcss',
+        version: '1.33.0',
+        license: 'MPL-2.0',
+        devOnly: true,
+        reason: expect.any(String) as string,
+      },
+      {
+        name: 'isbot',
+        version: '5.2.8',
+        license: 'Unlicense',
+        reason: expect.stringContaining('owner, 2026-12-29') as string,
+      },
+    ]);
+    expect(licenses.filter((id) => /GPL|MPL|Unlicense/.test(id))).toEqual([]);
   });
 });
 

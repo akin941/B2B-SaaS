@@ -240,6 +240,12 @@
       "reason": "macOS file watcher, optional."
     },
     {
+      "name": "isbot",
+      "version": "5.2.8",
+      "license": "Unlicense",
+      "reason": "Dependency of @tanstack/router-core; this package alone, the Unlicense stays off the list (owner, 2026-12-29)."
+    },
+    {
       "name": "napi-windows-process-start-time",
       "version": "0.1.0",
       "license": "MIT",

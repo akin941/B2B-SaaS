@@ -164,7 +164,7 @@ Sonuç: M1'in ilk işleri (tenancy, yetki, kayıt, runtime sınırı) swarm'a uy
 | Testi zayıflatarak yeşile ulaşma | Test kurcalama denetimi; kritik akışta testi yazan ile uygulayan ayrı |
 | Sessiz kapsam genişlemesi | Görevde izinli yol listesi; dışına çıkan PR uyarı verir |
 | Çift veya çakışan iş | Görev sahiplenme (issue ataması); aynı hatayı bulan ikinci ajan düzeltme yazmaz, bildirir |
-| Uydurma bağımlılık veya sürüm | Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır (owner, 2026-12-22); yeni sürümler için bekleme süresi |
+| Uydurma bağımlılık veya sürüm | Bağımlılık değişikliği kendi commit'inde ayrılır (`chore(deps): …`); ad, tam sürüm, lisans ve yayın tarihi görev kaydına yazılır; lockfile değiştiği için her zaman kritik yol sayılır (owner, 2026-12-22); yeni sürümler için 3 gün bekleme. **Acil güvenlik düzeltmesi** beklemeden alınacaksa her seferinde owner'a sorulur: yalnız yayımlanmış bir uyarıyı kapatan tek paket ve tek sürüm; onay görev kaydına yazılır (owner, 2026-12-29). Kapı bugün istisna tanımaz: önce istisna türünün kurulması gerekir ([ADR-0026](../decisions/adr/0026-auth-trial-result.md)) |
 
 **Önceki projeden bilinçli olarak bırakılanlar:** çok uzun kural dosyası, merkezi karar ve changelog defterlerinin her PR'da güncellenmesi, merkezden numara dağıtımı, seri merge ve "aynı anda en fazla iki PR CI'da" kuralı. Yerlerine: kısa kural dosyası ve yola özel kurallar, kural yerine CI kapısı, karar başına tek ADR dosyası, otomatik changelog, zaman damgalı adlar, hedefli kapı ve tren.
 

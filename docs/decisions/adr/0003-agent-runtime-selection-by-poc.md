@@ -5,6 +5,8 @@
 - Karar veren: owner
 - İlgili: D-040, O-01, D-111, [DECISION_REVIEW](../../architecture/DECISION_REVIEW.md), [RUNTIME_BOUNDARIES](../../ai/RUNTIME_BOUNDARIES.md), [PROOF_OF_CONCEPT_PLAN](../../research/PROOF_OF_CONCEPT_PLAN.md) PoC-1, [not 16](../../research/notes/16-agent-sdk-openrouter-reassessment.md)
 
+> **Not (2026-12-29):** Agent SDK'nın depoya girmemesi ve müşteriye model erişiminin nasıl sunulacağı [ADR-0027](0027-model-access-in-the-offer.md)'dedir.
+
 ## Bağlam
 
 Claude Agent SDK ana runtime olarak önerilmişti. İlk değerlendirmenin "Claude dışı model yok" gerekçesi eksikti: model kilidi teknik değil, destek meselesidir. Oturum başına alt süreç ve kaynak maliyeti, durumun yerel diskte tutulması, model çağrılarının bizim ölçüm noktamızı atlaması ve SaaS içinde kullanımın ticari koşulu ölçülmedi veya teyit edilmedi.

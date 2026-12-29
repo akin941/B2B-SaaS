@@ -65,10 +65,10 @@ function check(files: Record<string, string>, links: Record<string, string> = {}
 const NM = 'leads into node_modules';
 const OUT = 'leads outside the repository';
 const KIND = 'a kind of file that may not be imported here';
-const UNCHECKED = 'a kind of file that nothing checks';
+const UNREAD = 'code that no gate reads';
 const NO_FILE = 'names no file';
-const ENCODED = 'holds a query, a fragment or an encoding';
-const SCRIPT_FORM = 'a script must be exactly';
+const ENCODED = 'holds ?, # or %';
+const INLINE = 'an inline script';
 const script = (src: string): string => `<script type="module" src="${src}"></script>\n`;
 /** A file of a kind nothing reads, next to the importer. */
 const hidden = (file: string, code: string): Record<string, string> => ({
@@ -94,6 +94,11 @@ const refused: [title: string, files: Record<string, string>, expected: string][
   [
     'a new URL whose types hide its shape',
     { [APP]: `new URL('${PG}' as const, import.meta.url as string);\n` },
+    NM,
+  ],
+  [
+    'a new URL with a comment inside import.meta.url',
+    { [APP]: `new URL('${PG}', import.meta /* */.url);\n` },
     NM,
   ],
   ['another spelling of the folder', { [APP]: "import '../../../Node_Modules/pg';\n" }, NM],
@@ -128,9 +133,9 @@ const refused: [title: string, files: Record<string, string>, expected: string][
     KIND,
   ],
   ['an unread extension from CommonJS', hidden(CJS, "require('./helper.es');\n"), KIND],
-  ['an unread file as such', hidden(CJS, ''), UNCHECKED],
-  ['an unread extension that is nowhere imported', { 'poc/common/src/x.coffee': '' }, UNCHECKED],
-  ['a file without an extension', { 'packages/db/src/helper': '' }, UNCHECKED],
+  ['an unread source file that nothing imports', hidden(CJS, ''), UNREAD],
+  ['a module of WebAssembly', { 'poc/common/src/x.wasm': '' }, UNREAD],
+  ['a code extension in other letters', { 'apps/web/src/b.TS': '' }, UNREAD],
   [
     'require() of a file without an extension',
     { 'packages/db/src/helper': '', [CJS]: "require('./helper');\n" },
@@ -156,56 +161,25 @@ const refused: [title: string, files: Record<string, string>, expected: string][
   ['a path that names nothing', { [APP]: "// @ts-expect-error\nimport './gone.es';\n" }, NO_FILE],
   ['a query on an unread file', hidden(APP, "import './helper.es?worker';\n"), ENCODED],
   ['?url', { [APP]: "import u from './other.ts?url';\n" }, ENCODED],
-  // Neighbours.
-  ['import.meta.glob', { [APP]: "import.meta.glob('./*.es');\n" }, 'glob is not allowed'],
-  ['import.meta.glob in a test', { [SERVER]: "import.meta.glob('./*');\n" }, 'glob is not allowed'],
-  ['glob behind a type', { [APP]: "(import.meta as any).glob('./*');\n" }, 'glob is not allowed'],
-  ['glob by a string', { [APP]: "import.meta['glob']('./*');\n" }, 'glob is not allowed'],
-  ['a JSX pragma', { [APP]: '/** @jsxImportSource ./j */\n' }, '@jsxImportSource'],
-  [
-    'a new URL of a variable',
-    { [APP]: 'new URL(name, import.meta.url);\n' },
-    'must be written out',
-  ],
-  [
-    'a new URL of another package',
-    { [APP]: "new URL('../../../packages/identity/src/w.ts', import.meta.url);\n" },
-    'of another package',
-  ],
   ['a new URL of an unread file', hidden(APP, "new URL('./helper.es', import.meta.url);\n"), KIND],
+  ['a page script out of node_modules', { [HTML]: script('../../node_modules/pg/x.js') }, NM],
   [
-    'a new URL of a variable beside src',
-    { 'apps/web/extra.ts': 'new URL(name, import.meta.url);\n' },
-    'must be written out',
+    'a page script from the root into node_modules',
+    { [HTML]: script('/../../node_modules/x') },
+    NM,
   ],
   [
-    'a page script out of node_modules',
-    { [HTML]: script('../../node_modules/pg/lib/index.js') },
-    'under src/',
-  ],
-  ['a page script of an unread file', hidden(HTML, script('/src/main.es')), NO_FILE],
-  [
-    'a page script of an unread file that exists',
+    'a page script of an unread file',
     { 'apps/web/src/h.es': '', [HTML]: script('/src/h.es') },
     KIND,
   ],
-  ['a page script outside src', { [HTML]: script('/public/x.js') }, 'under src/'],
-  ['a page script from another host', { [HTML]: script('//example.invalid/x.js') }, 'under src/'],
-  [
-    'an inline page script',
-    { [HTML]: `<script type="module">import '${PG}';</script>\n` },
-    SCRIPT_FORM,
-  ],
-  ['a page script in other letters', { [HTML]: '<SCRIPT src=/src/h.es></SCRIPT>\n' }, SCRIPT_FORM],
-  [
-    'a second page',
-    { 'apps/web/other.html': '<script\n type="module" src="/src/main.tsx"></script>\n' },
-    SCRIPT_FORM,
-  ],
+  ['an inline page script', { [HTML]: `<script type="module">import '${PG}';</script>\n` }, INLINE],
+  ['a page script in other letters', { [HTML]: '<SCRIPT SRC=/src/gone.es></SCRIPT>\n' }, NO_FILE],
+  ['a second page', { 'apps/web/other.html': '<script\n type="module">x()</script>\n' }, INLINE],
   [
     'a file forced into a node_modules of the source',
     { 'apps/web/src/node_modules/x/h.es': '' },
-    'does not belong in the repository',
+    'under node_modules',
   ],
   ['a file that does not parse', { [APP]: 'import (;\n' }, 'cannot be read'],
 ];
@@ -262,10 +236,23 @@ const accepted: [title: string, files: Record<string, string>][] = [
     { 'apps/web/test/a.test.ts': "new URL('../src', import.meta.url);\n" },
   ],
   [
-    'files that are kept',
-    { 'apps/web/README.md': '', 'poc/common/bin/x.sh': '', 'apps/web/public/a.png': '' },
+    'files of every other kind',
+    Object.fromEntries(
+      (
+        'apps/server/.env.example apps/server/LICENSE apps/server/Dockerfile ' +
+        'apps/server/src/__snapshots__/a.test.ts.snap apps/server/src/mail/invite.html ' +
+        'apps/server/src/mail/invite.txt apps/server/fixtures/a.pdf apps/server/fixtures/a.csv ' +
+        'apps/server/fixtures/a.yaml apps/server/fixtures/a.xlsx apps/web/public/a.png ' +
+        'apps/web/public/a.ttf apps/web/public/a.woff apps/web/public/robots.txt ' +
+        'apps/web/public/site.webmanifest packages/db/src/a.sql poc/common/bin/x.sh'
+      )
+        .split(' ')
+        .map((file) => [file, '<script>x()</script>\n']),
+    ),
   ],
+  ['a page of public/, which is copied', { 'apps/web/public/x.html': '<script>x()</script>\n' }],
   ['a page script by a relative path', { [HTML]: script('./src/main.tsx') }],
+  ['a page script of another host', { [HTML]: script('https://example.invalid/x.js') }],
 ];
 
 describe('the import path check', () => {

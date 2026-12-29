@@ -358,14 +358,16 @@ Kök betikler için de görmedikleri vardır: bir betik bayrağı bir dosyadan y
 
 ## Dosya yoluyla yükleme
 
-Sınır denetimi yalnız izlediği ve okuduğu dosyayı yargılar: `node_modules` içine yazılan bir yol ancak bazı paketleri tanıyan kurallara çarpar; okumadığı uzantıdaki bir dosyayı ise Node ve Vite, içe aktardıklarıyla birlikte yükler. `boundaries` adımındaki `boundaries:paths` (`scripts/ci/import-paths.ts`) `apps`, `packages`, `modules` ve `poc` altında şunları reddeder:
+`boundaries` adımında import'u dört denetim tutar; beşincisi eklenmez: `boundaries` kimin kimi kullanabileceğini, `boundaries:generated` okunmayan klasörlerde izlenen kaynağı, `boundaries:stand-ins` yapılandırmayı ve linkleri, `boundaries:paths` (`scripts/ci/import-paths.ts`) kodda ve sayfada yazılan yolu tutar. Sonuncusu `apps`, `packages`, `modules`, `poc` altında şunları reddeder:
 
-- **Yol** (`import`, yan etki import'u, `export … from`, tip import'u, sabit `import()`, `require`, `vi.mock`/`importActual`, `new URL(…, import.meta.url)`): `node_modules` içine veya depo dışına çıkan (link üzerinden de), mutlak olan, `data:`/`file:`/`virtual:` gibi bir adres olan, sorgu, `#`, `%`, `\` veya boşluk taşıyan (`?raw`, `?url`, `?worker` dahil) ya da üretilmiş (`coverage`, `.turbo`) klasöre giden. Paket adında `.`, `..` veya `node_modules` parçası olamaz.
-- **Uzantı:** yerel bir dosya yalnız sınır denetiminin okuduğu uzantılarla (`.ts .tsx .mts .cts .js .jsx .mjs .cjs`) içe aktarılır; veri olarak `apps/web` `.json`, `.css`, resim ve `.woff2`, diğer yerler yalnız `.json` alır. Uzantısız dosya ve `.node` de bu kurala takılır.
-- **Dosya türü:** bu dört dizinde kapalı listede olmayan türde bir dosya (izlenen veya yeni) tutulmaz; `node_modules` altına zorla eklenen dosya da. Yeni bir tür listeye eklenir (kritik yol).
-- **Komşular:** `import.meta.glob` (her desen, her türden dosyayı yükler) ve `@jsxImportSource` yorumu (kodda görünmeyen bir import ekler) reddedilir. Derlenen kodda (`apps/web/src`, `packages/contracts/src`) `new URL` yolu sabit yazılır ve kendi paketinde kalır. HTML dosyasında script yalnız `<script type="module" src="…"></script>` biçimindedir ve kendi paketinin `src/` altındaki bir kod dosyasını gösterir.
+- **Yol** (her biçimde `import`/`export … from`, sabit `import()`, `require`, `vi.mock`/`importActual`, `new URL(…, import.meta.url)`, `apps/web` HTML'inde script `src`'si): `node_modules` içine veya depo dışına çıkan (link üzerinden de), mutlak, `data:`/`file:`/`virtual:` gibi adres olan, `\`, boşluk, `?`, `#`, `%` taşıyan veya `coverage`/`.turbo` içine giden. `?url`, `?raw`, `?worker` kod çalıştırmasalar da kapalıdır; ilk ekran gerektirdiğinde açmak ayrı bir karardır.
+- **Uzantı:** yerel dosya yalnız `.ts .tsx .mts .cts .js .jsx .mjs .cjs` ile içe aktarılır; veri olarak `apps/web` `.json`, `.css`, resim ve `.woff2`, diğer yerler yalnız `.json`.
+- **Okunmayan kaynak:** `.es`, `.es6`, `.node`, `.wasm` ve büyük harfle yazılmış kod uzantısı tutulmaz; `node_modules` altına zorla eklenen dosya da. Diğer dosya türleri serbesttir.
+- **HTML** (`apps/web`, `public/` hariç: o kopyalanır): satır içi script yoktur.
 
-**Göremedikleri:** adıyla yazılan bir paketin sınır denetiminin izlemediği biçimde yüklenmesi (ör. testte `vi.importActual('pg')`); `URL`'ye başka ad verilerek kurulan yol; dosyayı import etmeden okuyup çalıştıran kod (`process.dlopen`, Playwright `addScriptTag`, `ssrLoadModule`); CSS (`@import`, `url()`): kod çalıştırmaz, ama başka bir dosyanın içeriğini derlenen CSS'e koyabilir; `scripts/` ve kök dosyaları; koşarken yazılan ve git'in yok saydığı dosyaların içeriği (import eden yol yine yukarıdaki kurallara uymalıdır).
+`import.meta.glob`'u `apps/web` ve `packages/contracts`'ta lint tutar (`web/no-build-env`).
+
+**Göremedikleri:** adıyla yazılan bir paketin sınır denetiminin izlemediği biçimde yüklenmesi; dosyayı import etmeden okuyup çalıştıran kod (`process.dlopen`, `ssrLoadModule`); CSS (`@import`, `url()`: kod çalıştırmaz); `scripts/` ve kök dosyaları. Bilerek aldatma (`vi`'ye başka ad verip `importActual`, sunucu testinde `import.meta.glob`, `@jsxImportSource` yorumu, değişkenden kurulan `new URL`) incelemenin işidir: kazayla yazılmaz ve farkta görünür, her yazım biçimini kovalayan denetim ise büyür.
 
 ## Tenant kapısını atlatan kod
 

@@ -51,6 +51,7 @@ const COMMANDS = [
   'run boundaries',
   'run boundaries:generated',
   'run boundaries:stand-ins',
+  'run boundaries:paths',
   'run test --continue=always --summarize',
   'run test-tamper',
   'run gitleaks:install',
@@ -94,6 +95,7 @@ describe('gate.sh', () => {
     ['boundaries', 'boundaries'],
     ['boundaries', 'boundaries:generated'],
     ['boundaries', 'boundaries:stand-ins'],
+    ['boundaries', 'boundaries:paths'],
     ['test', 'test'],
     ['test-tamper', 'test-tamper'],
     ['secret-scan', 'secret-scan'],
@@ -106,7 +108,8 @@ describe('gate.sh', () => {
     expect(stdout).toContain(`gate: FAILED (${step})`);
     expect(stdout).not.toContain('gate: PASSED');
     // A step of several commands stops at its first failure.
-    const skipped = { boundaries: 2, 'boundaries:generated': 1 }[argument] ?? 0;
+    const skipped =
+      { boundaries: 3, 'boundaries:generated': 2, 'boundaries:stand-ins': 1 }[argument] ?? 0;
     expect(calls).toHaveLength(COMMANDS.length - skipped);
   });
 

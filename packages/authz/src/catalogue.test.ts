@@ -5,14 +5,13 @@ import {
   CatalogueError,
   catalogueOf,
   definePermissions,
-  planSync,
-  type Deployed,
+  syncCatalogue,
   type EntityDeclaration,
+  type OwnerQueries,
   type PermissionKey,
   type PermissionUses,
-  type Stored,
-  type StoredPermission,
 } from './index.ts';
+import { planSync, type Stored, type StoredPermission } from './sync.ts';
 
 const entity = (change: Partial<EntityDeclaration> = {}): EntityDeclaration => ({
   resource: 'thing',
@@ -39,6 +38,10 @@ describe('a declaration', () => {
     expect(Object.isFrozen(made)).toBe(true);
     expect(Object.isFrozen(made.permissions[0])).toBe(true);
     expect(Object.isFrozen(made.permissions[0]?.scopes)).toBe(true);
+  });
+
+  it('keeps which table each permission is about', () => {
+    expect(declare().permissions.map(({ table }) => table)).toEqual(['app.thing', 'app.thing']);
   });
 
   it.each(['platform', 'organization', 'identity', 'audit'])('of %s is core', (module) => {
@@ -170,70 +173,86 @@ describe('what names a permission', () => {
   });
 });
 
-describe('the database at start-up', () => {
-  const held: Deployed = {
-    modules: [{ key: 'sample', kind: 'optional' }],
-    permissions: [
-      { key: 'sample.thing.read', effect: 'read', removed: false },
-      { key: 'sample.thing.manage', effect: 'write', removed: false },
-    ],
-  };
-  const [first, second] = held.permissions;
-  if (!first || !second) throw new Error('two rows');
+const row = (action: 'read' | 'manage', change: Partial<StoredPermission> = {}) => ({
+  ...{ key: `sample.thing.${action}`, module: 'sample', resource: 'thing', action },
+  effect: action === 'read' ? 'read' : 'write',
+  scopes: ['organization'],
+  description: action === 'read' ? 'Read things' : 'Change things',
+  removed: false,
+  ...change,
+});
+const held = { key: 'sample', kind: 'optional', removed: false };
+const stored = (...permissions: StoredPermission[]): Stored => ({ modules: [held], permissions });
 
-  it('may hold more than the code declares', () => {
-    const more: Deployed = {
-      modules: [...held.modules, { key: 'newer', kind: 'optional' }],
-      permissions: [...held.permissions, { key: 'newer.a.read', effect: 'read', removed: true }],
+describe('the database at start-up', () => {
+  const full = stored(row('read'), row('manage'));
+  const newer = { key: 'newer.a.read', module: 'newer', resource: 'a', action: 'read' };
+  const check = (deployed: Stored) => () => {
+    assertDeployed(catalogue, deployed);
+  };
+
+  it('may hold more than the code declares, a scope included', () => {
+    const more: Stored = {
+      modules: [held, { key: 'newer', kind: 'optional', removed: false }],
+      permissions: [
+        row('read', { scopes: ['own', 'organization'] }),
+        row('manage'),
+        row('read', newer),
+      ],
     };
-    expect(() => {
-      assertDeployed(catalogue, more);
-    }).not.toThrow();
+    expect(check(more)).not.toThrow();
   });
 
-  it.each<[string, Deployed, string]>([
-    ['lacks a module', { ...held, modules: [] }, 'module sample is missing'],
+  const doc = 'docs/security/PERMISSION_CATALOGUE.md';
+  it.each<[string, Stored, string]>([
+    ['lacks a module', { ...full, modules: [] }, 'module sample is missing'],
+    ['lacks a permission', stored(row('read')), 'permission sample.thing.manage is missing'],
+    [
+      'lacks a scope',
+      stored(row('read', { scopes: [] }), row('manage')),
+      'permission sample.thing.read lacks the scope organization',
+    ],
+  ])('is told to synchronise where it %s and that would do', (_, deployed, message) => {
+    expect(check(deployed)).toThrow(message);
+    expect(check(deployed)).toThrow('run `pnpm db:sync-catalogue`');
+    expect(check(deployed)).toThrow(`or this is an older version than the database (${doc})`);
+  });
+
+  it.each<[string, Stored, string]>([
     [
       'holds a module as another kind',
-      { ...held, modules: [{ key: 'sample', kind: 'core' }] },
+      { ...full, modules: [{ ...held, kind: 'core' }] },
       'module sample is core',
     ],
     [
-      'lacks a permission',
-      { ...held, permissions: [first] },
-      'permission sample.thing.manage is missing',
+      'holds a module as removed',
+      { ...full, modules: [{ ...held, removed: true }] },
+      'module sample is marked removed',
     ],
     [
-      'holds one as removed',
-      { ...held, permissions: [first, { ...second, removed: true }] },
+      'holds a permission as removed',
+      stored(row('read'), row('manage', { removed: true })),
       'sample.thing.manage is marked removed',
     ],
     [
       'holds one with another effect',
-      { ...held, permissions: [first, { ...second, effect: 'read' }] },
+      stored(row('read'), row('manage', { effect: 'read' })),
       'sample.thing.manage has the effect read',
     ],
-  ])('is refused where it %s', (_, deployed, message) => {
-    const check = () => {
-      assertDeployed(catalogue, deployed);
-    };
-    expect(check).toThrow(message);
-    expect(check).toThrow('pnpm db:sync-catalogue');
+    [
+      'lacks one and holds one that this code does not declare',
+      stored(row('read'), row('read', { key: 'sample.thing.export', action: 'export' })),
+      'permission sample.thing.manage is missing',
+    ],
+  ])('is not sent to a synchronisation that would refuse: it %s', (_, deployed, message) => {
+    expect(check(deployed)).toThrow(message);
+    expect(check(deployed)).not.toThrow('run `pnpm db:sync-catalogue`');
+    expect(check(deployed)).toThrow('this is an older version than the database');
+    expect(check(deployed)).toThrow(doc);
   });
 });
 
 describe('the plan of a synchronisation', () => {
-  const row = (action: 'read' | 'manage', change: Partial<StoredPermission> = {}) => ({
-    ...{ key: `sample.thing.${action}`, module: 'sample', resource: 'thing', action },
-    effect: action === 'read' ? 'read' : 'write',
-    scopes: ['organization'],
-    description: action === 'read' ? 'Read things' : 'Change things',
-    removed: false,
-    ...change,
-  });
-  const modules = [{ key: 'sample', kind: 'optional' }];
-  const stored = (...permissions: StoredPermission[]): Stored => ({ modules, permissions });
-
   it('adds what is missing, and does nothing to what is there', () => {
     const fresh = planSync({ modules: [], permissions: [] }, catalogue);
     expect(fresh.modules).toEqual([{ key: 'sample', kind: 'optional' }]);
@@ -243,16 +262,44 @@ describe('the plan of a synchronisation', () => {
     });
   });
 
-  it('writes a new description and a scope more', () => {
-    const wider = catalogueOf([declare({ scopes: ['own', 'organization'] })]);
-    const plan = planSync(stored(row('read', { description: 'Old' }), row('manage')), wider);
-    expect(plan.changed.map(({ key }) => key)).toEqual([
-      'sample.thing.read',
-      'sample.thing.manage',
+  /** What a synchronisation prints, against these rows. */
+  const run = (state: Stored, of = catalogue) => {
+    const db: OwnerQueries = {
+      query: (text) =>
+        Promise.resolve({
+          rows: text.startsWith('SELECT key, kind')
+            ? [...state.modules]
+            : text.startsWith('SELECT')
+              ? [...state.permissions]
+              : [],
+        }) as ReturnType<OwnerQueries['query']>,
+    };
+    return syncCatalogue(db, of);
+  };
+
+  it('says each scope it adds, apart from a new description', async () => {
+    const wider = catalogueOf([declare({ scopes: ['own', 'team', 'organization'] })]);
+    const state = stored(row('read', { description: 'Old' }), row('manage', { scopes: ['own'] }));
+    expect(await run(state, wider)).toEqual([
+      'permission sample.thing.read: scope own added',
+      'permission sample.thing.read: scope team added',
+      'permission sample.thing.read: description updated',
+      'permission sample.thing.manage: scope team added',
+      'permission sample.thing.manage: scope organization added',
     ]);
-    expect(planSync(stored(row('read', { description: 'Old' })), catalogue).changed).toHaveLength(
-      1,
-    );
+  });
+
+  it('compares scopes as sets, and repairs one stored twice in the open', async () => {
+    const two = catalogueOf([declare({ scopes: ['own', 'organization'] })]);
+    const unordered = row('read', { scopes: ['organization', 'own'] });
+    const both = row('manage', { scopes: ['own', 'organization'] });
+    expect(await run(stored(unordered, both), two)).toEqual([]);
+    // As long as what is declared, and not the same set.
+    const doubled = stored(unordered, row('manage', { scopes: ['own', 'own'] }));
+    expect(await run(doubled, two)).toEqual([
+      'permission sample.thing.manage: scope organization added',
+      'permission sample.thing.manage: a scope was stored twice, now once',
+    ]);
   });
 
   it('leaves alone what a migration has removed and the code no longer declares', () => {
@@ -288,12 +335,33 @@ describe('the plan of a synchronisation', () => {
     ],
     [
       'a module that changes its kind',
-      { modules: [{ key: 'sample', kind: 'core' }], permissions: [] },
+      { modules: [{ ...held, kind: 'core' }], permissions: [] },
       'module sample: core in the database, optional in the code',
+    ],
+    [
+      'a module that is gone from the code',
+      {
+        modules: [held, { key: 'gone', kind: 'optional', removed: false }],
+        permissions: [],
+      },
+      'module gone: in the database and no longer in the code',
+    ],
+    [
+      'a removed module that is declared again',
+      { modules: [{ ...held, removed: true }], permissions: [] },
+      'module sample: was removed and is declared again',
     ],
   ])('stops at %s', (_, state, message) => {
     expect(() => planSync(state, catalogue)).toThrow(message);
     expect(() => planSync(state, catalogue)).toThrow('nothing was changed');
+    expect(() => planSync(state, catalogue)).toThrow(
+      'older version than the database (docs/security/PERMISSION_CATALOGUE.md)',
+    );
+  });
+
+  it('leaves a removed module alone', () => {
+    const gone = { key: 'gone', kind: 'optional', removed: true };
+    expect(planSync({ modules: [held, gone], permissions: [] }, catalogue).modules).toEqual([]);
   });
 
   it('lists everything that stops it at once', () => {

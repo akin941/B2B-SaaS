@@ -372,10 +372,10 @@ const uncommented = (text) => {
 };
 const WRITERS = '/^(insertInto|replaceInto|updateTable|deleteFrom|mergeInto)$/';
 // `db.updateTable(…)`, `db['updateTable'](…)` and db[`updateTable`](…).
-const TREE_METHOD = ['name', 'value', 'quasis.0.value.raw']
+const WRITE_METHOD = ['name', 'value', 'quasis.0.value.raw']
   .map((key) => `[callee.property.${key}=${WRITERS}]`)
   .join(', ');
-const TREE_CALL = `CallExpression:matches(${TREE_METHOD})`;
+const WRITE_CALL = `CallExpression:matches(${WRITE_METHOD})`;
 // An argument as it is, or inside a list, `as const` or `satisfies`.
 const WRAPPED =
   ':matches(ArrayExpression, TSAsExpression, TSSatisfiesExpression, TSTypeAssertion, TSNonNullExpression).arguments';
@@ -387,10 +387,10 @@ const WRAPPED =
 const writtenBy = ({ plugin, tables, message, ignores }) => {
   const table = String.raw`/^\s*(app\s*\.\s*)?(${tables})($|\s)/`;
   const selectors = [
-    `${TREE_CALL} > Literal.arguments[value=${table}]`,
-    `${TREE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${table}]`,
-    `${TREE_CALL} > ${WRAPPED} Literal[value=${table}]`,
-    `${TREE_CALL} > ${WRAPPED} TemplateElement[value.raw=${table}]`,
+    `${WRITE_CALL} > Literal.arguments[value=${table}]`,
+    `${WRITE_CALL} > TemplateLiteral.arguments > TemplateElement[value.raw=${table}]`,
+    `${WRITE_CALL} > ${WRAPPED} Literal[value=${table}]`,
+    `${WRITE_CALL} > ${WRAPPED} TemplateElement[value.raw=${table}]`,
   ];
   const statement = new RegExp(WRITE_STATEMENT(tables), 'i');
   const writes = (text) => statement.test(text) || statement.test(uncommented(text));

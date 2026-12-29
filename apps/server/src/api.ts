@@ -5,6 +5,7 @@ import {
   catalogueOf,
   createInterimPolicy,
   type ModuleDeclaration,
+  type Stored,
 } from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
 import type { Db } from '@aibos/db';
@@ -145,7 +146,7 @@ export async function startApi(
   let authDb: AuthDb | undefined;
   try {
     // Before anything is served: what the code may ask for is there to be given to a role.
-    assertDeployed(CATALOGUE, await readStoredCatalogue(db));
+    assertDeployed(CATALOGUE, (await readStoredCatalogue(db)) as unknown as Stored);
     const preLogin = await createAuthDb({
       ...{ ...database, user: config.DB_AUTH_USER, password: config.DB_AUTH_PASSWORD },
     });

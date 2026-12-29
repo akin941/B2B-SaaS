@@ -692,7 +692,7 @@ const lookup = (table: string, columns: string, reason: string): AllowlistEntry 
 const CATALOGUE: readonly AllowlistEntry[] = [
   lookup(
     'module',
-    'key,kind',
+    'key,kind,removed_at',
     'Global: which modules exist and which are core. The catalogue synchronisation writes it, as ' +
       'app_owner; no tenant does',
   ),

@@ -1,7 +1,7 @@
 /** `withTenantTx`: the one way to tenant data. */
 import { newId, type TenantContext } from '@aibos/contracts';
 import { TENANT_OPENER } from '../role-assert.ts';
-import { CATALOGUE, EMPTY_CATALOGUE, type StoredCatalogue } from './catalogue.ts';
+import { CATALOGUE } from './catalogue.ts';
 import { connectionFailure, DbCheckError } from './checks.ts';
 import { actorId, assertIssued, registerDb } from './context.ts';
 import type { Db } from './contract.ts';
@@ -47,13 +47,23 @@ class TenantDb implements Db {
     });
   }
 
-  async storedCatalogue(): Promise<StoredCatalogue> {
+  async storedCatalogue(): Promise<Record<'modules' | 'permissions', unknown[]>> {
     try {
-      return (await this.#runner.readUnlocked(CATALOGUE)) as unknown as StoredCatalogue;
+      const row = await this.#runner.readUnlocked(CATALOGUE);
+      return row as Record<'modules' | 'permissions', unknown[]>;
     } catch (error) {
       if (error instanceof DbCheckError) throw error;
-      // No such table: the migrations have not run.
-      if ((error as { code?: unknown } | null)?.code === '42P01') return EMPTY_CATALOGUE;
+      const { code } = (error ?? {}) as { code?: unknown };
+      // No such table: the migrations have not run, and the database holds none of it.
+      if (code === '42P01') return { modules: [], permissions: [] };
+      // The wait for a lock that was not free: no fault of the network.
+      if (code === '55P03') {
+        throw new DbCheckError(
+          'catalogue',
+          'the permission catalogue is locked (55P03), as by a migration that is running: ' +
+            'start again when it is done',
+        );
+      }
       throw connectionFailure(error);
     }
   }
@@ -87,9 +97,11 @@ export async function createDb(config: DbConfig): Promise<Db> {
  * What the database holds of the permission catalogue, read through a `Db` of `createDb` before it
  * serves anything. It waits for no table lock.
  *
- * @throws DbCheckError where it cannot be read, a locked table included (`55P03`)
+ * @throws DbCheckError where it cannot be read; `catalogue` where one of the tables is locked
  */
-export async function readStoredCatalogue(db: Db): Promise<StoredCatalogue> {
+export async function readStoredCatalogue(
+  db: Db,
+): Promise<Record<'modules' | 'permissions', unknown[]>> {
   if (!(db instanceof TenantDb)) throw new TypeError('Not a Db of createDb');
   return db.storedCatalogue();
 }

@@ -31,7 +31,8 @@ beforeAll(async () => {
   });
   superuser = await scratch.connect('superuser');
   await superuser.query(`INSERT INTO app.module (key, kind) VALUES
-    ('platform', 'core'), ('audit', 'core'), ('sample', 'optional'), ('other', 'optional')`);
+    ('platform', 'core'), ('audit', 'core'), ('sample', 'optional'), ('other', 'optional'), ('retired', 'optional')`);
+  await superuser.query(`UPDATE app.module SET removed_at = now() WHERE key = 'retired'`);
   const target = { role: 'app_runtime', database: scratch.name, via: 'pooler' } as const;
   const { host = '', port = 0, user = '', password } = localConnection(target);
   const secret = new Secret(password as string);
@@ -70,7 +71,8 @@ const FROM = new Date('2026-01-01T00:00:00Z');
 const grant = (change: Partial<NewEntitlement> = {}) =>
   inTenant((tx, ctx) =>
     setEntitlement(tx, ctx, {
-      ...{ moduleKey: 'sample', validFrom: FROM, validTo: null, expectedVersion: null },
+      ...{ moduleKey: 'sample', validFrom: FROM, validTo: null, limits: {} },
+      expectedVersion: null,
       ...change,
     }),
   );
@@ -89,6 +91,7 @@ const events = async () =>
   ).rows;
 const CORE = ['audit', 'platform'];
 const none = () => Promise.resolve();
+const NOT_FOUND = { code: 'NOT_FOUND' };
 const conflict = (reason: string) => ({ code: 'CONFLICT', params: { reason } });
 
 describe('usable modules', () => {
@@ -134,6 +137,32 @@ describe('usable modules', () => {
     // And back, when it is renewed.
     await grant({ expectedVersion: 2 });
     expect(await usable()).toContain('sample');
+  });
+});
+
+describe('a period from now', () => {
+  it('begins by the clock of the database, so that the module can be enabled at once', async () => {
+    const found = await inTenant(async (tx, ctx) => {
+      await setEntitlement(tx, ctx, {
+        ...{ moduleKey: 'sample', validTo: null, limits: {}, expectedVersion: null },
+      });
+      await enableModule(tx, ctx, { moduleKey: 'sample', expectedVersion: null });
+      return usableModules(tx);
+    });
+    expect(found).toContain('sample');
+  });
+});
+
+describe('a module that a migration has removed', () => {
+  it('is usable by nobody, whatever its rows say', async () => {
+    await grant();
+    await enable();
+    await superuser.query(`UPDATE app.module SET removed_at = now() WHERE key = 'sample'`);
+    try {
+      expect(await usable()).toEqual(CORE);
+    } finally {
+      await superuser.query(`UPDATE app.module SET removed_at = NULL WHERE key = 'sample'`);
+    }
   });
 });
 
@@ -206,6 +235,36 @@ describe('a change', () => {
       () => grant({ limits: { seats: 1.5 } }),
       { code: 'VALIDATION_FAILED' },
     ],
+    [
+      'limits that are not named',
+      () => grant({ limits: { seats: 5 } }),
+      () => grant({ limits: undefined as never, expectedVersion: 1 }),
+      { code: 'VALIDATION_FAILED', params: { fields: 'limits' } },
+    ],
+    [
+      'an end that has passed, of a period from now',
+      none,
+      () => grant({ validFrom: undefined, validTo: new Date('2026-01-02T00:00:00Z') }),
+      { code: 'VALIDATION_FAILED', params: { fields: 'validTo' } },
+    ],
+    [
+      'a disable with a version that has passed',
+      async () => {
+        await grant();
+        await enable();
+        await disable(1);
+        await enable(2);
+      },
+      () => disable(1),
+      { code: 'VERSION_CONFLICT' },
+    ],
+    [
+      'an enable with a version where there is no row',
+      () => grant(),
+      () => enable(1),
+      { code: 'VERSION_CONFLICT' },
+    ],
+    ['an entitlement of a removed module', none, () => grant({ moduleKey: 'retired' }), NOT_FOUND],
     ['a second first grant', () => grant(), () => grant(), { code: 'VERSION_CONFLICT' }],
     [
       'a version that has passed',
@@ -293,6 +352,19 @@ describe('the database itself', () => {
       constraint: 'entitlement_module_key',
     });
     await expect(insert('other')).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['valid_from', '-infinity'],
+    ['valid_to', 'infinity'],
+  ])('refuses %s = %s', async (column, value) => {
+    await insert('sample');
+    await expect(
+      superuser.query(`UPDATE app.entitlement SET ${column} = $1 WHERE tenant_id = $2`, [
+        value,
+        tenantId,
+      ]),
+    ).rejects.toMatchObject({ constraint: 'entitlement_finite_check' });
   });
 
   it('refuses a row of a core module, and an empty period', async () => {

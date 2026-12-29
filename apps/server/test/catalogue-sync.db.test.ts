@@ -106,8 +106,9 @@ describe('a synchronisation', () => {
     expect(await sync([...changed, EXTRA])).toEqual([
       'added optional module extra',
       'added permission extra.thing.manage',
-      'updated permission organization.node.read',
-      'updated permission organization.node.manage',
+      'permission organization.node.read: scope department added',
+      'permission organization.node.read: description updated',
+      'permission organization.node.manage: scope department added',
     ]);
     expect(
       await rows(`SELECT scopes, description FROM app.permission
@@ -165,6 +166,38 @@ describe('a synchronisation', () => {
       'module extra: core in the database, optional in the code',
     );
     expect(await rows('SELECT key FROM app.permission')).toEqual([]);
+  });
+
+  it('stops where a module without a permission is gone from the code', async () => {
+    const idle = definePermissions({ module: 'idle', entities: [] });
+    await sync([...DECLARATIONS, idle]);
+    const before = await stored();
+    await expect(sync([...DECLARATIONS, EXTRA])).rejects.toThrow(
+      'module idle: in the database and no longer in the code',
+    );
+    expect(await stored()).toEqual(before);
+    // Marked by a migration it is history, and its row stays.
+    await superuser.query(`UPDATE app.module SET removed_at = now() WHERE key = 'idle'`);
+    expect(await sync([...DECLARATIONS, EXTRA])).toContain('added optional module extra');
+    await expect(sync([...DECLARATIONS, idle, EXTRA])).rejects.toThrow(
+      'module idle: was removed and is declared again',
+    );
+  });
+
+  it.each([
+    ['the lock of a migration', 'SELECT pg_advisory_lock(4207849130077)'],
+    ['a table of the catalogue', 'BEGIN; LOCK TABLE app.permission IN ACCESS EXCLUSIVE MODE'],
+  ])('gives up, and says so, where another holds %s', async (_, take) => {
+    await sync();
+    const holder = await scratch.connect('superuser');
+    try {
+      await holder.query(take);
+      await expect(
+        writeCatalogue(owner(), () => undefined, undefined, { lockWaitMs: 500 }),
+      ).rejects.toThrow('another migration or synchronisation holds a lock: gave up after 500 ms');
+    } finally {
+      await holder.end();
+    }
   });
 
   it('runs as the owner alone', async () => {
@@ -236,12 +269,20 @@ describe('a synchronisation with a larger catalogue', () => {
       definePermissions({ module: 'sample', entities: [] }),
       EXTRA,
     ];
-    expect(await sync(larger)).toContain('added permission extra.thing.manage');
+    const done = await sync(larger);
+    expect(done).toContain('added permission extra.thing.manage');
+    expect(done).toContain('permission organization.node.read: scope own added');
 
-    // A scope more is the one thing that differs, and no grant names it.
-    const scopes = (all: unknown[]) =>
-      all.filter((row) => (row as { what: string }).what !== 'permission');
-    expect(scopes(await rows(GRANTS))).toEqual(scopes(before));
+    // Exactly the one scope more, on the two permissions of the entity, and nothing else.
+    let widened = 0;
+    const expected = before.map((row) => {
+      const { what, of, holds } = row as { what: string; of: string; holds: string };
+      if (what !== 'permission' || !of.startsWith('organization.node.')) return row;
+      widened += 1;
+      return { ...(row as object), holds: holds.replace('{organization}', '{own,organization}') };
+    });
+    expect(widened).toBe(2);
+    expect(await rows(GRANTS)).toEqual(expected);
     expect(await rows('SELECT key, effect FROM app.permission ORDER BY key')).toHaveLength(4);
     // The new module is nobody's: no tenant has a row of it.
     expect(

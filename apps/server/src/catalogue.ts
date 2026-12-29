@@ -23,12 +23,16 @@ export const DECLARATIONS: readonly ModuleDeclaration[] = [
 
 export const CATALOGUE = catalogueOf(DECLARATIONS);
 
-/** Every command and query; each names a permission of the catalogue. */
+/**
+ * Every command and query of the packages that the server imports (catalogue.test.ts); each names a
+ * permission of the catalogue. Whether it is one or the other it does not say, so the effect of its
+ * permission is held to its route alone: A3-01's `defineAction` has to say it.
+ */
 export const OPERATIONS = [readTree, createNode, renameNode, moveNode, archiveNode] as const;
 
 /**
  * The tenant tables that no entity declares, each with why. Every other one is named by exactly one
- * (catalogue.db.test.ts): a new table is declared, or it is argued for here.
+ * (catalogue-start.db.test.ts): a new table is declared, or it is argued for here.
  */
 export const UNDECLARED_TABLES: Readonly<Record<string, string>> = {
   'app.active_tenant': 'a choice of a person, made before there is a tenant; only app_auth has it',

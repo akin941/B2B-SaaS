@@ -14,14 +14,17 @@ export async function writeCatalogue(
   connection: Parameters<typeof withOwnerTransaction>[0],
   log: (line: string) => void,
   catalogue: Catalogue = CATALOGUE,
+  options: Parameters<typeof withOwnerTransaction>[2] = {},
 ): Promise<void> {
-  const done = await withOwnerTransaction(connection, (tx) => syncCatalogue(tx, catalogue)).catch(
-    (error: unknown) => {
-      // No such table.
-      if ((error as { code?: unknown } | null)?.code !== '42P01') throw error;
-      throw new CatalogueError('The catalogue has no tables yet: run the migrations first');
-    },
-  );
+  const done = await withOwnerTransaction(
+    connection,
+    (tx) => syncCatalogue(tx, catalogue),
+    options,
+  ).catch((error: unknown) => {
+    // No such table.
+    if ((error as { code?: unknown } | null)?.code !== '42P01') throw error;
+    throw new CatalogueError('The catalogue has no tables yet: run the migrations first');
+  });
   // After the commit: a line that is printed has happened.
   for (const line of done) log(line);
   if (done.length === 0) log('the catalogue is up to date');

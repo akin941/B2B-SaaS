@@ -119,9 +119,16 @@ registerRowFactory('app.processed_event', {
   },
 });
 
-/** A module nobody has a row of yet (fixtures/module-rows). */
-let modules = 0;
-const nextModule = () => `leak_${String((modules = (modules % 4000) + 1))}`;
+/**
+ * A module that no row of this database has had (fixtures/module-rows). The database counts, so
+ * that each copy of the template starts anew: a tenant takes a module once, and the values of one
+ * tenant's row must be free for another. The count stops with an error at the last module instead
+ * of beginning again; one whole run of the suite on one database draws about a quarter of them.
+ */
+async function nextModule(tx: Tx, table: 'entitlement' | 'module_state'): Promise<string> {
+  const { rows } = await tx.query(`SELECT 'leak_' || nextval('app.leak_${table}_modules') AS key`);
+  return String(rows[0]?.['key']);
+}
 
 registerRowFactory('app.entitlement', {
   // It ends by its period, and whose it is stays.
@@ -129,7 +136,10 @@ registerRowFactory('app.entitlement', {
   row: async (tx, tenantId) => {
     await ownTenant(tx, tenantId);
     return {
-      values: { id: randomUUID(), module_key: nextModule(), valid_from: '2026-01-01T00:00:00Z' },
+      values: {
+        ...{ id: randomUUID(), module_key: await nextModule(tx, 'entitlement') },
+        valid_from: '2026-01-01T00:00:00Z',
+      },
       change: { column: 'version', value: 2 },
     };
   },
@@ -140,7 +150,10 @@ registerRowFactory('app.module_state', {
   row: async (tx, tenantId) => {
     await ownTenant(tx, tenantId);
     return {
-      values: { id: randomUUID(), module_key: nextModule(), state: 'disabled' },
+      values: {
+        ...{ id: randomUUID(), module_key: await nextModule(tx, 'module_state') },
+        state: 'disabled',
+      },
       change: { column: 'version', value: 2 },
     };
   },

@@ -58,7 +58,7 @@ describe('the exports', () => {
     ];
     const types = [
       ...['DbCheck', 'DbConfig', 'RoleCheckClient', 'RoleViolation', 'RoleViolationProperty'],
-      ...['AttemptLimits', 'StoredCatalogue'],
+      'AttemptLimits',
       ...['AuthDb', 'AuthTx', 'QueueDatabase', 'QueueDatabaseConfig', 'TenantContextInput'],
     ];
     expect(exportsOf(entries.bootstrap)).toEqual([...values, ...types].sort());

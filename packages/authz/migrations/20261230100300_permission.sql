@@ -1,3 +1,6 @@
+-- FORWARD ONLY: the version before this release does not run against it (see the header of
+-- packages/platform/migrations/20261230100000_module.sql).
+--
 -- The permission catalogue: global, written at deploy from the declarations in the code (as
 -- app_owner), read by the application, written by no tenant. A role can only be given what is here.
 -- A permission is never deleted: a migration marks it removed (docs/security/PERMISSION_CATALOGUE.md).

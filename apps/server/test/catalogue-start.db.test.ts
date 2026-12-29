@@ -103,7 +103,9 @@ describe('the start of the API', () => {
     try {
       await holder.query('BEGIN; LOCK TABLE app.permission IN ACCESS EXCLUSIVE MODE');
       const started = performance.now();
-      await expect(start(scratch.name)).rejects.toThrow('55P03');
+      await expect(start(scratch.name)).rejects.toThrow(
+        'Database check "catalogue" failed: the permission catalogue is locked (55P03)',
+      );
       // Far below the 2 s that the role check would give a lock of its own.
       expect(performance.now() - started).toBeLessThan(5_000);
       await holder.query('ROLLBACK');
@@ -193,7 +195,12 @@ describe('a database of the version before the catalogue, with rows', () => {
     // The new code refuses the old database, then the deploy steps run.
     await expect(start(old.name)).rejects.toThrow('pnpm db:sync-catalogue');
     const applied = await migrateToLatest({ connection: owner(), roots, log: () => undefined });
-    expect(applied.applied.map(({ name }) => name).every((name) => name >= FIRST_NEW)).toBe(true);
+    expect(applied.applied.map(({ name }) => name)).toEqual([
+      '20261230100000_module.sql',
+      '20261230100100_entitlement.sql',
+      '20261230100200_module_state.sql',
+      '20261230100300_permission.sql',
+    ]);
     await sync();
     await start(old.name);
     expect((await superuser.query('SELECT name FROM app.org_node')).rows).toEqual([

@@ -13,7 +13,7 @@ export type ModuleStateValue = 'enabled' | 'disabled';
 
 // Types, not interfaces: Kysely wants an index signature.
 type Tables = {
-  'app.module': { key: string; kind: 'core' | 'optional' };
+  'app.module': { key: string; kind: 'core' | 'optional'; removed_at: Date | null };
   'app.entitlement': {
     tenant_id: string;
     id: string;
@@ -69,12 +69,14 @@ const moment = z.date().min(new Date('2000-01-01')).max(new Date('9999-01-01'));
 const NewEntitlement = z
   .strictObject({
     moduleKey,
-    validFrom: moment,
+    /** Omitted: from now, by the clock of the database. On a change too: it then begins anew. */
+    validFrom: moment.optional(),
     validTo: moment.nullable(),
-    limits: Limits.default({}),
+    /** Always said, `{}` for none: a default would take away the limits that nobody named. */
+    limits: Limits,
     expectedVersion,
   })
-  .refine(({ validFrom, validTo }) => validTo === null || validTo > validFrom, {
+  .refine(({ validFrom, validTo }) => !validFrom || validTo === null || validTo > validFrom, {
     path: ['validTo'],
   });
 export type NewEntitlement = z.input<typeof NewEntitlement>;
@@ -90,7 +92,7 @@ function parsed<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
 }
 
 /**
- * @throws AppError NOT_FOUND for a module that does not exist, VALIDATION_FAILED for a core one:
+ * @throws AppError NOT_FOUND for a module that does not exist or is removed, VALIDATION_FAILED for a core one:
  * it needs no entitlement and cannot be switched off
  */
 async function optionalModule(tx: TenantTx, key: string): Promise<void> {
@@ -98,6 +100,7 @@ async function optionalModule(tx: TenantTx, key: string): Promise<void> {
     .selectFrom('app.module')
     .select('kind')
     .where('key', '=', key)
+    .where('removed_at', 'is', null)
     .executeTakeFirst();
   if (!found) throw new AppError('NOT_FOUND');
   if (found.kind === 'core') throw new AppError('VALIDATION_FAILED', { reason: 'module.core' });
@@ -181,6 +184,11 @@ function assertSeen(row: { version: number } | undefined, expected: number | nul
  * Grants a module to the tenant of the transaction, or changes the grant: its one period and its
  * limits. To end it, give `validTo`; a row is never removed here.
  *
+ * NOT A BOUNDARY YET: `app_runtime` may insert and update the entitlement of its own tenant, so a
+ * fault in the application can grant a licence. Acceptance criterion, before the first optional
+ * module and at the latest in A2-03: take INSERT and UPDATE on app.entitlement from `app_runtime`
+ * and give the write to the operator's path (README.md).
+ *
  * @throws AppError as `optionalModule`; VALIDATION_FAILED for a wrong field; VERSION_CONFLICT where
  * the row is not as `expectedVersion` says
  */
@@ -198,7 +206,18 @@ export async function setEntitlement(
     .forNoKeyUpdate()
     .executeTakeFirst();
   assertSeen(row, data.expectedVersion);
-  const values = { valid_from: data.validFrom, valid_to: data.validTo, limits: data.limits };
+  if (data.validFrom === undefined && data.validTo !== null) {
+    const { now } = await tables(tx)
+      .selectNoFrom(sql<Date>`now()`.as('now'))
+      .executeTakeFirstOrThrow();
+    if (data.validTo <= now) throw new AppError('VALIDATION_FAILED', { fields: 'validTo' });
+  }
+  const values = {
+    // Written by the database itself: a `Date` would round its microseconds.
+    valid_from: data.validFrom ?? sql<Date>`now()`,
+    valid_to: data.validTo,
+    limits: data.limits,
+  };
   const next = row
     ? await tables(tx)
         .updateTable('app.entitlement')
@@ -313,6 +332,7 @@ export async function usableModules(tx: TenantTx): Promise<string[]> {
   const rows = await tables(tx)
     .selectFrom('app.module')
     .select('key')
+    .where('removed_at', 'is', null)
     .where((eb) =>
       eb.or([
         eb('kind', '=', 'core'),

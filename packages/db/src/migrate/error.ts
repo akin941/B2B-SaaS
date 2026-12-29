@@ -1,5 +1,12 @@
 export type MigrationErrorKind =
-  'invalid-file' | 'wrong-role' | 'edited' | 'missing' | 'out-of-order' | 'journal' | 'failed';
+  | 'invalid-file'
+  | 'wrong-role'
+  | 'edited'
+  | 'missing'
+  | 'out-of-order'
+  | 'journal'
+  | 'locked'
+  | 'failed';
 
 /**
  * Every refusal and failure of the runner. A message carries names, positions and SQLSTATE codes;

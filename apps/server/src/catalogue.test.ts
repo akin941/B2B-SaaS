@@ -1,5 +1,16 @@
+import * as audit from '@aibos/audit';
+import * as authz from '@aibos/authz';
+import * as config from '@aibos/config';
+import * as contracts from '@aibos/contracts';
+import * as db from '@aibos/db';
+import * as events from '@aibos/events';
+import * as identity from '@aibos/identity';
 import type { Sessions } from '@aibos/identity';
 import * as organization from '@aibos/organization';
+import * as platform from '@aibos/platform';
+import * as registry from '@aibos/registry';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { assertServedPermissions } from './api.ts';
 import { CATALOGUE, OPERATIONS } from './catalogue.ts';
@@ -28,13 +39,43 @@ describe('the catalogue of the server', () => {
     }).not.toThrow();
   });
 
-  it('is given every command and query that a package exports', () => {
-    const exported = Object.values(organization).filter(
-      (value) => typeof value === 'object' && 'permission' in value && 'execute' in value,
+  /** Every package that the server imports; the first test keeps the two lists one. */
+  const PACKAGES: Readonly<Record<string, object>> = {
+    '@aibos/audit': audit,
+    '@aibos/authz': authz,
+    '@aibos/config': config,
+    '@aibos/contracts': contracts,
+    '@aibos/db': db,
+    '@aibos/events': events,
+    '@aibos/identity': identity,
+    '@aibos/organization': organization,
+    '@aibos/platform': platform,
+    '@aibos/registry': registry,
+  };
+
+  it('is checked against every package that the server imports', () => {
+    const manifest = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, '../package.json'), 'utf8'),
+    ) as { dependencies: Record<string, string> };
+    const imported = Object.keys(manifest.dependencies).filter((name) =>
+      name.startsWith('@aibos/'),
     );
+    expect(Object.keys(PACKAGES).sort()).toEqual(imported.sort());
+  });
+
+  it('is given every command and query that a package exports', () => {
+    const exported = Object.values(PACKAGES)
+      .flatMap((entry) => Object.values(entry) as unknown[])
+      .filter(
+        (value) =>
+          typeof value === 'object' &&
+          value !== null &&
+          'permission' in value &&
+          'execute' in value,
+      );
     expect(exported.length).toBeGreaterThan(0);
     expect([...OPERATIONS].map(({ id }) => id).sort()).toEqual(
-      exported.map((value) => (value as { id: string }).id).sort(),
+      exported.map((value) => (value as unknown as { id: string }).id).sort(),
     );
   });
 });

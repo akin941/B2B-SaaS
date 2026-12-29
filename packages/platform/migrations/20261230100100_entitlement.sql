@@ -22,6 +22,9 @@ CREATE TABLE app.entitlement (
   CONSTRAINT entitlement_module_fkey FOREIGN KEY (module_key, module_kind)
     REFERENCES app.module (key, kind),
   CONSTRAINT entitlement_period_check CHECK (valid_to IS NULL OR valid_to > valid_from),
+  -- `infinity` is no moment that the application can read back; no end is NULL.
+  CONSTRAINT entitlement_finite_check
+    CHECK (isfinite(valid_from) AND (valid_to IS NULL OR isfinite(valid_to))),
   -- A small object of whole numbers from zero up. CASE, because the order of AND is not given;
   -- strict mode, because the lax one looks into arrays.
   CONSTRAINT entitlement_limits_check CHECK (

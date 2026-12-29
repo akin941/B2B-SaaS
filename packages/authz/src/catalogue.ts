@@ -41,6 +41,8 @@ export interface Permission {
   readonly module: string;
   readonly resource: string;
   readonly action: string;
+  /** Of its entity: where the records it is about are held. */
+  readonly table: string;
   readonly effect: Effect;
   /** In the order of `SCOPES`. */
   readonly scopes: readonly Scope[];
@@ -118,7 +120,8 @@ export function definePermissions(given: {
       }
       return Object.freeze({
         key: key as PermissionKey,
-        ...{ module, resource: entity.resource, action: name, effect, scopes, description },
+        ...{ module, resource: entity.resource, action: name, table: entity.table },
+        ...{ effect, scopes, description },
       });
     });
   });

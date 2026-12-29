@@ -14,12 +14,7 @@ export {
   type Permission,
   type Scope,
 } from './catalogue.ts';
-export {
-  assertDeployed,
-  type Deployed,
-  type DeployedModule,
-  type DeployedPermission,
-} from './deployed.ts';
+export { assertDeployed } from './deployed.ts';
 export { createInterimPolicy } from './interim.ts';
 export { isPermissionKey, type PermissionKey } from './permission.ts';
 export type {
@@ -29,12 +24,5 @@ export type {
   PolicyResource,
   ServedRoute,
 } from './policy.ts';
-export {
-  planSync,
-  syncCatalogue,
-  type OwnerQueries,
-  type Stored,
-  type StoredPermission,
-  type SyncPlan,
-} from './sync.ts';
+export { syncCatalogue, type OwnerQueries, type Stored } from './sync.ts';
 export { assertCatalogued, type PermissionUses } from './uses.ts';

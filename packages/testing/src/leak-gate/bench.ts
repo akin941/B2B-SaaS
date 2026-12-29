@@ -73,6 +73,17 @@ export interface BehaviourResult {
   findings: Finding[];
 }
 
+/** One statement that was tried and judged: what the gate can be shown to have done. */
+export interface Probe {
+  /** `schema.table` under test. */
+  table: string;
+  check: Check;
+  /** The statement, with what tells it apart from the same one tried otherwise. */
+  statement: string;
+  /** Which of the two tenants did it, where both are tried against each other. */
+  as?: 'A' | 'B';
+}
+
 export interface BehaviourOptions {
   /**
    * As `app_runtime`: every statement with a valid tenant except COPY and TRUNCATE. This is where
@@ -97,6 +108,13 @@ export interface BehaviourOptions {
   factories?: RowFactories;
   /** Judge this table alone; the others only provide rows. */
   only?: string;
+  /**
+   * Both tenants already have a row in every table that has a factory, so none is made here. For a
+   * run that judges one table: making rows in all of them would cost more with every table.
+   */
+  populated?: boolean;
+  /** Told of every statement that is judged. */
+  onProbe?: (probe: Probe) => void;
 }
 
 export const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -240,13 +258,28 @@ async function setup<T>(what: string, work: () => Promise<T>): Promise<T> {
 export class Bench {
   readonly findings: Finding[] = [];
   readonly table: Table;
+  /** The tenant that is attacking, where both do. */
+  side: Probe['as'];
   private readonly runAs: RunAs;
   private readonly auth: Tx;
+  private readonly onProbe: BehaviourOptions['onProbe'];
 
-  constructor(table: Table, { runAs, auth }: Pick<BehaviourOptions, 'runAs' | 'auth'>) {
+  constructor(table: Table, options: Pick<BehaviourOptions, 'runAs' | 'auth' | 'onProbe'>) {
     this.table = table;
-    this.runAs = runAs;
-    this.auth = auth;
+    this.runAs = options.runAs;
+    this.auth = options.auth;
+    this.onProbe = options.onProbe;
+  }
+
+  /** Records that a statement was tried; `judge` does so itself. */
+  probe(check: Check, sql: string): void {
+    const { side: as } = this;
+    this.onProbe?.({
+      table: this.table.name,
+      check,
+      statement: oneLine(sql),
+      ...(as !== undefined && { as }),
+    });
   }
 
   /**
@@ -263,6 +296,7 @@ export class Bench {
 
   /** The outcome must be one of the accepted ones: a number of rows or a refusal. */
   judge(check: Check, sql: string, outcome: Outcome, accepted: readonly (number | Refusal)[]) {
+    this.probe(check, sql);
     const actual = 'rows' in outcome ? outcome.rows : outcome.refused;
     if ((accepted as readonly unknown[]).includes(actual)) return;
     const text = `${oneLine(sql)}: ${describeOutcome(outcome)}, expected ${accepted.join(' or ')}`;
@@ -428,7 +462,8 @@ export async function eachTable(
   }
   await options.enforceForeignKeys(false);
   // Those of the tables to judge come up again below.
-  for (const [name, problem] of await populate(options)) {
+  const problems = options.populated ? new Map<string, string>() : await populate(options);
+  for (const [name, problem] of problems) {
     if (!judged.some((ref) => tableName(ref) === name)) add('invalid-factory', name, problem);
   }
   for (const ref of judged) {

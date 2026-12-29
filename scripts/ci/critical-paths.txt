@@ -55,6 +55,10 @@ packages/testing/vitest.leak.config.ts
 **/vitest.*.config.*
 **/vite.*.config.*
 **/playwright.*.config.*
+# PostCSS configurations, which the Vite build loads by itself; the stand-in check refuses them.
+**/postcss.config.*
+**/.postcssrc*
+**/.config/postcssrc*
 
 # Authorization, identity, tenancy, audit and the shared core
 packages/authz/**

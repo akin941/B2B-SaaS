@@ -26,36 +26,36 @@ const JSCONFIG = /^jsconfig[^/]*\.json$/i;
 
 /**
  * What a tool configuration may be. A configuration is code and can redirect an import in more ways
- * than a list of keys could name, so each is compared as a whole: the SHA-256 of its tokens, so that
- * comments and layout are free. A new or changed one is read by the reviewer of this file, and
+ * than a list of keys could name, so each is compared as a whole: the SHA-256 of its tokens and
+ * line breaks, so that comments and indentation are free. A new or changed one is read by the reviewer of this file, and
  * `--print` shows its pin. A key that is a bare file name holds for any directory, the others for one file.
  */
 const PINNED_CONFIGS: Readonly<Record<string, readonly string[]>> = {
   // Unit tests: everything but `*.db.test.ts`.
-  'vitest.config.ts': ['f92943a3cc17dc6dbb9b25ceb40496d94dd40cdfb6c24fa84f95d2c320228b26'],
+  'vitest.config.ts': ['b29da60784acad4d4999bb6d1dd8bf2836f77e47e443c4c59053cc05a5606669'],
   // Database tests of a package: without and with the seeded database of packages/testing.
   'vitest.db.config.ts': [
-    'c30e878b6994de38ffc216c0f0507165b28acdd09337469ac7d1a3794e9a4584',
-    'fd65afd11e7b4a9ab3041a5fd6fd66266a414d5e88d79db413f88ff6cdcd11d9',
+    'a1db6108f84fd619ed99ac7cfeaf125739e5eaa2285aed2c984052924b3032c0',
+    'cab2d3738fa8f219f1aa83e826c59ece1ce8113641b5447de09bad81c7716fc7',
   ],
   'apps/web/playwright.config.ts': [
-    '771e9ff43d0eebffd07f9a4a179ae32f92c01f4a9369f805e40cd29c30173214',
+    'e8b2c76c8cb95428e64e59247d10fbf4b4aac39820fb46872717de093a76a487',
   ],
-  'apps/web/vite.config.ts': ['aef0c626e32eed74d007a990aa257fd6c0bbe43928b990249af5c4ee2ce751bc'],
-  'apps/web/vitest.config.ts': ['be544f14e7b42fcef2b031db1759918cf4866a45dbcb89424c72e78dc47fccaf'],
+  'apps/web/vite.config.ts': ['7bb2fdc8bde98a844788ea9425784ae9917d54d1b96316acce0902c3dfc27c9a'],
+  'apps/web/vitest.config.ts': ['a6f9d7b7a80ae6958cf002345adb361b6fc8f713793f1113aa72f059f8ed38bb'],
   'packages/testing/vitest.db.config.ts': [
-    'b1023e2bf991441922d2a5ca4712c8c2b4e77a02c84c42916878a3ece80974fa',
+    '447369c5994de3c3e3b15802227b163f91b5f25a1d74f254351142a9107ab5c5',
   ],
   'packages/testing/vitest.leak.config.ts': [
-    '0e664c654c20a5d418f7d5b9eaab50450f778e0d68dea635b0b11763ef528740',
+    'e899864d0da68c2105c12e948e2458cde5409c7440483b857056c76590e10a21',
   ],
   // An alias: the listing test gets an empty database module in the place of the real one.
   'packages/testing/test/leak-gate/listing/vitest.config.ts': [
-    '9d1780788718fe2b73e9f625859c4ff89eab19fb1f8ee17d938a9e532554670e',
+    'f82027245ca86d09cb74cb8cde9b398f4d19c57a71ac0c57d2f8508f6d9b1e7d',
   ],
   // An alias: `#agent-sdk` becomes the installed Agent SDK. See PINNED_IMPORTS.
   'poc/runtime-a/vitest.trial.config.ts': [
-    '7fd3e02997c4a57522d7e93a974dc01d40b7043dfa5d4eadc4bb052af3035ebf',
+    '5f53fcccde45bbcc17160e1e9e6ccb61220d45ce4116699f81c75c1df4455fa4',
   ],
 };
 
@@ -68,13 +68,20 @@ const PINNED_IMPORTS: Readonly<Record<string, Json>> = {
 };
 
 const WORKSPACE_MANIFEST = /^(apps|packages|modules|poc)\/[^/]+\/package\.json$/;
+/** What says who and what a package is: no tool loads anything by it. */
+const ABOUT_KEYS = [
+  ...['description', 'license', 'keywords', 'author', 'contributors'],
+  ...['homepage', 'repository', 'bugs', 'funding'],
+];
 const ROOT_KEYS = [
-  ...['name', 'version', 'private', 'type', 'license', 'packageManager', 'engines'],
+  ...ABOUT_KEYS,
+  ...['name', 'version', 'private', 'type', 'packageManager', 'engines'],
   ...['scripts', 'devDependencies'],
 ];
 // Not here, among others: browser, main, module, types, typesVersions, publishConfig,
 // dependenciesMeta, imports (see PINNED_IMPORTS).
 const PACKAGE_KEYS = [
+  ...ABOUT_KEYS,
   ...['name', 'version', 'private', 'type', 'exports', 'scripts'],
   ...['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
 ];
@@ -90,10 +97,25 @@ const PACKAGE_SCRIPTS = [
   'vite',
   'vite build',
 ];
-/** The root has scripts of many kinds; these flags and variables load or resolve something else. */
-const ROOT_SCRIPT_FLAGS =
-  /(^|[\s'"=])(--import|--require|-r|--loader|--experimental-loader|--conditions|-C|--env-file|--env-file-if-exists|--experimental-config-file|--experimental-default-config-file|--alias|--resolve|--tsconfig)(?![\w-])|NODE_OPTIONS|NODE_PATH/;
-const CONFIG_FLAG = /(?:^|\s)(?:--config|-c)(?![\w-])(?:\s*=\s*|\s*)("[^"]*"|'[^']*'|\S*)/g;
+/** A plain call: a subcommand at most, no flag and no file. */
+const PLAIN_CALL = /^(vite|vitest)( (run|watch|related|bench|dev|build|preview))?$/;
+/**
+ * The root has scripts of many kinds, so they are held to a closed form: no character with which a
+ * shell changes a word before a tool reads it, no variable that Node reads, and no flag but these.
+ * A script that needs more is pinned as a whole below.
+ */
+const SHELL_REWRITES = /["'\\$`]/;
+const NODE_VARIABLES = /node[_-]options|node_path/i;
+const ROOT_FLAGS = [
+  ...['--check', '--config', '--db', '--dir', '--filter', '--hookTimeout', '--json', '--runs'],
+  ...['--testTimeout', '-p', '-u'],
+];
+const PINNED_ROOT_SCRIPTS: readonly string[] = [
+  'eslint . --max-warnings 0 --ignore-pattern "apps/**" --ignore-pattern "packages/**" --ignore-pattern "modules/**"',
+  "vitest run --dir scripts --testTimeout=60000 --hookTimeout=60000 --exclude '**/*.db.test.ts'",
+];
+/** PostCSS configurations: the Vite build loads one by itself, and it names modules to load. */
+const POSTCSS_CONFIG = /^(\.?postcssrc(\..*)?|postcss\.config\..*)$/i;
 
 const TSCONFIG_KEYS = ['extends', 'include', 'exclude', 'compilerOptions'];
 // Not here, among others: paths, baseUrl, rootDirs, typeRoots, jsxImportSource, customConditions,
@@ -102,7 +124,7 @@ const COMPILER_OPTIONS = [
   ...['target', 'lib', 'types', 'module', 'moduleResolution', 'jsx', 'skipLibCheck', 'noEmit'],
   ...['strict', 'noImplicitAny', 'noUncheckedIndexedAccess', 'exactOptionalPropertyTypes'],
   ...['verbatimModuleSyntax', 'isolatedModules', 'noUnusedLocals', 'noUnusedParameters'],
-  'allowImportingTsExtensions',
+  ...['allowImportingTsExtensions', 'resolveJsonModule'],
 ];
 const BASE_TSCONFIG = 'tsconfig.base.json';
 
@@ -150,40 +172,64 @@ function checkManifest(file: string): void {
   }
   for (const [name, script] of Object.entries(scripts)) {
     if (typeof script !== 'string') fail(file, `script "${name}" is not a string`);
-    else if (!root && !PACKAGE_SCRIPTS.includes(script)) {
+    else if (root) checkRootScript(file, name, script);
+    else if (!PACKAGE_SCRIPTS.includes(script) && !PLAIN_CALL.test(script)) {
       fail(file, `script "${name}" is not one of the scripts a package may have`);
-    } else if (root) {
-      if (ROOT_SCRIPT_FLAGS.test(script)) {
-        fail(file, `script "${name}" has a flag or variable that changes what is loaded`);
-      }
-      for (const [, value = ''] of script.matchAll(CONFIG_FLAG)) {
-        const config = value.replace(/^(["'])(.*)\1$/, '$2');
-        // Only a name that is pinned below; a path that leaves the repository is none.
-        if (!TOOL_CONFIG.test(posix.basename(config)) || /^\/|\.\.|\$/.test(config)) {
-          fail(file, `script "${name}" names a configuration that is not checked`);
-        }
-      }
     }
   }
 }
 
-/** The tokens of a source file: no comment and no layout is one. Throws if it does not parse. */
+function checkRootScript(file: string, name: string, script: string): void {
+  if (PINNED_ROOT_SCRIPTS.includes(script)) return;
+  const words = script.split(/\s+/);
+  const unlisted = words.some(
+    (word) => word.startsWith('-') && !ROOT_FLAGS.includes(word.split('=')[0] ?? ''),
+  );
+  if (unlisted || SHELL_REWRITES.test(script) || NODE_VARIABLES.test(script)) {
+    fail(file, `script "${name}" holds what changes what is loaded, or may hide it`);
+    return;
+  }
+  for (const [index, word] of words.entries()) {
+    const [flag, ...value] = word.split('=');
+    if (flag !== '--config') continue;
+    const config = value.length > 0 ? value.join('=') : (words[index + 1] ?? '');
+    // Only a name that is pinned below; a path that leaves the repository is none.
+    if (!TOOL_CONFIG.test(posix.basename(config)) || /^\/|\.\./.test(config)) {
+      fail(file, `script "${name}" names a configuration that is not checked`);
+    }
+  }
+}
+
+/**
+ * The tokens of a source file, each with whether a line break comes before it: the language gives
+ * one a meaning (`return`, then a new line, returns nothing). Comments and indentation are not in
+ * it. Throws if the file does not parse.
+ */
 function pinOf(file: string): string {
   const text = readFileSync(file, 'utf8');
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const { parseDiagnostics } = source as unknown as { parseDiagnostics: unknown[] };
   if (parseDiagnostics.length > 0) throw new Error('does not parse');
-  const tokens: string[] = [];
+  let pinned = '';
+  let end = 0;
   const visit = (node: ts.Node): void => {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
       return;
     }
     const children = node.getChildren(source);
-    if (children.length === 0) tokens.push(node.getText(source));
-    else children.forEach(visit);
+    if (children.length > 0) {
+      children.forEach(visit);
+      return;
+    }
+    const token = node.getText(source);
+    if (token === '') return;
+    // What is between two tokens is white space and comments.
+    const between = text.slice(end, node.getStart(source));
+    pinned += `${/[\n\r\u2028\u2029]/.test(between) ? '\n' : ' '}${token}`;
+    end = node.getEnd();
   };
   visit(source);
-  return createHash('sha256').update(tokens.filter(Boolean).join('\n')).digest('hex');
+  return createHash('sha256').update(pinned.trimStart()).digest('hex');
 }
 
 function checkToolConfig(file: string): void {
@@ -247,6 +293,7 @@ function main(): void {
             ? checkTsconfig
             : undefined;
     if (JSCONFIG.test(name)) fail(file, 'a jsconfig can redirect imports and nothing needs one');
+    if (POSTCSS_CONFIG.test(name)) fail(file, 'a PostCSS configuration loads modules by name');
     if (!check) continue;
     checked += 1;
     try {
@@ -264,7 +311,13 @@ function main(): void {
     console.log(`import-stand-ins: PASSED (${String(checked)} files)`);
     return;
   }
-  console.error(['import-stand-ins: FAILED', ...problems.map((p) => `  - ${p}`)].join('\n'));
+  const footer =
+    'The lists are in scripts/ci/import-stand-ins.ts (keys, scripts, options, PINNED_*). After ' +
+    'reading the change, add it there; `node scripts/ci/import-stand-ins.ts --print` shows the ' +
+    'pin of each configuration. That file is a critical path.';
+  console.error(
+    ['import-stand-ins: FAILED', ...problems.map((p) => `  - ${p}`), footer].join('\n'),
+  );
   process.exitCode = 1;
 }
 

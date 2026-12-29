@@ -71,6 +71,10 @@ const replaced = (file: string, from: string, to: string): Record<string, string
 
 const CRM = 'modules/crm/package.json';
 const UNIT = 'modules/crm/vitest.config.ts';
+const rootScript = (name: string): string => {
+  const { scripts } = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
+  return scripts[name] ?? '';
+};
 const UNIT_TEXT = 'packages/db/vitest.config.ts';
 const TRIAL = 'poc/runtime-a/vitest.trial.config.ts';
 const RUNTIME_A = 'poc/runtime-a/package.json';
@@ -160,13 +164,54 @@ const refused: [title: string, files: Record<string, string>, expected: string][
     manifest('package.json', { scripts: { x: script } }),
     'changes what is loaded',
   ]),
-  ...['--config other.ts', '--config=other.config.ts', '-c other.ts', '--config ../vite.config.ts']
-    .concat('--config "$CONFIG"')
-    .map((flag): [string, Record<string, string>, string] => [
+  ...[
+    // A flag in quotes, in a group of short flags or spelled with an underscore.
+    'pnpm --filter @aibos/web exec vite build "--config" stub.ts',
+    'vitest run -uc stub.ts',
+    'vitest run -wc stub.ts',
+    "vitest run '--config'=apps/server/stub.ts",
+    'node --experimental_loader ./l.mjs a.ts',
+    // What a shell would still change before the tool sees it.
+    'vitest run --conf\\ig other.ts',
+    'vitest run $FLAGS',
+    'vitest run `cat flags`',
+    'vitest run -c other.ts',
+    'vitest run --config "$CONFIG"',
+    'npm_config_node_options=x pnpm test',
+    // A pinned script with something added is another script.
+    `${rootScript('lint:root')} --config other.js`,
+  ].map((script): [string, Record<string, string>, string] => [
+    `a root script: ${script}`,
+    manifest('package.json', { scripts: { 'lint:root': script } }),
+    'changes what is loaded',
+  ]),
+  ...['--config other.ts', '--config=other.config.ts', '--config ../vite.config.ts'].map(
+    (flag): [string, Record<string, string>, string] => [
       `a root script: vitest run ${flag}`,
       manifest('package.json', { scripts: { x: `vitest run ${flag}` } }),
       'names a configuration that is not checked',
-    ]),
+    ],
+  ),
+  [
+    'a plain call with a configuration in a package',
+    manifest(CRM, { scripts: { build: 'vite build --config stub.ts' } }),
+    'not one of the scripts',
+  ],
+  // PostCSS, which the Vite build loads by itself
+  ...[
+    'apps/web/.postcssrc',
+    'apps/web/.postcssrc.json',
+    'apps/web/postcss.config.cjs',
+    'apps/web/.config/postcssrc.json',
+    'postcss.config.mjs',
+  ].map((file): [string, Record<string, string>, string] => [file, { [file]: '{}\n' }, 'PostCSS']),
+  ['postcss in package.json', manifest('apps/web/package.json', { postcss: {} }), '"postcss"'],
+  // Line breaks
+  [
+    'a line break put between two tokens of a pinned configuration',
+    replaced(TRIAL, 'const { entry } = installedSdk', 'const { entry } =\ninstalledSdk'),
+    NOT_PINNED,
+  ],
   // Vite, Vitest and Playwright
   ['resolve.alias', { [UNIT]: config("{ resolve: { alias: { zod: 'pg' } } }") }, NOT_PINNED],
   ['test.alias', { [UNIT]: config("{ test: { alias: { zod: 'pg' } } }") }, NOT_PINNED],
@@ -290,6 +335,68 @@ describe('import stand-ins', () => {
     });
     expect(output).toContain('import-stand-ins: PASSED');
     expect(status).toBe(0);
+  });
+
+  it('is run by the boundaries step: the three scripts are exactly these', () => {
+    expect(['boundaries', 'boundaries:generated', 'boundaries:stand-ins'].map(rootScript)).toEqual([
+      'node scripts/ci/boundaries.ts',
+      'node scripts/ci/tracked-generated.ts',
+      'node scripts/ci/import-stand-ins.ts',
+    ]);
+  });
+
+  it('allows what no tool loads by, and a plain call of Vite or Vitest', () => {
+    const about = {
+      description: 'd',
+      license: 'MIT',
+      keywords: ['k'],
+      author: 'a',
+      contributors: [],
+      homepage: 'h',
+      repository: 'r',
+      bugs: 'b',
+      funding: 'f',
+    };
+    const { status, output } = check({
+      ...manifest(CRM, {
+        ...about,
+        scripts: { test: 'vitest', unit: 'vitest run', dev: 'vite', preview: 'vite preview' },
+      }),
+      ...options('modules/crm/tsconfig.json', { resolveJsonModule: true }),
+    });
+    expect(output).toContain('import-stand-ins: PASSED');
+    expect(status).toBe(0);
+  });
+
+  it('allows a root script with the flags of the short list', () => {
+    const { status, output } = check(
+      manifest('package.json', {
+        scripts: {
+          x: 'vitest run --dir poc --testTimeout=60000 --config vitest.db.config.ts',
+          y: 'env -u X pnpm --filter @aibos/server test:db route-',
+        },
+      }),
+    );
+    expect(output).toContain('import-stand-ins: PASSED');
+    expect(status).toBe(0);
+  });
+
+  it('gives a line break in a configuration its own pin', () => {
+    const pinned = (body: string): string => {
+      const { output } = check({ [UNIT]: body });
+      return /its pin is ([0-9a-f]{64})/.exec(output)?.[1] ?? output;
+    };
+    const one = pinned('export default () => {\n  return 1;\n};\n');
+    expect(one).toMatch(/^[0-9a-f]{64}$/);
+    expect(pinned('export default () => {\n  return\n1;\n};\n')).not.toBe(one);
+    expect(pinned('// a\nexport default () => {\n\n  return /* b */ 1; // c\n};\n')).toBe(one);
+  });
+
+  it('says where the lists are', () => {
+    const { output } = check(manifest(CRM, { sideEffects: false }));
+    expect(output).toContain('scripts/ci/import-stand-ins.ts');
+    expect(output).toContain('--print');
+    expect(output).toContain('critical');
   });
 
   it.each(refused)('rejects %s', (_title, files, expected) => {

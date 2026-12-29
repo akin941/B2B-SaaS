@@ -342,3 +342,37 @@ async function apply(
     await db.destroy();
   }
 }
+
+/** A connection of the schema's owner inside one transaction. */
+export interface OwnerTx {
+  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+}
+
+/**
+ * One transaction as `app_owner`, for what a deploy writes beside the migrations (the catalogue).
+ * It holds the lock of the migration runner, so that no migration and no other such run goes on
+ * beside it: a second one waits and then reads what the first has committed. Rejects with the
+ * error of `work`, after a rollback. As the runner, straight to PostgreSQL.
+ */
+export async function withOwnerTransaction<T>(
+  connection: pg.ClientConfig,
+  work: (tx: OwnerTx) => Promise<T>,
+): Promise<T> {
+  const client = new pg.Client(connection);
+  client.on('error', () => undefined);
+  await client.connect();
+  try {
+    await client.query(OWN_PATH);
+    await assertOwnerRole(client);
+    await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [LOCK_KEY]);
+    await client.query('BEGIN');
+    // A table held by somebody else: give up rather than hold the deploy.
+    await client.query("SET LOCAL lock_timeout = '10s'");
+    const result = await work({ query: (text, values) => client.query(text, values) });
+    await client.query('COMMIT');
+    return result;
+  } finally {
+    // Ending the session rolls back what was not committed and releases the lock.
+    await client.end();
+  }
+}

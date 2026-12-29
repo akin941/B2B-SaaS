@@ -6,6 +6,8 @@ import { ALLOWLIST, type AllowlistItem } from '../../src/leak-gate/allowlist.ts'
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
 
 export const sampleRoot = resolve(import.meta.dirname, '../../fixtures/migrations');
+/** Rows of the catalogue tables; only beside every real migration. */
+export const moduleRows = resolve(import.meta.dirname, '../../fixtures/module-rows');
 
 export type Client = Awaited<ReturnType<ScratchDb['connect']>>;
 

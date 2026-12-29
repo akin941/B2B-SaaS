@@ -404,6 +404,34 @@ export class Runner {
     }
   }
 
+  /**
+   * One row of a fixed query over tables that belong to no tenant, on a connection with a current
+   * role check. It gives up at once where a table is locked, instead of queueing behind whoever
+   * holds it.
+   */
+  async readUnlocked(text: string): Promise<Record<string, unknown> | undefined> {
+    if (openTransaction()) {
+      throw new TenantTxRefusedError('a start-up read inside an open transaction');
+    }
+    const client = await this.#connections.acquire();
+    let reusable = false;
+    const ask = async (statement: string) => send(this.#limits.answerTimeoutMs, client, statement);
+    try {
+      // The least there is: it applies only where the lock is not free.
+      // Several statements in one message, so without values.
+      const opening = `${begin(this.#searchPath, this.#limits)}; SET LOCAL lock_timeout = 1`;
+      await answerWithin(this.#limits.answerTimeoutMs, client, client.query(opening));
+      try {
+        const { rows } = await ask(text);
+        return rows[0];
+      } finally {
+        reusable = await rolledBack(client, this.#limits);
+      }
+    } finally {
+      this.#connections.release(client, reusable);
+    }
+  }
+
   async close(): Promise<void> {
     if (openTransaction()?.runner === this) {
       throw new TenantTxRefusedError(

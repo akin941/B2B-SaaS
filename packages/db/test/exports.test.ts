@@ -54,11 +54,11 @@ describe('the exports', () => {
       ...['AllowedRoleSettingsError', 'DbCheckError', 'DbConfigError', 'RuntimeRoleError'],
       'POOL_WAIT_MS',
       ...['assertRuntimeRole', 'createAuthDb', 'createDb', 'createQueueDatabase'],
-      ...['issueTenantContext', 'longestAttemptMs'],
+      ...['issueTenantContext', 'longestAttemptMs', 'readStoredCatalogue'],
     ];
     const types = [
       ...['DbCheck', 'DbConfig', 'RoleCheckClient', 'RoleViolation', 'RoleViolationProperty'],
-      'AttemptLimits',
+      ...['AttemptLimits', 'StoredCatalogue'],
       ...['AuthDb', 'AuthTx', 'QueueDatabase', 'QueueDatabaseConfig', 'TenantContextInput'],
     ];
     expect(exportsOf(entries.bootstrap)).toEqual([...values, ...types].sort());

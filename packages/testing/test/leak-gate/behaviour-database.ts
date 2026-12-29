@@ -29,7 +29,7 @@ import {
   throughWithTenantTx,
   throughWithUserTx,
 } from './application.ts';
-import { sampleRoot, type Client } from './database.ts';
+import { moduleRows, sampleRoot, type Client } from './database.ts';
 import './row-factories.ts';
 
 /**
@@ -49,10 +49,14 @@ export function extraRoots(name = process.env['LEAK_GATE_EXTRA_MIGRATIONS']): st
   return [root];
 }
 
-/** Every real migration and the sample tables. Nothing stays connected to it. */
+/** Every real migration, the sample tables and rows of the catalogue. Nothing stays connected. */
 export const createTemplate = async (extra: string[] = []): Promise<ScratchDb> =>
   createScratchDatabase({
-    migrationRoots: [...(await findMigrationRoots(repositoryRoot)), sampleRoot, ...extra],
+    migrationRoots: [
+      ...(await findMigrationRoots(repositoryRoot)),
+      ...[sampleRoot, moduleRows],
+      ...extra,
+    ],
   });
 
 /**

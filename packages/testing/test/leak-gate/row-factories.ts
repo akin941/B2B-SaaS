@@ -119,6 +119,33 @@ registerRowFactory('app.processed_event', {
   },
 });
 
+/** A module nobody has a row of yet (fixtures/module-rows). */
+let modules = 0;
+const nextModule = () => `leak_${String((modules = (modules % 4000) + 1))}`;
+
+registerRowFactory('app.entitlement', {
+  // It ends by its period, and whose it is stays.
+  denied: ['DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: { id: randomUUID(), module_key: nextModule(), valid_from: '2026-01-01T00:00:00Z' },
+      change: { column: 'version', value: 2 },
+    };
+  },
+});
+
+registerRowFactory('app.module_state', {
+  denied: ['DELETE', 'MOVE'],
+  row: async (tx, tenantId) => {
+    await ownTenant(tx, tenantId);
+    return {
+      values: { id: randomUUID(), module_key: nextModule(), state: 'disabled' },
+      change: { column: 'version', value: 2 },
+    };
+  },
+});
+
 /** Only `app_auth` may write a person. */
 async function person(auth: Tx, id: string = randomUUID()): Promise<string> {
   const text = 'INSERT INTO app.app_user (id, email, display_name) VALUES ($1, $2, $3)';

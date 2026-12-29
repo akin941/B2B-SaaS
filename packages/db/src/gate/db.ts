@@ -1,6 +1,8 @@
 /** `withTenantTx`: the one way to tenant data. */
 import { newId, type TenantContext } from '@aibos/contracts';
 import { TENANT_OPENER } from '../role-assert.ts';
+import { CATALOGUE, EMPTY_CATALOGUE, type StoredCatalogue } from './catalogue.ts';
+import { connectionFailure, DbCheckError } from './checks.ts';
 import { actorId, assertIssued, registerDb } from './context.ts';
 import type { Db } from './contract.ts';
 import { Runner, type DbConfig, type Kind, type Opening } from './runner.ts';
@@ -45,6 +47,17 @@ class TenantDb implements Db {
     });
   }
 
+  async storedCatalogue(): Promise<StoredCatalogue> {
+    try {
+      return (await this.#runner.readUnlocked(CATALOGUE)) as unknown as StoredCatalogue;
+    } catch (error) {
+      if (error instanceof DbCheckError) throw error;
+      // No such table: the migrations have not run.
+      if ((error as { code?: unknown } | null)?.code === '42P01') return EMPTY_CATALOGUE;
+      throw connectionFailure(error);
+    }
+  }
+
   async ping(): Promise<void> {
     await this.#runner.ping();
   }
@@ -68,4 +81,15 @@ export async function createDb(config: DbConfig): Promise<Db> {
   const db = new TenantDb(await Runner.start(config, kind()));
   registerDb(db);
   return db;
+}
+
+/**
+ * What the database holds of the permission catalogue, read through a `Db` of `createDb` before it
+ * serves anything. It waits for no table lock.
+ *
+ * @throws DbCheckError where it cannot be read, a locked table included (`55P03`)
+ */
+export async function readStoredCatalogue(db: Db): Promise<StoredCatalogue> {
+  if (!(db instanceof TenantDb)) throw new TypeError('Not a Db of createDb');
+  return db.storedCatalogue();
 }

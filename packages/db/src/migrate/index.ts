@@ -6,4 +6,10 @@ export {
   type MigrationFile,
 } from './discover.ts';
 export { MigrationError, type MigrationErrorKind } from './error.ts';
-export { migrateToLatest, type MigrateOptions, type MigrationResult } from './run.ts';
+export {
+  migrateToLatest,
+  withOwnerTransaction,
+  type MigrateOptions,
+  type MigrationResult,
+  type OwnerTx,
+} from './run.ts';

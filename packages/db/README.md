@@ -142,6 +142,8 @@ auth.withUserTx(userId, (tx) => …);  // bu kişi değiştirilebilir (durum, gi
 
 ## Açılış
 
+API ayrıca `readStoredCatalogue(db)` ile izin kataloğunu tek deyimde okur ([izin kataloğu](../../docs/security/PERMISSION_CATALOGUE.md)). Tablo kilidi **beklenmez** (`lock_timeout` 1 ms): kilitliyse açılış `DbCheckError` (`55P03`) ile hemen biter.
+
 `createDb` şunların hepsi doğruysa bir `Db` verir; hiçbir denetim atlanamaz:
 
 1. PostgreSQL 18 veya üstü; yeni bağlantıda tenant, aktör veya kişi ayarı yok.

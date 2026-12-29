@@ -65,9 +65,14 @@ const PUBLISHES: RoleReach = {
         'deletion_seconds keep_until dead_letter heartbeat_seconds',
     ),
   ],
-  openPolicies: ['queue', 'subscription'].map(
-    (table) => `read_settings on ${QUEUE_SCHEMA}.${table} for SELECT`,
-  ),
+  openPolicies: [
+    ...['queue', 'subscription'].map(
+      (table) => `read_settings on ${QUEUE_SCHEMA}.${table} for SELECT`,
+    ),
+    // The permission catalogue and the list of modules: the same for every tenant, read only.
+    `read_all on ${APP_SCHEMA}.module for SELECT`,
+    `read_all on ${APP_SCHEMA}.permission for SELECT`,
+  ],
   // The boundary between tenants in the queue, and what keeps one job from stopping all others.
   neededPolicies: [
     `publish_own on ${QUEUE_SCHEMA}.${JOBS} for INSERT`,
@@ -151,7 +156,7 @@ const RESTRICTED_NAMES = [...new Set(RESTRICTED_BUILTINS.map((name) => name.spli
 /**
  * The policies of `app_auth` that are open on purpose, as a violation prints them: sign-in looks a
  * person up, or adds one, before anybody is named (ADR-0025), and writes a platform audit event,
- * which belongs to no tenant and which it cannot read back. `app_runtime` has none.
+ * which belongs to no tenant and which it cannot read back. Those of `app_runtime` are with its reach.
  */
 export const PRE_LOGIN_OPEN_POLICIES: readonly string[] = [
   'look_up on app.app_user for SELECT',

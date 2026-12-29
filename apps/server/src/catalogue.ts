@@ -27,6 +27,10 @@ export const CATALOGUE = catalogueOf(DECLARATIONS);
  * Every command and query of the packages that the server imports (catalogue.test.ts); each names a
  * permission of the catalogue. Whether it is one or the other it does not say, so the effect of its
  * permission is held to its route alone: A3-01's `defineAction` has to say it.
+ *
+ * The scan sees what the main entry of a package exports directly: not an operation inside an
+ * exported list or object, and not one of a subpath (`@aibos/identity/better-auth`). Routes are held
+ * to the catalogue in any case; A3-01 replaces the scan.
  */
 export const OPERATIONS = [readTree, createNode, renameNode, moveNode, archiveNode] as const;
 

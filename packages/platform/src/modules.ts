@@ -69,7 +69,10 @@ const moment = z.date().min(new Date('2000-01-01')).max(new Date('9999-01-01'));
 const NewEntitlement = z
   .strictObject({
     moduleKey,
-    /** Omitted: from now, by the clock of the database. On a change too: it then begins anew. */
+    /**
+     * Omitted on a first grant: from now, by the clock of the database. Omitted on a change: the
+     * stored start stays, so that no field that nobody named opens a licence.
+     */
     validFrom: moment.optional(),
     validTo: moment.nullable(),
     /** Always said, `{}` for none: a default would take away the limits that nobody named. */
@@ -207,21 +210,25 @@ export async function setEntitlement(
     .executeTakeFirst();
   assertSeen(row, data.expectedVersion);
   if (data.validFrom === undefined && data.validTo !== null) {
-    const { now } = await tables(tx)
-      .selectNoFrom(sql<Date>`now()`.as('now'))
-      .executeTakeFirstOrThrow();
-    if (data.validTo <= now) throw new AppError('VALIDATION_FAILED', { fields: 'validTo' });
+    const start =
+      row?.valid_from ??
+      (
+        await tables(tx)
+          .selectNoFrom(sql<Date>`now()`.as('now'))
+          .executeTakeFirstOrThrow()
+      ).now;
+    if (data.validTo <= start) throw new AppError('VALIDATION_FAILED', { fields: 'validTo' });
   }
-  const values = {
-    // Written by the database itself: a `Date` would round its microseconds.
-    valid_from: data.validFrom ?? sql<Date>`now()`,
-    valid_to: data.validTo,
-    limits: data.limits,
-  };
+  const values = { valid_to: data.validTo, limits: data.limits };
+  const from = data.validFrom;
   const next = row
     ? await tables(tx)
         .updateTable('app.entitlement')
-        .set({ ...values, version: row.version + 1, updated_at: sql<Date>`now()` })
+        .set({
+          ...values,
+          ...(from && { valid_from: from }),
+          ...{ version: row.version + 1, updated_at: sql<Date>`now()` },
+        })
         .where('id', '=', row.id)
         .returning(ENTITLEMENT)
         .executeTakeFirst()
@@ -230,6 +237,8 @@ export async function setEntitlement(
         .insertInto('app.entitlement')
         .values({
           ...values,
+          // Written by the database itself: a `Date` would round its microseconds.
+          valid_from: from ?? sql<Date>`now()`,
           ...{ tenant_id: ctx.tenantId, id: newId(), module_key: data.moduleKey, version: 1 },
         })
         .onConflict((conflict) => conflict.columns(['tenant_id', 'module_key']).doNothing())

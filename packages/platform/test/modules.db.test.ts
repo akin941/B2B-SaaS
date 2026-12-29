@@ -153,6 +153,37 @@ describe('a period from now', () => {
   });
 });
 
+describe('a change that names no start', () => {
+  const LATER = new Date('2999-01-01T00:00:00Z');
+  const scheduled = () => grant({ validFrom: LATER, limits: { seats: 1 } });
+
+  it('keeps the start of a grant that has not begun, which stays unusable', async () => {
+    await scheduled();
+    const changed = await grant({
+      ...{ validFrom: undefined, limits: { seats: 2 }, expectedVersion: 1 },
+    });
+    expect(changed.validFrom).toEqual(LATER);
+    await expect(enable()).rejects.toMatchObject(conflict('module.not_entitled'));
+    expect(await usable()).toEqual(CORE);
+    expect((await events()).at(-1)?.field_changes).toEqual([
+      { field: 'limits', old: '[["seats",1]]', new: '[["seats",2]]' },
+      { field: 'version', old: 1, new: 2 },
+    ]);
+  });
+
+  it('is refused where the end it gives is not after that start', async () => {
+    await scheduled();
+    const before = await events();
+    await expect(
+      grant({
+        ...{ validFrom: undefined, validTo: new Date('2998-01-01T00:00:00Z') },
+        expectedVersion: 1,
+      }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED', params: { fields: 'validTo' } });
+    expect(await events()).toEqual(before);
+  });
+});
+
 describe('a module that a migration has removed', () => {
   it('is usable by nobody, whatever its rows say', async () => {
     await grant();

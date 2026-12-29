@@ -26,7 +26,7 @@ Her paket veya modül izinlerini `definePermissions` ile ilan eder (`@aibos/auth
 
 - Daha eski bir sürüme dönerken **senkron çalıştırılmaz**. Senkron, yeni sürümün eklediği her şeyi "kodda yok" diye listeleyip durur; bu listeye bakıp **kaldırma migration'ı yazılmaz**, yeni sürümün kullandığı izin kaldırılmış olur.
 - Yalnız ekleme yapılmışsa eski API senkronsuz başlar.
-- Bir **kaldırmadan** (veya yeniden adlandırmadan) sonra eski sürüm başlamaz (`marked removed`). Kaldırma yalnız ileridir: eski süreçler durdurulur. `removed_at`'i boşaltmak yine bir migration'dır.
+- Bir **kaldırmadan** (veya yeniden adlandırmadan, ya da bir kapsamın kaldırılmasından) sonra eski sürüm başlamaz (`marked removed`, `lacks the scope`). Kaldırma yalnız ileridir: eski süreçler durdurulur. `removed_at`'i boşaltmak yine bir migration'dır.
 - Yerelde dal değiştirince veritabanı yeniyse: `pnpm db:reset`, `db:up`, `db:migrate`, `db:sync-catalogue`.
 
 ### Senkron ne yapar, nerede durur
@@ -51,13 +51,13 @@ Satır silinmez, işaretlenir. Yeniden adlandırma = burada kaldırma + senkronu
 2. Migration izni **ekleyerek de** işaretler, böylece anahtarı hiç görmemiş (yeni kurulan) veritabanı da aynı şeyi reddeder. Örnek, bir testin uyguladığı fixture'dır: [`20261231100000_rename_organization_node_manage.sql`](../../packages/testing/fixtures/catalogue-rename/20261231100000_rename_organization_node_manage.sql). Grant tabloları geldiğinde (A2-02) aynı migration grant'ları da taşır veya siler ve hangisini yaptığını yazar. Migration paketi: `packages/authz/migrations`.
 3. Deploy: eski süreçleri durdur, migrate, sync, başlat.
 
-Bir **modül** kodu terk ediyorsa (izni olsun olmasın) aynı migration izinlerini ve `app.module` satırını `removed_at` ile işaretler. Kaldırılmış modülü hiç kimse kullanamaz (`usableModules`), hakkı ve durumu yazılamaz; satırları durur.
+Bir **modül** kodu terk ediyorsa (izni olsun olmasın) aynı migration izinlerini ve `app.module` satırını `removed_at` ile işaretler. Kaldırılmış modülü hiç kimse kullanamaz (`usableModules`), hakkı ve durumu yazılamaz; satırları durur. Modülü yeniden ilan eden (`removed_at`'i boşaltan) migration tenant satırları hakkında da karar verir: satırlar durduğu için, modülü açık olan tenant onu anında geri alır (kaldırılmışken kimse kapatamaz).
 
 ## Hak (`app.entitlement`) ve durum (`app.module_state`)
 
 `@aibos/platform`: `setEntitlement`, `enableModule`, `disableModule`, `usableModules(tx)`. Yalnız bu paket yazar (lint `licence/no-write`). Modül, çekirdekse ya da **şimdi** hakkı varsa ve açıksa kullanılabilir; hakkın bitmesi yazma gerektirmez. Her değişiklik aynı transaction'da audit yazar (`reason` = modül anahtarı) ve sürüm taşır.
 
 - Tenant ve modül başına **tek** hak satırı vardır (tek dönem): çakışma böylece imkânsızdır. Birden çok dönem `btree_gist` ister ve henüz hiçbir extension desteklenmez. Geçmiş audit'tedir; ileri tarihli ikinci dönem gerekirse (faturalama) yeni bir tasarım ve migration gerekir.
-- `validFrom` verilmezse dönem veritabanı saatine göre **şimdi** başlar (değişiklikte de). `limits` her çağrıda yazılır (`{}` = sınır yok).
+- `validFrom` **ilk** hakta verilmezse dönem veritabanı saatine göre **şimdi** başlar; değişiklikte verilmezse kayıtlı başlangıç kalır. `limits` her çağrıda yazılır (`{}` = sınır yok).
 - **Kimin çağırabileceği karar verilmedi** ve hak henüz bir sınır değildir: route yoktur, ama `app_runtime` kendi tenant'ının hakkını yazabilir. Kabul kriteri [platform README](../../packages/platform/README.md) içindedir.
 - İleride purge ve modül bağımlılık planı: tabloları hiçbir iş tablosu göstermez; satırlar modül anahtarıyla bulunur ve sahibi tarafından silinebilir; bağımlılık tablosu `app.module (key)`'e bağlanabilir.

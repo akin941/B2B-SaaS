@@ -11,6 +11,7 @@ export {
 } from './context.ts';
 export { AppError, ErrorBody, ErrorCode, type ErrorParams } from './errors.ts';
 export { MAX_ACTION_KEY_CHARS, MAX_PERMISSION_CHARS } from './limits.ts';
+export { isSameName, MAX_NAME_CHARS, normalizedName } from './names.ts';
 export { ORG_REASONS, type OrgReason } from './org-reasons.ts';
 export {
   defineEvent,

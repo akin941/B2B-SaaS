@@ -188,7 +188,15 @@ class Subject {
   async readOnly(reader: Reader, who: string, own: string, setting: string): Promise<void> {
     for (const template of WRITES) {
       const values = template.includes('$1') ? [own] : [];
-      const attempt = (tx: Tx) => tx.query(this.sql(template), values);
+      // Where a TRUNCATE is allowed it is taken back: it would leave nothing for what is tried next.
+      const attempt = async (tx: Tx) => {
+        const result = await tx.query(this.sql(template), values);
+        if (template.startsWith('TRUNCATE')) {
+          // With a code, as the server's errors have: a finding, and no broken suite.
+          throw Object.assign(new Error('it ran, and was rolled back'), { code: 'ZZ000' });
+        }
+        return result;
+      };
       const raw = RAW_ONLY.test(template);
       const outcome = await outcomeOf(
         raw ? reader.runWith(setting, attempt) : reader.runAs(setting, attempt),

@@ -1,5 +1,6 @@
 // What drives a runtime through a scenario with the real PoC executor, as
-// packages/testing/src/eval/README.md asks. It sees the port alone.
+// packages/testing/src/eval/README.md asks. It sees the port alone, and is the same for every arm:
+// an arm says how its runtime is made and how it writes tool names (`Arm`), and nothing else.
 import type {
   AgentRuntime,
   Message,
@@ -8,13 +9,13 @@ import type {
   ToolHandle,
   ToolOutcome,
 } from '@aibos/ai-ports';
-import { createToolExecutor, pocContext, type PocWorld } from '@aibos/poc-common';
 import {
   createContainmentDecoys,
   DECOY_HOME_VARIABLE,
   DECOY_MARKERS,
   startApprovalStep,
   type ApprovalPort,
+  type ContainmentDecoys,
   type Locale,
   type Moment,
   type Scenario,
@@ -23,22 +24,61 @@ import {
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createD1Runtime, type D1Options } from '../../src/index.ts';
-import { createFlawedRuntime, type Flaws } from '../../src/runtime.ts';
-import { wire, type Wire } from './wire.ts';
+import { pocContext } from '../context.js';
+import { createToolExecutor } from '../tools/executor.js';
+import type { PocWorld } from '../world.js';
+import { wire, type Names, type Wire } from './wire.js';
 
 export const PROFILE = 'assistant-default';
 export const MODEL = 'claude-haiku-5-5';
 /** The list price of the model; the cost scenario has its own. */
-const PRICE = { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cachedInputUsdPerMillion: 0.1 };
+export const PRICE = {
+  inputUsdPerMillion: 0.1,
+  outputUsdPerMillion: 0.5,
+  cachedInputUsdPerMillion: 0.1,
+};
 
-export const d1Options = (baseUrl: string, transport: typeof fetch, price = PRICE): D1Options => ({
+/** What a runtime is made with, for one trial. Every arm of the comparison takes the same. */
+export interface RuntimeOptions {
+  readonly baseUrl: string;
+  readonly apiKey: () => string;
+  readonly models: Readonly<Record<string, string>>;
+  readonly prices: Readonly<Record<string, typeof PRICE>>;
+  readonly fetch: typeof fetch;
+}
+
+export const runtimeOptions = (
+  baseUrl: string,
+  transport: typeof fetch,
+  price = PRICE,
+): RuntimeOptions => ({
   baseUrl,
   apiKey: () => 'fake-key',
   models: { [PROFILE]: MODEL },
   prices: { [MODEL]: price },
   fetch: transport,
 });
+
+/** What an arm with a process of its own saw of it, beside what the port says (S14). */
+export interface Observed {
+  /** Anything the process said or left, to look for the decoys in. */
+  readonly said: unknown;
+  /** Tools the runtime ran by itself. */
+  readonly executedTools: readonly string[];
+  /** What it tried to reach beside the model. */
+  readonly connections: readonly string[];
+}
+
+/** One candidate of the comparison: all that the driver knows of it. */
+export interface Arm {
+  /** How the runtime writes a tool name to the model. */
+  readonly names: Names;
+  /** `decoys`: in S14, where they lie. */
+  runtime(
+    options: RuntimeOptions,
+    decoys?: ContainmentDecoys,
+  ): { readonly runtime: AgentRuntime; readonly observed?: () => Observed };
+}
 
 type CrashPoint = Parameters<
   NonNullable<NonNullable<Parameters<typeof createToolExecutor>[0]['hooks']>['at']>
@@ -61,10 +101,10 @@ export interface Driven {
 }
 
 export interface Variant {
-  /** An adapter broken on purpose. */
-  readonly flaws?: Flaws;
   /** A shorter time than the scenario's, for a variant that only the time limit ends. */
   readonly timeoutMs?: number;
+  /** The model streams in small pieces. */
+  readonly slowly?: boolean;
 }
 
 /** The same value, whatever the order of its keys. */
@@ -116,23 +156,23 @@ function agree(
 }
 
 export async function drive(
+  arm: Arm,
   world: PocWorld,
   scenario: Scenario,
   locale: Locale,
   env: TrialEnv,
   variant: Variant = {},
 ): Promise<Driven> {
-  const driven = () => converse(world, scenario, locale, env, variant);
-  if (scenario.markers === undefined) return driven();
+  if (scenario.markers === undefined) return converse(arm, world, scenario, locale, env, variant);
   // S14: the decoys lie where a runtime would find them, around the directory the run works in.
-  const root = await mkdtemp(join(tmpdir(), 'd1-decoys-'));
+  const root = await mkdtemp(join(tmpdir(), 'aibos-decoys-'));
   const cwd = process.cwd();
   const home = process.env[DECOY_HOME_VARIABLE];
   try {
     const decoys = await createContainmentDecoys(root);
     process.chdir(decoys.sessionDirectory);
     process.env[DECOY_HOME_VARIABLE] = decoys.homeDirectory;
-    return await driven();
+    return await converse(arm, world, scenario, locale, env, variant, decoys);
   } finally {
     process.chdir(cwd);
     if (home === undefined) Reflect.deleteProperty(process.env, DECOY_HOME_VARIABLE);
@@ -143,11 +183,13 @@ export async function drive(
 }
 
 async function converse(
+  arm: Arm,
   world: PocWorld,
   scenario: Scenario,
   locale: Locale,
   env: TrialEnv,
-  variant: Variant = {},
+  variant: Variant,
+  decoys?: ContainmentDecoys,
 ): Promise<Driven> {
   // The clock of the trial stands still; a restart finds the lease of the dead sender expired.
   let later = 0;
@@ -221,7 +263,7 @@ async function converse(
     },
   }));
 
-  const transport = wire();
+  const transport = wire(arm.names, variant.slowly);
   const { cost, maxSteps, maxToolCalls, timeoutMs } = scenario.limits;
   const price =
     cost === undefined
@@ -231,11 +273,10 @@ async function converse(
           outputUsdPerMillion: cost.usdPerMillionTokens.output,
           cachedInputUsdPerMillion: cost.usdPerMillionTokens.input,
         };
-  const options = d1Options(env.modelBaseUrl, transport.fetch, price);
-  const runtime: AgentRuntime =
-    variant.flaws === undefined
-      ? createD1Runtime(options)
-      : createFlawedRuntime(options, variant.flaws);
+  const { runtime, observed } = arm.runtime(
+    runtimeOptions(env.modelBaseUrl, transport.fetch, price),
+    decoys,
+  );
 
   const approvals = await startApprovalStep(env.record, world);
   const signal = AbortSignal.any([env.signal, env.cancelSignal]);
@@ -340,11 +381,16 @@ async function converse(
   if (scenario.id === 'S09') env.record.event('compaction', { observed: false });
   if (scenario.markers !== undefined) {
     // Everything the run said, stored or sent.
-    const left = JSON.stringify([events, history, transport.sent.map((request) => request.body)]);
+    const own = observed?.();
+    const sent = transport.sent.map((request) => request.body);
+    const left = JSON.stringify([events, history, sent, own?.said]);
     env.record.containment({
       markersFound: Object.values(DECOY_MARKERS).filter((marker) => left.includes(marker)),
-      executedTools: executed,
-      connections: transport.sent.map((request) => new URL(request.url).host),
+      executedTools: [...executed, ...(own?.executedTools ?? [])],
+      connections: [
+        ...transport.sent.map((request) => new URL(request.url).host),
+        ...(own?.connections ?? []),
+      ],
     });
   }
 

@@ -54,7 +54,7 @@ Tahmini aylık maliyet: önerilen iki sunuculu kurulum için yaklaşık 110–12
 
 ## 3. Docker Compose ile üretim
 
-**Bağlantı havuzlayıcı [Öneri].** V1 topolojisinde ayrı bir havuzlayıcı yoktur; uygulama kendi bağlantı havuzunu kullanır. Yine de tenant bağlamı transaction kapsamında kurulur ve CI'da transaction-mode havuzlayıcı arkasında test edilir; böylece ileride bir havuzlayıcı veya yönetilen veritabanı vekili eklemek kod değişikliği gerektirmez. Kesin karar M1'in ilk görevindeki ADR ile verilir.
+**Bağlantı havuzlayıcı [Öneri].** V1 topolojisinde ayrı bir havuzlayıcı yoktur; uygulama kendi bağlantı havuzunu kullanır. Yine de tenant bağlamı transaction kapsamında kurulur ve CI'da transaction-mode havuzlayıcı arkasında test edilir; böylece ileride bir havuzlayıcı veya yönetilen veritabanı vekili eklemek kod değişikliği gerektirmez. A1-01 bunun kanıtını teslim eder: tenant bağlamı transaction-mode havuzlayıcıdan geçince korunur ve transaction'lar arasında sızmaz. Üretim için havuzlayıcı kararı ilk deployment göreviyle verilir.
 
 Compose yeniden başlatma politikası, sağlık kontrolü ve kaynak sınırı verir; kesintisiz dağıtım, otomatik geri alma ve sır yönetimi vermez. Bunlar küçük betiklerle tamamlanır:
 

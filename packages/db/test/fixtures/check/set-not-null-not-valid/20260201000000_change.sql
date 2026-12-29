@@ -1,0 +1,1 @@
+ALTER TABLE app.item ADD CONSTRAINT item_note_set NOT NULL note NOT VALID;

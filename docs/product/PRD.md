@@ -83,6 +83,8 @@ Story'ler çekirdeğin nötr adlarını kullanır; pack etiketleri yalnız pack'
 - Bir tenant diğerinin verisine ulaşamaz; iki-tenant testi bunu kanıtlar ve kapı bilerek bozulunca kırmızı olur.
 - CI kapıları, staging'e otomatik deploy ve rollback çalışır.
 
+> **Not (staging ertelendi):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
+
 **A2 Yetki** — Admin olarak rol ve veri kapsamı atamak istiyorum.
 - Rol, isteğe bağlı olarak organizasyon ağacının (tüzel kişi → şube → departman → ekip) bir alt ağacına bağlanır.
 - Aynı ekran iki rolde farklı görünür; "neden görüyor/göremiyor" rol, düğüm, izin, kapsam ve koşulla açıklanır.

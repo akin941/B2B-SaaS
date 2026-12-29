@@ -149,7 +149,7 @@ Model: paylaşılan şema, her tenant tablosunda `tenant_id NOT NULL`, FORCE RLS
 
 ### 4.1 PostgreSQL ayrıntıları ([N05](../research/notes/05-authz-tenancy-supabase.md))
 
-- Roller: `app_owner` (tablo sahibi, yalnız migration); `app_runtime` (`NOSUPERUSER NOBYPASSRLS`, hiçbir tablonun sahibi değil, `TRUNCATE` yok); gerekirse `app_platform` (cross-tenant iş; ayrı pool, ayrı secret, her kullanım audit'li).
+- Roller: `app_owner` (tablo sahibi, yalnız migration); `app_runtime` (`NOSUPERUSER NOBYPASSRLS`, hiçbir tablonun sahibi değil, `TRUNCATE` yok); `app_auth` (yalnız tenant seçilmeden önce: kişi araması ve tek bir kişinin üyelikleri; ayrı pool, ayrı secret, [ADR-0025](../decisions/adr/0025-pre-login-database-role.md)); `app_queue` (yalnız iş kütüphanesi: `pgboss` şeması dışında hiçbir yetkisi yok, handler'lar bu rolle çalışmaz; ayrı pool, `app_runtime`'ınki gibi korunan ayrı secret: ele geçiren işlerdeki kimlikleri okur, kimliği bir işte geçen her tenant'ta her tüketiciyi başlatır ve bütün işleri siler, çünkü worker yalnız doğru olmayan iddiaları reddeder; [packages/events](../../packages/events/README.md)); gerekirse `app_platform` (cross-tenant iş; ayrı pool, ayrı secret, her kullanım audit'li).
 - Her tenant tablosunda `ENABLE` **ve** `FORCE ROW LEVEL SECURITY`; policy'de `USING` ve `WITH CHECK`; ayar yoksa `NULL` → eşleşme yok.
 - Context yalnız transaction kapsamlıdır: `SET LOCAL` veya `set_config(..., true)`. Session düzeyi `SET` yasaktır (pooled connection'da sonraki istemciye taşınır).
 - Tek giriş kapısı `withTenantTx(ctx, fn)`; ham pool export edilmez.
@@ -198,7 +198,11 @@ Realtime/SSE ve bildirimler (öneri): kanal yetkisi sunucuda; iptalde bağlantı
 | T8 | Mutation (kapıyı test eden test) | Bir tabloda RLS kapatılır, bir route guard'ı kaldırılır, redaction devre dışı bırakılır; ilgili suite **kırmızı** olmalı | Suite yeşil kalırsa CI başarısız | Mutation geri alınınca yeşil |
 | T9 | Dış paydaş leak testi (aynı tenant, iki müşteri firma; §3.7) | F1 kullanıcısı her route'ta F2, ilişkili firma ve diğer tenant kimliklerini dener; dosya ve ön imzalı URL dahil | Firma filtresi kaldırılır | F1 kendi belge taleplerini görür ve yükler |
 
+> **Not (2026-12-24, T3):** kimlik path'te veya body'deyse beklenen cevap 404/403'tür. Bir `GET`'in **query** parametresindeki yabancı kimlik (liste filtresi) 200 de alabilir; koşulu, cevabın hiç olmayan bir kimliğin cevabıyla aynı olması ve B'ye ait hiçbir şey taşımamasıdır. Ayrıntı: [sızıntı kapısı README](../../packages/testing/src/leak-gate/README.md#route-kapısı-t3-t6-t8).
+
 Kurallar: fixture'ı olmayan route veya tool CI'ı kırar; yeni tablo export/purge registry'sine eklenmezse CI kırılır; yetki, tenant izolasyonu ve yinelenen işlem eval'lerinde eşik %100 (D-056). Production'da sentetik canary tenant ve periyodik probe (öneri).
+
+> **Not:** export/purge registry'si ve onun CI kontrolü export işiyle birlikte gelir (C6). O zamana kadar katalog sızıntı kapısı (T1) bunu denetlemez.
 
 ## 6. AI'a özgü güvenlik
 
@@ -533,6 +537,8 @@ Kilometre taşı ve artım adları [DELIVERY_ROADMAP](../roadmap/DELIVERY_ROADMA
 
 M1 kapısı: her tablo, API rotası ve AI aracı için iki-tenant testi %100; yetki, izolasyon ve yinelenen işlem eval'leri %100.
 
+> **Not (staging ertelendi):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
+
 ### M2 — İlk satılabilir akış
 
 | Artım | Güvenlik açısından doğru olması gereken |
@@ -588,7 +594,7 @@ Pilot testinde gerçek veri sisteme girmeden önce tamamı doğru olmalıdır. P
 Yalnız hâlâ açık olan noktalar:
 
 1. **Anthropic saklama beyanları:** "varsayılan olarak saklanmaz" ve "30 gün". Sözleşme ve yazılı teyit (Ek B).
-2. **Agent SDK koşulları:** SaaS içinde kendi API anahtarımızla ve OpenRouter üzerinden kullanım; Anthropic yazılı teyidi (N16 §6).
+2. **Agent SDK koşulları:** SaaS içinde müşterinin kendi anahtarıyla ve OpenRouter üzerinden kullanım ([ADR-0027](../decisions/adr/0027-model-access-in-the-offer.md): müşteriye API anahtarı verilmez; kendi Anthropic anahtarımızla sunum yoktur); Anthropic yazılı teyidi (N16 §6).
 3. **Doğrulanmamış davranışlar:** transaction pooler altında `SET LOCAL` (M1); Tunnel arkasında SSE (M1); Agent SDK ile `eu.openrouter.ai` (PoC-1).
 4. **Yüksek riskli alan kapsamı:** hangi action'ların girdiği doğrulanmadı (Ek B).
 5. **Crypto-shredding ve yedekler:** yedekteki sarılı DEK kopyası imhayı geciktirir; O-14 ile çözülmeli.

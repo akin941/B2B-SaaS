@@ -97,8 +97,8 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | external_access | Dış kullanıcının firma bağı (C4) | membership_id, account_id, expires_at | Yalnız o firmanın belge talepleri; süreli ve geri alınabilir |
 | operating_mode | Güvenli kip (D-109, C6) | mode (normal, safe), reason, triggered_by, changed_at | Güvenli kipte ajanlar durur, yazma kapanır, okuma sürer; çıkış yalnız owner işlemidir |
 | usage_record | Kullanım defteri (sahibi Model Gateway) | tenant_id, actor, agent, model, tokens, cost, occurred_at | Yalnız eklemeli |
-| processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id | (consumer, event_id) tekil |
-| app_user | Global kimlik | id, email, status, auth_ref | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
+| processed_event | Tüketici tarafı yineleme koruması | tenant_id, consumer, event_id, processed_at | (tenant_id, consumer, event_id) birincil anahtar; yalnız eklenir |
+| app_user | Global kimlik | id, email, display_name, status, auth_issuer + auth_subject (`auth_ref`, ADR-0014) | Tenant'a ait değil; iş verisi tutmaz. Oturum ve parola tabloları sarmalanan auth kütüphanesinindir (D-026) |
 | membership | Kullanıcının tenant'taki varlığı | tenant_id, user_id, type, home_node_id, status | (tenant, user) tekil; pasifse tüm erişim kapanır |
 | role_assignment | Rolün üyeye atanması | membership_id, role_id, org_node_id (ops.) | Düğüm verilirse rol yalnız o alt ağaçta geçerli |
 | role / grant | İzin seti | role_id, permission_key, scope, condition | permission_key kod kataloğunda olmalı; yalnız allow |
@@ -106,7 +106,7 @@ Kurallar: modül başka modülün tablosuna ya da iç koduna erişmez; yalnız p
 | delegation | "Kullanıcı adına" hak | membership_id, service_identity_id, permission_subset, expires_at | Delegatörün hakkını aşamaz |
 | resource_share | Tekil kayıt paylaşımı | subject, resource_type, resource_id, relation | Tekil paylaşım yalnız ilan edilen kaynak türünde |
 | support_grant | Destek erişimi (D-064) | tenant_id, support_actor, reason, approved_by, expires_at | Süreli, tenant onaylı, audit'li |
-| break_glass_access | Acil durum erişimi (D-064) | tenant_id, actor, reason, approver_1, approver_2, review | Ayrı yol: iki kişi onayı, otomatik tenant bildirimi, sonradan inceleme |
+| break_glass_access | Acil durum erişimi (D-064) | tenant_id, actor, reason, review | Ayrı yol; tek insanlı modelde (D-108) onay, bildirim, süre ve inceleme koşulları: [SECURITY_ARCHITECTURE §9.3](../security/SECURITY_ARCHITECTURE.md#93-destek-erişimi-d-064) |
 | tenant_data_key | Tenant veri anahtarı (D-092) | tenant_id, wrapped_key, key_version, destroyed_at | Sarılı saklanır (envelope encryption); tenant silmede imha; şifre metni biçimi için hazır kütüphane sarmalanır (D-092) |
 | org_node | Organizasyon ağacı düğümü | type, parent_id, name | Sıra: legal_entity → branch → department → team; döngü yok |
 | legal_entity (org_node türü) | Tüzel kişilik | tax_number, country | Sözleşme tarafı olan tenant şirketi; alt ağacın köküdür |
@@ -300,7 +300,7 @@ erDiagram
     uuid tenant_id
     datetime occurred_at
     string actor_type
-    uuid actor_id
+    string actor_id
     uuid on_behalf_of
     string action_key
     string resource_type
@@ -312,6 +312,8 @@ erDiagram
     string prev_hash
   }
 ```
+
+`actor_id` metindir ve veritabanı onu transaction'ın açıldığı aktörden yazar: insan için **membership id** (tenant içinde özne üyedir), ajan için service identity id, sistemin kendi işi için `system:<ad>`. `on_behalf_of` user id'dir ([audit README](../../packages/audit/README.md)). `prev_hash` henüz yoktur (§8).
 
 ### 2.9 Diagram: integration
 
@@ -622,6 +624,11 @@ M1'i bloke etmez; ilgili artımda ADR ile kapanır.
 2. app_user tenant dışı olduğundan giriş öncesi sorgular hangi DB rolüyle yapılır? (A1)
 3. Audit hash zinciri gerekli mi; audit saklama süresinin asgarisi ne (O-15)?
 4. Hangi action'lar sağlayıcının "yüksek riskli alan" tanımına girer (D-053)? (C2)
+5. Giriş öncesi sorgular için rol `app_auth`'tur (soru 2): [ADR-0025](../decisions/adr/0025-pre-login-database-role.md). `[Owner kararı, 2026-12-29]`
+6. `FORCE ROW LEVEL SECURITY` altında data migration'ların ilk backfill'den önce tasarlanması gerekir.
+7. İş kuyruğu tabloları RLS dışındadır. Payload yalnız kimlik taşır ve tenant veritabanında yeniden doğrulanır.
+8. Davet, parola sıfırlama ve e-posta doğrulamanın M1'de görevi yoktur.
+9. Bir tenant'ın her biri organizasyon ağacında kök olan birden çok tüzel kişisi olabilir. Yetkilendirme tek kök varsaymamalıdır.
 
 ## 9. Açık çelişkiler
 

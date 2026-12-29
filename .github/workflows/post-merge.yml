@@ -1,0 +1,194 @@
+# The full suite on what was actually merged, and the only run a push to next or main starts: every
+# check of ci.yml's `gate` runs here too (the structure test holds it to that). Not a required
+# check; see docs/process/CI_GATES.md.
+# Caches, when there are any, are written only here; pull request jobs only read them.
+name: post-merge
+
+on:
+  push:
+    branches: [next, main]
+
+# One group per run: a newer push neither cancels this run nor replaces it in a queue.
+concurrency:
+  group: post-merge-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  static:
+    name: static
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh typecheck lint format boundaries
+      - run: pnpm exec turbo run build --force
+
+  tests:
+    name: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node scripts/ci/run-tests.ts --out dist/test-reports
+      - if: failure()
+        run: |
+          node scripts/ci/select-targets.ts --base "$BASE_SHA" --head "$HEAD_SHA" --out dist/selection.json
+          node scripts/ci/measure-escape.ts --selection dist/selection.json --reports dist/test-reports
+        env:
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # One job per shard of scripts/ci/suite-shards.ts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [db-package, scripts, poc, other-suites]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-tests
+
+  db-leak:
+    name: db-leak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # One job per shard of scripts/ci/leak-shards.ts; a red shard does not cancel the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mutation-1, mutation-2, mutation-3, mutation-4, catalog-and-behaviour]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-leak
+
+  db-check:
+    name: db-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      # The migration check builds from zero and from the commit before this push.
+      DB_CHECK_BASE: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-check
+
+  # The web app in a browser, against the API and a migrated, seeded database. The browser is the
+  # one of the runner image (its version is in the log): nothing is downloaded.
+  browser:
+    name: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      AIBOS_BROWSER_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh --no-gate test:browser
+
+  # All history, the squash commit message included, and what this push replaced.
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh secret-scan
+
+  supply-chain:
+    name: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh dependency-policy sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/sbom/ai-business-os.cdx.json
+          if-no-files-found: error
+
+  # What this push added, from the commit that was there before it.
+  test-tamper:
+    name: test-tamper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test-tamper
+
+  job-times:
+    name: job-times
+    needs:
+      [static, tests, db-tests, db-leak, db-check, browser, secret-scan, supply-chain, test-tamper]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/job-times.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

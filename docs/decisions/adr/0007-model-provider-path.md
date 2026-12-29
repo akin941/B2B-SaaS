@@ -5,6 +5,8 @@
 - Karar veren: owner
 - İlgili: D-043, O-09, D-111, [DECISION_REVIEW](../../architecture/DECISION_REVIEW.md), [RUNTIME_BOUNDARIES](../../ai/RUNTIME_BOUNDARIES.md), [not 16](../../research/notes/16-agent-sdk-openrouter-reassessment.md), [RUNTIME_POC_BUDGET](../../research/RUNTIME_POC_BUDGET.md)
 
+> **Not (2026-12-29):** Agent SDK'nın depoya girmemesi ve müşteriye model erişiminin nasıl sunulacağı [ADR-0027](0027-model-access-in-the-offer.md)'dedir.
+
 ## Bağlam
 
 Fiyatlandırma, marj, veri yerleşimi ve sağlayıcı riski bu yola bağlıdır. OpenRouter §5.1 hizmeti kendi ürünümüze gömmeyi öngörür; §7 model API erişiminin yeniden satışını ve rakip hizmeti yasaklar (hukuki görüş değildir). Owner aboneliğin dışında ödeme yapmayacağı için OpenRouter doğrulaması ertelendi.

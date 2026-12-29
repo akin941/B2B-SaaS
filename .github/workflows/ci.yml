@@ -1,0 +1,398 @@
+# The PR gate. Check names are a contract with branch protection: `gate` (next and main) and
+# `promotion-guard` (main). Pull requests only: a push to a task branch runs branch-push.yml, a
+# push to next or main runs post-merge.yml. See docs/process/CI_GATES.md.
+name: ci
+
+on:
+  pull_request:
+    branches: [next, main]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+# Superseded pull request runs are cancelled. The push branches of this block, of the name of
+# `gate` and of DB_CHECK_BASE are unreachable without a push trigger; they keep one that is added
+# again from cancelling a run or publishing `gate`.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh typecheck
+
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh lint format
+
+  boundaries:
+    name: boundaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh boundaries
+
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # For the selection record only.
+    outputs:
+      failed: ${{ steps.tests.outputs.failed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # The packages' tests; the root self-tests are ci-selftest's.
+      - id: tests
+        run: bash scripts/ci/gate.sh test-packages
+
+  # The root self-tests, one job per shard of scripts/ci/suite-shards.ts.
+  ci-selftest:
+    name: ci-selftest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [scans, gates]
+    env:
+      SELFTEST_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The self-tests run the gates on this repository, which refuse a shallow clone.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: node scripts/ci/suite-shards.ts selftest "$SELFTEST_SHARD"
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh secret-scan
+
+  supply-chain:
+    name: supply-chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh dependency-policy sbom
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: dist/sbom/ai-business-os.cdx.json
+          if-no-files-found: error
+
+  test-tamper:
+    name: test-tamper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh test-tamper
+
+  # The database checks, one job per part of the gate's `db` step, each with a database of its own.
+  # post-merge.yml and nightly.yml run the same jobs (the structure test compares them).
+  db-tests:
+    name: db-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # One job per shard of scripts/ci/suite-shards.ts.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [db-package, scripts, poc, other-suites]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-tests
+
+  db-leak:
+    name: db-leak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    # One job per shard of scripts/ci/leak-shards.ts; a red shard does not cancel the others.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [mutation-1, mutation-2, mutation-3, mutation-4, catalog-and-behaviour]
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      DB_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-leak
+
+  db-check:
+    name: db-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      # The migration check compares with the target branch of a pull request, and after a push to
+      # next or main with the commit that was there before: the branch itself would be the head.
+      DB_CHECK_BASE: ${{ github.event_name == 'push' && (github.ref_name == 'next' || github.ref_name == 'main') && github.event.before || github.base_ref && format('origin/{0}', github.base_ref) || 'origin/next' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh db-check
+
+  # The web app in a browser, against the API and a migrated, seeded database. The browser is the
+  # one of the runner image (its version is in the log): nothing is downloaded.
+  browser:
+    name: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      COMPOSE_PROJECT_NAME: aibos-ci
+      AIBOS_BROWSER_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/db-integration.sh --no-gate test:browser
+
+  # SHADOW: says what a targeted run would have tested. No job reads it, none is skipped on its
+  # advice (the structure test enforces that). It fails only when the script itself errors.
+  select-targets:
+    name: select-targets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/select-targets.ts --ci --out dist/selection.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selection
+          path: dist/selection.json
+          if-no-files-found: error
+
+  # How the shadow selection did in this run, as a small record to add up later. It is not in
+  # gate.needs and no job needs it: no result depends on it.
+  selection-record:
+    name: selection-record
+    needs: [typecheck, lint, boundaries, test, ci-selftest, db-tests, db-leak, db-check]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/selection-record.ts --out dist/selection-record.json
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selection-record
+          path: dist/selection-record.json
+          if-no-files-found: ignore
+
+  gate:
+    # A push run must not publish a check named `gate`: it tests the branch, not the merge
+    # result, and could stand in for the pull request's own check.
+    name: ${{ github.event_name == 'pull_request' && 'gate' || 'gate (push)' }}
+    # On one line: the structure test breaks copies of it to prove a missing job is noticed.
+    # prettier-ignore
+    needs: [typecheck, lint, boundaries, test, ci-selftest, secret-scan, supply-chain, browser, db-tests, db-leak, db-check, test-tamper, select-targets]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: node scripts/ci/aggregate-gate.ts
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+      # A record only: the script never fails, and it runs after the decision.
+      - if: always()
+        run: node scripts/ci/job-times.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  promotion-guard:
+    # Branch protection counts a skipped check as passed, so this job is never skipped, and it
+    # carries the required name only where it really decides: a pull request into main. A green
+    # run elsewhere (a push, a pull request later retargeted to main) cannot satisfy it.
+    name: >-
+      ${{ github.event_name == 'pull_request' && github.base_ref == 'main'
+      && 'promotion-guard' || 'promotion-guard (not applicable)' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: github.event_name == 'pull_request'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      # Into any other branch: only tell the reviewer what is critical. Never blocks. The base
+      # commit's copy of the report runs when there is one.
+      - if: github.event_name == 'pull_request' && github.base_ref != 'main'
+        run: |
+          script=scripts/ci/report-critical.sh
+          base="$(mktemp -d)"
+          if git show "$BASE_SHA:$script" > "$base/report.sh" 2>/dev/null; then
+            script="$base/report.sh"
+          fi
+          bash "$script" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      # The test-tamper check reads sources with TypeScript: the version the base commit names, and
+      # only the archive the base commit's lockfile has the hash of. Nothing of the pull request is
+      # installed or run, which could tamper with the base copy of the guard. A base without an
+      # exact version (the first promotion) takes the head's, and the guard then needs the owner.
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        working-directory: ${{ runner.temp }}
+        run: |
+          version_of() {
+            git -C "$GITHUB_WORKSPACE" show "$1:package.json" 2>/dev/null |
+              node -p 'JSON.parse(require("node:fs").readFileSync(0)).devDependencies?.typescript ?? ""'
+          }
+          exact='^[0-9]+\.[0-9]+\.[0-9]+$'
+          mkdir -p tamper-tools/node_modules/typescript
+          ref="$BASE_SHA"
+          version="$(version_of "$ref" 2>/dev/null)" || version=''
+          if ! [[ "$version" =~ $exact ]]; then
+            ref="$HEAD_SHA"
+            version="$(version_of "$ref")"
+            [[ "$version" =~ $exact ]]
+            touch tamper-tools/typescript-from-head
+          fi
+          expected="$(git -C "$GITHUB_WORKSPACE" show "$ref:pnpm-lock.yaml" |
+            awk -v key="  typescript@$version:" '$0 == key && !found { getline; print; found = 1 }' |
+            grep -oE 'sha512-[A-Za-z0-9+/]+=*')"
+          archive="$(npm pack "typescript@$version" --ignore-scripts --silent)"
+          actual="sha512-$(openssl dgst -sha512 -binary "$archive" | base64 -w0)"
+          if [ "$actual" != "$expected" ]; then
+            echo "typescript $version is not the archive the lockfile has the hash of" >&2
+            exit 1
+          fi
+          tar -xzf "$archive" -C tamper-tools/node_modules/typescript --strip-components=1
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # The runner of the base commit is started from here: a pull request that replaces the
+      # runner in the checkout must still face it. This file itself comes from the pull request.
+      - if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: |
+          listed="$(git ls-tree --name-only "$BASE_SHA" -- scripts/ci/run-promotion-guard.sh)"
+          if [ -n "$listed" ]; then
+            base="$(mktemp -d)"
+            git archive "$BASE_SHA" scripts/ci | tar -x -C "$base"
+            echo '{ "type": "module" }' > "$base/package.json"
+            bash "$base/scripts/ci/run-promotion-guard.sh"
+          fi
+          bash scripts/ci/run-promotion-guard.sh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          EVENT_ACTION: ${{ github.event.action }}
+          EVENT_LABEL: ${{ github.event.label.name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TAMPER_TYPESCRIPT_FROM: ${{ runner.temp }}/tamper-tools

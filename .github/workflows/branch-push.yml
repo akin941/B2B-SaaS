@@ -1,0 +1,39 @@
+# A push to a task branch: only what must not wait for a pull request. The repository is public, so
+# a leaked value is public at the push. Everything else runs in ci.yml on the pull request, and in
+# post-merge.yml after a push to next or main. Not a check of the gate; see docs/process/CI_GATES.md.
+name: branch-push
+
+on:
+  push:
+    branches-ignore: [next, main]
+
+# One group per run: every push is scanned, none is cancelled or replaced in a queue.
+concurrency:
+  group: branch-push-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+
+jobs:
+  secret-scan:
+    # Not the name of the pull request's job: the two show up beside each other on one commit.
+    name: secret-scan (branch push)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BEFORE_SHA: ${{ github.event.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: bash scripts/ci/gate.sh secret-scan

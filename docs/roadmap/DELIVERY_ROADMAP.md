@@ -115,6 +115,8 @@ Aynı dönemde, koddan bağımsız ve insan zamanı gerektiren işler: runtime P
 | A5 Asistan: okuma | Seçilen runtime bağdaştırıcısı, model gateway, tipli sorgu, tablo çıktısı, kullanım defteri | Modüller arası soru yanıtlanır; maliyet defterde görünür | Düşük; PoC-1 sonucu gerekir |
 | A6 Asistan: yazma | `ProposedAction`, üç yazma action'ı (görev oluştur, görev ata, proje durumunu güncelle), audit | Senaryonun tamamı | Düşük |
 
+> **Not (staging ertelendi):** Staging ve deploy/rollback, deployment gerçekten gerekene kadar ertelendi (owner koşulu, D-112). A1 iki-tenant gösterimi yerel Compose ortamında yapılır. Staging'e bağlı A1 kapıları AÇIK kalır ve henüz geçilmedi olarak raporlanır.
+
 Hızın ilk ölçümü A1–A3 sonunda yapılır (§8).
 
 **Kabul kapıları:**

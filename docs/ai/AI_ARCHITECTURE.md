@@ -504,9 +504,11 @@ Hard %100 kapıları: authorization, tenant isolation, duplicate action (D-056);
 
 | Olay | Koşum |
 |---|---|
-| Her PR | Kayıtlı model yanıtlarıyla deterministik suite + küçük canlı smoke |
+| Her PR | Kayıtlı model yanıtları ve sahte modelle deterministik suite; canlı model çağrısı yok |
 | **Model, runtime, prompt veya module manifest değişikliği** | Tam canlı suite, `trials ≥ 5`, eski/yeni yan yana |
 | Gece | Sağlayıcı drift kontrolü |
+
+Canlı model koşumları PR kapısının dışındadır: elle veya gecelik tetiklenir, aylık bütçe içinde kalır (D-111; `CLAUDE.md` kural 8) ve harcamasını kaydeder.
 
 Sonuçlar model ID, prompt hash, tool schema hash ve commit ile saklanır. V1 geliştirmede ve eval'de yalnız sentetik veri kullanılır; pilot şirket platformu V1 sonrasında kendi verisiyle test eder. Gerçek kullanımda görülen hata sentetik veriyle senaryoya çevrilir. promptfoo yalnız model karşılaştırma/red-team aracı olabilir; regresyon kapısı ona bağlanmaz ([N07](../research/notes/07-observability-evals-document-parsing.md) §4.1).
 

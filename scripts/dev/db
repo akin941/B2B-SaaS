@@ -1,0 +1,65 @@
+#!/bin/sh
+# Start, stop, wipe or show the logs of the local database environment: db up|down|reset|logs
+set -eu
+
+root="$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
+
+compose() {
+  docker compose -f "$root/infra/compose/compose.dev.yml" \
+    ${AIBOS_DB_IN_MEMORY:+-f "$root/infra/compose/compose.ci.yml"} "$@"
+}
+
+# Ask Compose which project it would act on, whatever set the name.
+project="$(compose config | sed -n 's/^name: //p')"
+
+if [ -n "${AIBOS_DB_IN_MEMORY:-}" ]; then
+  case "$project" in
+  *-ci) ;;
+  *)
+    echo "refusing AIBOS_DB_IN_MEMORY for project '$project': its data would be lost, only a name ending in -ci may" >&2
+    exit 1
+    ;;
+  esac
+fi
+
+# The health check does not authenticate, and worktrees share a project name but not their
+# passwords. Log in as each application role with this worktree's secret files, over the
+# container's network address: connections to 127.0.0.1 inside it are trusted without a password.
+verify() {
+  for role in app_owner app_runtime app_auth app_queue; do
+    if ! compose exec -T postgres sh -c \
+      'PGPASSWORD="$(cat)" psql -w -h "$(hostname -i)" -U "$1" -d aibos -tAc "SELECT 1" >/dev/null' \
+      sh "$role" <"$root/infra/compose/.secrets/${role}_password"; then
+      echo "db up: cannot log in as $role with the passwords of this worktree." >&2
+      echo "The database volume was made with other ones: run 'pnpm db:reset', then 'pnpm db:up'." >&2
+      exit 1
+    fi
+  done
+}
+
+case "${1:-}" in
+up)
+  "$root/scripts/dev/gen-dev-secrets"
+  compose up --detach --build --wait
+  verify
+  ;;
+down)
+  compose down
+  ;;
+logs)
+  compose logs --no-color
+  ;;
+reset)
+  case "$project" in
+  *-dev | *-ci) compose down --volumes ;;
+  *)
+    echo "refusing to delete the volume of project '$project': the name must end in -dev or -ci" >&2
+    exit 1
+    ;;
+  esac
+  ;;
+*)
+  echo "usage: db up|down|reset|logs" >&2
+  exit 2
+  ;;
+esac

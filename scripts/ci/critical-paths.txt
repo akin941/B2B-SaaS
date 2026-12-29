@@ -1,0 +1,96 @@
+# Critical paths: a change here needs the critical review on `next` and the owner's
+# `owner-approved` label on a promotion to `main`. One glob per line; see classify-critical.ts.
+
+# CI and its gates (this file included)
+.github/**
+scripts/ci/**
+# The database job and the gate's database step start, check and wipe the database with these.
+scripts/dev/**
+
+# The browser suite that `gate` requires: its checks and helpers
+apps/web/e2e/**
+
+# Gate configuration: any of these can switch a check off
+**/vitest.config.*
+**/vitest.workspace.*
+**/vitest.setup.*
+**/vite.config.*
+**/playwright.config.*
+**/eslint.config.*
+**/tsconfig*.json
+**/.prettierrc*
+**/.prettierignore
+**/.gitignore
+# Read by gitleaks if present; the secret scan runs away from them.
+**/.gitleaks.toml
+**/.gitleaksignore
+.node-version
+**/turbo.json
+**/turbo.jsonc
+**/package.json
+.dependency-cruiser.*
+
+# Dependencies and supply chain
+pnpm-lock.yaml
+pnpm-workspace.yaml
+.pnpmfile.*
+patches/**
+**/.npmrc
+.gitmodules
+.gitattributes
+
+# Database
+**/migrations/**
+**/*.sql
+packages/db/**
+
+# The catalog leak gate: its rules, its allowlist, its sample schema and its self-tests
+packages/testing/src/leak-gate/**
+packages/testing/fixtures/migrations/**
+packages/testing/test/leak-gate/**
+packages/testing/vitest.leak.config.ts
+
+# Authorization, identity, tenancy, audit and the shared core
+packages/authz/**
+packages/identity/**
+packages/platform/**
+packages/config/**
+packages/audit/**
+packages/events/**
+packages/organization/**
+packages/registry/**
+# The tenant context: what identifies a tenant and an actor
+packages/contracts/src/context.*
+# What an event may carry, and the envelope a worker acts on
+packages/contracts/src/event.*
+packages/testing/**
+# What a log line may hold; named so that it stays critical if the server's line below changes.
+apps/server/src/logging.ts
+apps/server/**
+# The route leak gate: its suite, its fixtures' runner and its proof; named so that they stay
+# critical if the line above changes.
+apps/server/test/route-*.test.ts
+apps/server/test/support/**
+apps/server/test/*.fixtures.ts
+
+# Product-sensitive: AI and the query path
+packages/ai-core/**
+packages/model-gateway/**
+packages/query/**
+
+# Deployment
+infra/**
+**/Dockerfile*
+**/*.Dockerfile
+**/Containerfile*
+**/.dockerignore
+**/compose*.y*ml
+**/docker-compose*.y*ml
+
+# Binding rules of the process and of agents
+**/CLAUDE.md
+**/AGENTS.md
+.claude/**
+docs/process/DEVELOPMENT_WORKFLOW.md
+docs/process/CI_GATES.md
+docs/decisions/**

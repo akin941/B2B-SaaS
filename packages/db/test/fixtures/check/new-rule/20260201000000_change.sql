@@ -1,0 +1,1 @@
+CREATE RULE item_no_delete AS ON DELETE TO app.item DO INSTEAD NOTHING;

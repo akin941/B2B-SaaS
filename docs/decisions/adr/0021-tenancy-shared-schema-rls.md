@@ -31,9 +31,12 @@ Tenant izolasyonu her bileşende gereklidir. RLS tek başına birincil yetki ola
 - Zorlaşan: unique ve FK'ler `tenant_id` içermelidir; data migration ve yedek rolü ayrıca tasarlanır.
 - Doğrulanacak: pooler altında `SET LOCAL`. Güvenilir değilse session mode veya uygulama içi pool'a dönülür; RLS kapatmak fallback değildir.
 - V1'de ayrı pooler olmaması ve CI'da pooler arkasında test edilmesi [Öneri] durumundadır ([M1_BACKLOG](../../roadmap/M1_BACKLOG.md)).
+- A1-01 kanıtı teslim eder: tenant bağlamı transaction-mode pooler'dan geçince korunur ve transaction'lar arasında sızmaz. Üretim için pooler kararı ilk deployment göreviyle verilir.
 
 ## Uygulama notları
 
 - A1-01: tek giriş kapısı `withTenantTx`; ham pool export edilmez.
+- A1-01 (uygulandı): `set_config` yetkisi `PUBLIC`'ten kaldırıldı; tenant bağlamını yalnız `app_runtime`'ın çağırabildiği, aynı transaction'da ikinci çağrıyı reddeden tek bir `SECURITY DEFINER` fonksiyon (`app.open_tenant_transaction`) kurar. Gerekçe: SQL metnini parametreden çalıştıran yerleşik fonksiyonlarla transaction ortasında tenant değiştirilebiliyordu. Fonksiyon katalog kapısında özetiyle sabitlidir; başka bir bağlam türü (ör. giriş öncesi rol) kendi ayrı fonksiyonunu alır. Ayrıntı: [A1-01 kaydı](../../roadmap/progress/A1-01.md).
+- A1-01 (kanıt): transaction-mode PgBouncer arkasında bağlam transaction'lar ve istemciler arasında sızmadı; session-mode pooler açılışta reddedilir.
 - H-09, H-10: katalog, davranış ve mutation testleri; RLS kapatıldığında kırmızı. Her PR'da tam koşar; geçme oranı %100.
 - M1 kapsamı yalnız M1'in tabloları, rotaları ve AI araçlarıdır.

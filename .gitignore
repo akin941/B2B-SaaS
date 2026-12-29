@@ -1,0 +1,23 @@
+node_modules/
+dist/
+# Anchored: a source folder named coverage or .turbo must not be swallowed.
+/.turbo/
+/coverage/
+/apps/*/.turbo/
+/apps/*/coverage/
+# What a failed browser test leaves behind.
+/apps/*/browser-results/
+/packages/*/.turbo/
+/packages/*/coverage/
+/modules/*/.turbo/
+/modules/*/coverage/
+/poc/*/.turbo/
+/poc/*/coverage/
+# The spend ledger of model calls (packages/testing/src/eval/spend-ledger.ts).
+.spend/
+# No trailing slash: in worktrees this is a symlink.
+.superpowers
+.env*
+!.env.example
+# Generated database passwords (scripts/dev/gen-dev-secrets).
+/infra/compose/.secrets/

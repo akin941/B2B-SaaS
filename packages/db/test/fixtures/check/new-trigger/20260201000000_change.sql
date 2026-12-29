@@ -1,0 +1,2 @@
+CREATE FUNCTION app.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+CREATE TRIGGER item_refuse BEFORE INSERT ON app.item FOR EACH ROW EXECUTE FUNCTION app.refuse();

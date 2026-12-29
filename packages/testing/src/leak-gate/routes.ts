@@ -20,6 +20,8 @@ export interface LeakRoute {
   readonly resourceIds: readonly { readonly in: string; readonly field: string }[];
   /** The request headers its handler reads. */
   readonly headers: readonly string[];
+  /** A route that is no `GET` and only reads: it is judged as one, and may change nothing. */
+  readonly reads?: boolean;
   readonly response: z.ZodType;
 }
 
@@ -60,8 +62,6 @@ export interface RouteFixture<W extends LeakWorld = LeakWorld> {
   readonly ownStatus: number;
   /** The tables, `schema.table`, in which the valid request changes rows of its own tenant. */
   readonly writes: readonly string[];
-  /** A route that is no `GET` and only reads: it is judged as one, and may change nothing. */
-  readonly reads?: boolean;
   /**
    * Why `world.grow()` for the own tenant leaves the answer of this read as it was. Without it, a
    * read whose path names no record must change then: a request that sees nothing proves nothing.
@@ -463,7 +463,7 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
     other: LeakTenant,
   ): Promise<boolean> => {
     const as = `as ${own.key}`;
-    const isRead = route.method === 'GET' || fixture.reads === true;
+    const isRead = route.method === 'GET' || route.reads === true;
     const foreign = othersIds.get(own.key) ?? new Set<string>();
     othersIds.set(own.key, foreign);
     const read = async () => {
@@ -503,7 +503,7 @@ export async function runRouteLeakSuite<W extends LeakWorld>(
       const wrote = [...new Set([...changedTables(before.mine, after.mine), ...touched])].join(
         ', ',
       );
-      if (fixture.reads === true && wrote !== '') {
+      if (route.reads === true && wrote !== '') {
         report(route.id, 'read-wrote', `${what}: a route that only reads changed ${wrote}`);
       }
       return { answer, before, after };

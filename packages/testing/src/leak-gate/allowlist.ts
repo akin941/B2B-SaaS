@@ -138,6 +138,12 @@ export interface AllowlistEntry {
    * tenant (shared.ts), and it does not count as a tenant table.
    */
   person?: string;
+  /**
+   * With `tenant-column` in `exempts`, for a global table that every tenant reads whole, as a list
+   * of codes: `app_runtime` reads the columns it names, the first of which is a key, and no
+   * application role does anything else. The behaviour gate holds it to exactly that (shared.ts).
+   */
+  lookup?: true;
 }
 
 /** One table of a library's schema, reviewed by itself. */
@@ -174,7 +180,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 4;
+export const MIN_TENANT_TABLES: number = 7;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -655,6 +661,82 @@ const AUDIT: readonly AllowlistEntry[] = [
   ...appendOnly('platform_audit_event'),
 ];
 
+/** A list that is the same for every tenant: read by the application, written at deploy. */
+const lookup = (table: string, columns: string, reason: string): AllowlistEntry => ({
+  object: `app.${table}`,
+  lookup: true,
+  exempts: ['tenant-column', 'policy-exact', 'tenant-index', 'tenant-primary-key'],
+  reason,
+  replacement: [
+    {
+      name: 'owner_all',
+      roles: ['app_owner'],
+      command: 'ALL',
+      permissive: true,
+      using: 'true',
+      check: 'true',
+    },
+    {
+      name: 'read_all',
+      roles: ['app_runtime'],
+      command: 'SELECT',
+      permissive: true,
+      using: 'true',
+      check: null,
+    },
+  ],
+  privileges: { app_runtime: [`SELECT(${columns})`], app_auth: [], app_queue: [] },
+});
+
+/** packages/platform and packages/authz: the modules and permissions that exist. No tenant data. */
+const CATALOGUE: readonly AllowlistEntry[] = [
+  lookup(
+    'module',
+    'key,kind,removed_at',
+    'Global: which modules exist and which are core. The catalogue synchronisation writes it, as ' +
+      'app_owner; no tenant does',
+  ),
+  lookup(
+    'permission',
+    'key,module_key,resource,action,effect,scopes,description,removed_at',
+    'Global: which permissions exist, the same for every tenant; written at deploy as app_owner',
+  ),
+  ...[
+    ['module.module_pkey', 'Global table: the key of a module'],
+    ['module.module_key_kind_key', 'Global table: what the keys of the tenant tables refer to'],
+    ['permission.permission_pkey', 'Global table: the key of a permission'],
+  ].map(([key = '', reason = '']): AllowlistEntry => ({
+    object: `app.${key}`,
+    exempts: ['tenant-unique'],
+    reason,
+  })),
+];
+
+/** A tenant table with the tenant policy, listed for its privileges: no row is ever removed. */
+const licence = (table: string, updated: string, reason: string): AllowlistEntry => ({
+  object: `app.${table}`,
+  exempts: ['policy-exact'],
+  reason,
+  replacement: [tenantPolicy('tenant_id')],
+  privileges: {
+    app_runtime: ['SELECT', 'INSERT', `UPDATE(${updated})`],
+    app_auth: [],
+    app_queue: [],
+  },
+});
+const LICENCES: readonly AllowlistEntry[] = [
+  licence(
+    'entitlement',
+    'valid_from,valid_to,limits,version,updated_at',
+    'The tenant policy and no other. Its period and limits change; whose and of which module stays',
+  ),
+  licence(
+    'module_state',
+    'state,version,enabled_at,updated_at',
+    'The tenant policy and no other. A module is switched on and off; the row stays what it is',
+  ),
+];
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
@@ -666,6 +748,8 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   QUEUE_CLOCK,
   ORG_NODE,
   PROCESSED_EVENT,
+  ...CATALOGUE,
+  ...LICENCES,
   ...AUDIT,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),

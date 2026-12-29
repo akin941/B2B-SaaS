@@ -17,6 +17,7 @@ import { parseEnv } from 'node:util';
 import { z } from 'zod';
 import { startApi } from '../../apps/server/src/api.ts';
 import { collectRoutes, routePackages } from '../../apps/server/src/routes.ts';
+import { definePermissions } from '../../packages/authz/src/index.ts';
 import { newId } from '../../packages/contracts/src/index.ts';
 import { publishEvent } from '../../packages/events/src/index.ts';
 import { defineRoute } from '../../packages/registry/src/index.ts';
@@ -152,7 +153,9 @@ function sqlAs(role: 'app_runtime', statement: string): { out: string; error: st
 function assertEmpty(): void {
   const tables = sql(
     `SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
-     WHERE schemaname IN ('app', 'auth') OR (schemaname = 'pgboss' AND tablename = 'job')`,
+     WHERE (schemaname IN ('app', 'auth') OR (schemaname = 'pgboss' AND tablename = 'job'))
+       -- The catalogue of the code: no data of anybody's.
+       AND tablename NOT IN ('module', 'permission')`,
   )
     .split('\n')
     .filter(Boolean);
@@ -324,6 +327,17 @@ const done = (states: readonly string[]) =>
 
 // -------------------------------------------------------------------------------------------------
 
+/** What the route of the demonstration asks for; no module of the product. */
+const DEMO_PERMISSIONS = definePermissions({
+  module: 'demo',
+  entities: [
+    {
+      ...{ resource: 'effect', table: 'app.demo_effect', scopes: ['organization'] },
+      actions: [{ action: 'publish', effect: 'write', description: 'Publish the event' }],
+    },
+  ],
+});
+
 const publishRoute = defineRoute({
   id: 'demo.effect.publish',
   method: 'POST',
@@ -345,6 +359,7 @@ async function demonstrate(): Promise<void> {
   assertEmpty();
   run('packages/db/src/migrate/cli.ts');
   assertEmpty();
+  run('scripts/dev/sync-catalogue.ts');
   run('scripts/dev/seed.ts');
   say('  migration uygulandı; iki sentetik tenant yüklendi (parolalar yazdırılmaz)');
   // In a real module a migration makes the queue of its consumer; the demo ships none.
@@ -364,6 +379,7 @@ async function demonstrate(): Promise<void> {
       // The demonstration prints its own lines; the server's log is not part of it.
       log: () => undefined,
       routes: (dependencies) => [...collectRoutes(routePackages(dependencies)), publishRoute],
+      testPermissions: [DEMO_PERMISSIONS],
       ports: () => ({
         policy: {
           assertServes: () => undefined,

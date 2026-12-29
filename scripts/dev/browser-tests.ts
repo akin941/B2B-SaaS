@@ -68,6 +68,7 @@ async function main(): Promise<number> {
   console.log(`browser-tests: ${browser}`);
   must(browser, ['--version']);
   must('pnpm', ['run', 'db:migrate']);
+  must('pnpm', ['run', 'db:sync-catalogue']);
   // A database that was seeded before is used as it is: its passwords are in the file.
   if (run('pnpm', ['run', 'db:seed']) !== 0 && !existsSync(join(secrets, 'fixture-users.json'))) {
     throw new Error('the database could not be seeded and there are no passwords');

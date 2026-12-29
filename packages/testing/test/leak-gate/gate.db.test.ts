@@ -40,6 +40,8 @@ const TABLES = [
   { name: 'app.org_node', tenantColumn: 'tenant_id', auth: [] },
   { name: EVENTS, tenantColumn: 'tenant_id', auth: [] },
   { name: 'app.processed_event', tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.entitlement', tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.module_state', tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -1090,6 +1092,8 @@ const RED: Red[] = [
             ALTER TABLE app.org_node DROP CONSTRAINT org_node_tenant_fkey;
             ALTER TABLE app.processed_event DROP CONSTRAINT processed_event_tenant_fkey;
             ALTER TABLE ${EVENTS} DROP CONSTRAINT audit_event_tenant_fkey;
+            ALTER TABLE app.entitlement DROP CONSTRAINT entitlement_tenant_fkey;
+            ALTER TABLE app.module_state DROP CONSTRAINT module_state_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
     expected: only('tenant-column', TENANTS),
@@ -1162,6 +1166,8 @@ describe('the schema', () => {
     expect(globalTables.map(({ schema, name }) => `${schema}.${name}`).sort()).toEqual(
       [
         USERS,
+        'app.module',
+        'app.permission',
         'migrations.file_hash',
         'migrations.kysely_migration',
         'migrations.kysely_migration_lock',

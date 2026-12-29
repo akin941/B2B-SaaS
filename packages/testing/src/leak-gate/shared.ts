@@ -188,7 +188,15 @@ class Subject {
   async readOnly(reader: Reader, who: string, own: string, setting: string): Promise<void> {
     for (const template of WRITES) {
       const values = template.includes('$1') ? [own] : [];
-      const attempt = (tx: Tx) => tx.query(this.sql(template), values);
+      // Where a TRUNCATE is allowed it is taken back: it would leave nothing for what is tried next.
+      const attempt = async (tx: Tx) => {
+        const result = await tx.query(this.sql(template), values);
+        if (template.startsWith('TRUNCATE')) {
+          // With a code, as the server's errors have: a finding, and no broken suite.
+          throw Object.assign(new Error('it ran, and was rolled back'), { code: 'ZZ000' });
+        }
+        return result;
+      };
       const raw = RAW_ONLY.test(template);
       const outcome = await outcomeOf(
         raw ? reader.runWith(setting, attempt) : reader.runAs(setting, attempt),
@@ -377,13 +385,48 @@ async function runAppendOnly(options: SharedOptions): Promise<BehaviourResult> {
 }
 
 /**
+ * A list that is the same for everyone: every tenant, and a session that names none, reads every
+ * row; no application role writes or locks one, and `app_auth` reads none either.
+ */
+async function tryLookup(
+  subject: Subject,
+  { runtime, person, owner }: SharedOptions,
+): Promise<void> {
+  const [a, b] = pair();
+  let all: string[] = [];
+  await owner(a, async (tx) => {
+    const result = await tx.query(subject.sql('SELECT $key::text AS key FROM $table'));
+    all = result.rows.map((row) => String(row['key']));
+    return result;
+  });
+  const [first = ''] = all;
+  if (all.length === 0) {
+    subject.add('no row: nothing is shown about who reads them', 'own-visible');
+    return;
+  }
+  // A few by key are enough: the whole list is compared each time.
+  const some = all.slice(0, 2);
+  for (const tenant of [a, b]) {
+    await subject.sees('a tenant', (work) => runtime.runAs(tenant, work), all, some);
+    await subject.readOnly(runtime, 'a tenant', first, tenant);
+  }
+  if (subject.isBlind) return;
+  await subject.sees('no reader', (work) => runtime.runWith(null, work), all, some);
+  await subject.readOnly(person, 'app_auth', first, a);
+  const read = 'SELECT $key FROM $table';
+  const outcome = await outcomeOf(person.runWith(null, (tx) => tx.query(subject.sql(read))));
+  subject.judge('app_auth', read, outcome, 'denied');
+}
+
+/**
  * The global tables: `app_runtime` sees the share of its tenant and writes nothing, `app_auth` sees
  * every row and removes none, `app_owner` is held back by `FORCE`. One that no role may use, as the
  * migration journal, is only shown to be refused; one that `app_auth` only adds to, as the platform
  * audit, is shown to take its rows and give none back.
  */
 export async function runGlobalBehaviour(options: SharedOptions): Promise<BehaviourResult> {
-  const { globals, runtime, person, owner, only } = options;
+  const { runtime, person, owner, only } = options;
+  const globals = options.globals.filter(({ lookup }) => !lookup);
   const used = ({ privileges }: GlobalTableRef) =>
     privileges.app_runtime.length > 0 || privileges.app_auth.length > 0;
   const result = await eachShared(
@@ -423,6 +466,15 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
       subject.judge('app_owner', text, forced, 0);
     },
   );
+  for (const ref of options.globals.filter(({ lookup }) => lookup)) {
+    const name = tableName(ref);
+    if (only !== undefined && only !== name) continue;
+    const column = /^SELECT\(([a-z_]+)/.exec(ref.privileges.app_runtime[0] ?? '')?.[1] ?? '';
+    const subject = new Subject(ref, column, 'global-access');
+    await tryLookup(subject, options);
+    result.findings.push(...subject.findings);
+    result.checked.push(name);
+  }
   const added = await runAppendOnly(options);
   result.findings.push(...added.findings);
   result.checked.push(...added.checked);

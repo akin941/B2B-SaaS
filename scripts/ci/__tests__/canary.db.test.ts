@@ -38,8 +38,10 @@ beforeAll(async () => {
     ...{ DB_HOST: host, DB_PORT: String(port), DB_NAME: scratch.name },
     DB_OWNER_PASSWORD_FILE: resolve(root, 'infra/compose/.secrets/app_owner_password'),
   };
-  const migrate = spawn(process.execPath, [main, 'migrate'], { env, stdio: 'ignore' });
-  expect(await new Promise((done) => migrate.on('close', done))).toBe(0);
+  for (const mode of ['migrate', 'sync-catalogue']) {
+    const step = spawn(process.execPath, [main, mode], { env, stdio: 'ignore' });
+    expect(await new Promise((done) => step.on('close', done))).toBe(0);
+  }
   const superuser = await scratch.connect('superuser');
   await superuser.query(
     `INSERT INTO app.tenant (id, slug, name, locale, base_currency)

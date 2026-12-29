@@ -44,6 +44,8 @@ defineRoute({
 | `headers: ['if-match']` | `headers['if-match']` | küçük harfle, adıyla. Reddedilenler: `cookie` (`cookies` olmadan), `authorization`, yönlendirme başlıkları (`x-forwarded-*`, `forwarded`, …), tenant, aktör veya kullanıcı adı taşıyanlar |
 | `clientAddress: true` | `clientAddress` | güvenilen proxy'lerin ardından çözülmüş adres; istemcinin yazdığı `X-Forwarded-For` değil |
 
+**`reads: true`**: `GET` olmayan ama yalnız okuyan `tenant` route'u (arama). Okuma izni alır (yoksa sunucu başlamaz) ve route sızıntı kapısı onu okuma gibi yargılar: herhangi bir yazma ihlaldir. İzin adları [katalogdadır](../../docs/security/PERMISSION_CATALOGUE.md).
+
 **`endsSession: { reason }`**: oturumun dakikalık istek sınırından tek muafiyet. Yalnız `access: session` ve `cookies: ['session']` taşıyan `DELETE` route'unda ve gerekçesiyle kabul edilir; `pnpm routes:list` gösterir. Cookie bildirmek kendi başına muafiyet vermez.
 
 ## Handler kuralları

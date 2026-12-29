@@ -2,6 +2,8 @@
 
 Atılacak kod. `createARuntime(options)` bir `AgentRuntime` döndürür. Döngü, SDK'nın ayrı bir süreçte çalışan programındadır; bağdaştırıcı onu `AgentRuntime` olaylarına çevirir. SDK açık kaynak değildir ve depoda **yoktur** ([ADR-0027](../../docs/decisions/adr/0027-model-access-in-the-offer.md)): ayrıca kurulur, depoda yalnız ona bağlanan kendi kodumuz durur.
 
+**Sonuçların adı:** bu kolun sonuçları "bizim aracımızın arkasındaki SDK döngüsü"nündür, "Claude Agent SDK"nın değil. Modele giden metni biz yazarız; ölçülen, döngünün kendisidir (ne zaman sorar, ne zaman araç çağırır, yeniden deneme, açılış süresi, bellek). Aynı ad raporlarda da kullanılır.
+
 ## Çalıştırma
 
 ```sh
@@ -17,7 +19,7 @@ AIBOS_AGENT_SDK_DIR=<dizin> pnpm poc:a                               # senaryola
 | Dosya                     | İş                                                                                                       |
 | ------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `bin/confine.sh`          | Programı çekirdeğin kısıtlarıyla başlatır                                                                |
-| `src/relay.ts`            | Programın dışarıya tek yolu: anahtarı tutar, aynı anda tek istek alır, modelin yanıtını okur             |
+| `src/relay.ts`            | Programın IP ağına tek yolu: anahtarı tutar, aynı anda tek istek alır, modelin yanıtını okur             |
 | `src/conversation.ts`     | Modele ne söylendiğinin kendi kaydımız: programın isteği onunla karşılaştırılır, giden gövde ondan yazılır |
 | `src/session.ts`          | Koşunun dizini, ortam değişkenleri, geçmişin yazılması, süreçlerin sonlandırılması                       |
 | `src/runtime.ts`          | Olaylar, sınırlar, araç çağrıları                                                                        |
@@ -27,7 +29,7 @@ AIBOS_AGENT_SDK_DIR=<dizin> pnpm poc:a                               # senaryola
 
 | Ne                                                                                          | Zorlayan                                               |
 | ------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| IP ağı yok; tek çıkış aracının soketi                                                       | Çekirdek                                               |
+| IP ağında tek çıkış aracının soketi (sanal makine soketleri açık: açık kalanlar, 2) | Çekirdek |
 | Bu makinenin dosyaları görünmez; yalnız `/session` yazılabilir, bellektedir, en çok 64 MB   | Çekirdek                                               |
 | Aygıtlar salt okunur bağlıdır: kipleri de değiştirilemez                                    | Çekirdek                                               |
 | Dışarıdaki hiçbir sürece sinyal gitmez; koşudan sonra süreç kalmaz, başlatan ölürse de      | Çekirdek ve bağdaştırıcı                               |
@@ -48,14 +50,16 @@ Yerleşik araçların hepsi açık ve izinliyken de yetkisiz çağrıyı ToolExe
 
 **Bu kol deneme dışında çalışmadan önce kapatılmalıdır:**
 
-1. **Çekirdek anahtarları** (`keyctl`): programın oturum anahtarlığı bizimkiyle ve öteki koşularınkiyle ortaktır; iki koşu arasında kanal olur.
-2. **AF_VSOCK**: ağ ad alanı sanal makine soketlerini ayırmaz; program böyle bir soket açabilir ve dinleyebilir.
+1. **Çekirdek anahtarları** (`keyctl`): program, kendisini başlatan sürecin anahtarlarını **okuyabilir**; oraya koyduğu, koşudan sonra da kalır ve öteki koşularca okunur. Gerçek API anahtarı hiçbir zaman çekirdek anahtarlığında tutulmaz.
+2. **AF_VSOCK**: ağ ad alanı sanal makine soketlerini ayırmaz. Program böyle bir soket açabilir, dinleyebilir ve **bağlanmayı deneyebilir**; sanal makinede bu, ana makineye bir yol olabilir. Denenmedi.
 
    İkisi de bir sistem çağrısı süzgeci (seccomp) ister. Kurulu util-linux (2.39) bunu yapamaz; yeni bağımlılık ya da elle yazılmış ikili süzgeç eklenmedi.
 3. **Ayrıcalıksız kullanıcı:** program içeride yetkisizdir, ama çekirdekteki kimliği başlatanınkidir. Sunucu root olmamalı, program kendi kullanıcısıyla koşmalıdır.
 4. SDK'nın kütüphane yarısı bizim sürecimizde, bütün yetkilerimizle ve ortam değişkenlerimizle çalışır; hiçbir kısıt onu kapsamaz. Programın çıktısını sınırsız okuyan da odur.
 
 Ayrıca: bellek, işlemci ve süreç sayısı sınırlanmaz (P-07). Çıkış, belgelenmiş listede olmayan bir ortam değişkenine dayanır. Başlatan süreç başlangıçta çökerse o ana kadarki konuşma geçici dizinde kalabilir; program başladıktan sonra silinir. Yan kanallar ve çekirdek açıkları kapsam dışıdır.
+
+Üç seyrek girdi bu kolu hatayla bitirir, D1'i bitirmez (P-07): metinde yarım kalmış bir vekil çift (surrogate), boş talimat, saklı konuşmada zaten bulunan bir çağrı kimliği.
 
 ## SDK'nın eklediği, bizim geçirdiğimiz metin (D1'den farkı)
 
@@ -72,7 +76,8 @@ Hiçbiri burada alıntılanmaz; kod onları özetleriyle (hash) tanır, yerleri 
 - **Sonuçlar:** SDK, reddettiği çağrıda modele kendi sözüyle döner; belge ve uzun sonuçta dosya yolu söyler. Model bizim sonucumuzu alır (yoksa S14 kalır).
 - **Geçmiş:** SDK başka bir yerin konuşma kaydını almaz. Kayıt, belgelenmemiş iç oturum biçiminde yazılır ve oradan sürdürülür.
 - **Araç zamanı:** SDK aracı yanıt bitmeden çalıştırır; bağdaştırıcı bekletir. Kopan yanıtın aracı hiç çalışmaz.
-- **Sınırlar:** adım, çağrı ve maliyet sınırı bizdedir. Maliyet ayrılırken belgelerin boyu sayılmaz. SDK'nın bütçesi kendi fiyat listesini kullanır ve kullanılmaz.
+- **Sınırlar:** adım, çağrı ve maliyet sınırı bizdedir. Ayrılan maliyet bir kestirimdir: belgeler sayılmaz, token başına dört karakter Türkçe için iyimserdir. Gönderilip yanıtsız kalan istek adım sayılır ve ayrılanı tutar. SDK'nın bütçesi kendi fiyat listesini kullanır ve kullanılmaz.
+- **Biten cevap:** cevap boşsa ya da redse SDK kendi notuyla yeniden sorar; koşu modelin cevabının dediği gibi biter, ikinci istek gönderilmez (`ODD_ANSWERS`, iki kol için aynı).
 - **Yapılandırılmış cevap** modelin çağrısından alınır, SDK'nın bildirdiğinden değil.
 
 ## Kapatılan, denenmeyen

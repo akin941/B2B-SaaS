@@ -607,6 +607,8 @@ describe('test-tamper: what needs the owner', () => {
     'vitest.config.ts',
     'vitest.setup.ts',
     'packages/db/vitest.db.config.ts',
+    'poc/runtime-a/vitest.trial.config.ts',
+    'scripts/ci/import-stand-ins.ts',
     'eslint.config.js',
     'tsconfig.base.json',
     '.gitignore',

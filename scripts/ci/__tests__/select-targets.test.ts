@@ -132,7 +132,8 @@ describe('full-suite rules', () => {
   ];
 
   it('covers every rule id', () => {
-    const covered = new Set([...table.map(([rule]) => rule), 'label', 'symlink', 'submodule']);
+    const own = ['label', 'symlink', 'submodule', 'base-without-packages'];
+    const covered = new Set([...table.map(([rule]) => rule), ...own]);
     expect([...covered].sort()).toEqual([...RULE_IDS].sort());
   });
 
@@ -305,6 +306,106 @@ describe('failing closed', () => {
     const broken = change({ 'modules/work/package.json': content });
     const result = cli(['--base', BASE, '--head', broken]);
     expect(result.status).toBe(2);
+    expect(result.stderr).toContain(message);
+    // The same on the base side.
+    const repaired = change({ 'modules/work/package.json': manifest('work') }, broken);
+    const behind = cli(['--base', broken, '--head', repaired]);
+    expect(behind.status).toBe(2);
+    expect(behind.stderr).toContain(message);
+  });
+});
+
+/** The first promotion: the release branch still holds only what was there before the workspace. */
+describe('a base without any workspace package', () => {
+  const own = repository();
+  afterAll(own.remove);
+  const before = own.commit({ 'README.md': 'x\n', 'package.json': manifest('root') }, 'documents');
+  const head = own.commit(WORKSPACE, 'workspace');
+
+  function on(args: string[], env: Record<string, string> = {}) {
+    return run(process.execPath, [join(ci, 'select-targets.ts'), ...args], {
+      cwd: own.dir,
+      env: { ...NEUTRAL, GITHUB_STEP_SUMMARY: '', ...env },
+    });
+  }
+
+  /** A commit on `from` that changes exactly this. */
+  function commitOn(from: string, files: Record<string, string | null>): string {
+    own.git('checkout', '--quiet', '--force', '--detach', from);
+    return own.commit(files);
+  }
+
+  function full(result: ReturnType<typeof on>): void {
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const json = JSON.parse(result.stdout) as Selection;
+    expect(json.mode).toBe('full');
+    expect(json.reasons).toContainEqual({ path: '', rule: 'base-without-packages' });
+    expect(json.changedPackages).toEqual(ALL);
+    expect(json.selectedPackages).toEqual(ALL);
+  }
+
+  it('selects everything for the pull request, and says why', () => {
+    full(
+      on(['--ci'], {
+        GITHUB_EVENT_NAME: 'pull_request',
+        BASE_SHA: before,
+        HEAD_SHA: head,
+        PR_LABELS: '[]',
+      }),
+    );
+  });
+
+  it('selects everything for the push of the merge commit', () => {
+    const tree = `${head}^{tree}`;
+    const merge = own.git('commit-tree', tree, '-p', before, '-p', head, '-m', 'merge');
+    full(on(['--base', before, '--head', merge]));
+  });
+
+  it('is not said of a base that has one', () => {
+    const next = commitOn(head, { 'modules/work/src/x.ts': x });
+    const result = on(['--base', head, '--head', next]);
+    expect(result.status, result.stderr).toBe(0);
+    expect((JSON.parse(result.stdout) as Selection).reasons).toEqual([]);
+  });
+
+  const work = 'modules/work/package.json';
+  it.each<[string, () => [string, string], string]>([
+    [
+      'a head without packages either',
+      () => [before, commitOn(before, { 'a.md': x })],
+      'no workspace package',
+    ],
+    [
+      'an unreadable package list at the head',
+      () => [before, commitOn(head, { [work]: '{' })],
+      'not valid JSON',
+    ],
+    [
+      'a package list that is no object',
+      () => [before, commitOn(head, { [work]: '[]' })],
+      'not an object',
+    ],
+    [
+      'two packages of one name',
+      () => [before, commitOn(head, { [work]: manifest('crm') })],
+      'missing or not unique',
+    ],
+    [
+      'an unreadable root manifest at the base',
+      () => {
+        const broken = commitOn(before, { 'package.json': '{' });
+        return [broken, commitOn(broken, WORKSPACE)];
+      },
+      'not valid JSON',
+    ],
+    ['an unknown base', () => ['nope', head], 'no such commit'],
+    ['an unknown head', () => [before, 'nope'], 'no such commit'],
+  ])('%s is still an error', (_, ends, message) => {
+    const [base, tip] = ends();
+    const result = on(['--base', base, '--head', tip]);
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
     expect(result.stderr).toContain(message);
   });
 });

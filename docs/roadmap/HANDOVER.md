@@ -1,14 +1,16 @@
-# Devir belgesi — mola noktası
+# Devir belgesi
 
-Durum: 2026-12-24. Owner'ın isteğiyle: süren işler bitirildi, yeni iş başlatılmadı. Çalışma owner "devam et" dediğinde aynı düzenle sürer.
+Durum: 2026-12-29. Owner'ın "devam et" demesiyle çalışma aynı düzenle sürüyor; A2 başladı.
 
 Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindir. Görev tanımları [M1_BACKLOG](M1_BACKLOG.md)'dadır, biten işlerin kaydı [progress/](progress/README.md) altındadır; burada yalnız başka yerde yazmayanlar durur. Bir madde yerine getirilince buradan silinir.
 
 ## Neredeyiz
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
-- `next` yeşildir ve son durumu taşır; açık görev dalı yoktur. `main` Phase 0'dadır; A1 için terfi PR'ı **açılmadı**, owner kararını bekler.
-- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04 taslağı [aşağıda](#owner-kararları); P-06 lisans kararını bekler. Ürün API harcaması 0.
+- `main` = A1: owner 2026-12-29'da onayladı; etiketi ve birleştirmeyi onun talimatıyla koordinatör yaptı (PR #42, yalnız o commit için). Sonraki terfi yine onay ister ve merge commit ile birleşir.
+- **Süren görevler:** A2-01 (izin kataloğu), P-06 (Agent SDK kolu).
+- `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
+- Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; P-06 sürüyor (SDK depoya eklenmeden, ADR-0027). Ürün API harcaması 0.
 
 ## Çalışma düzeni
 
@@ -23,18 +25,14 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 ## Owner kararları
 
-Artım sonunda tek seferde, şıklı sorularla sorulacak:
+2026-12-29'da karara bağlananlar: PoC-1'in ana eşikleri, ADR-0025, ADR-0026, ADR-0027 (model erişimi), yalnız `isbot` için lisans izni, acil güvenlik düzeltmesinin her seferinde owner'a sorulması. Kalanlar:
 
 | Konu | Öneri |
 |---|---|
-| A1'in `main`'e terfisi (`promotion-guard`'ın ilk canlı denemesi; kapı dosyası bulguları dahil) | Kanıt paketiyle onayla |
 | Dal koruması, sır tarama ve push koruması, birleşen dalların otomatik silinmesi, varsayılan dalın `main` olması ve eski dalın silinmesi | Aç |
+| PoC-1'in kalan değerleri, N ve karar kuralının ayrıntıları ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-07'den önce onayla |
 | İkinci GitHub kimliği | Değerlendir |
-| ADR-0025 (giriş öncesi rol; üç `SECURITY DEFINER` işlevi notuyla) ve ADR-0026 (giriş kütüphanesi) | Kabul et |
-| PoC-1 eşikleri (P-04): [POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md) | Onayla ya da değiştir |
-| İkinci adayın lisansı: Claude Agent SDK açık kaynak değildir ("All rights reserved"); lisans kuralımız reddeder. P-06 buna bağlıdır | Yalnız denemeye özel, ürüne girmeyen istisna |
-| `isbot` (Unlicense): TanStack Router'ın bugünkü sürümleri getirir; 1.121.34'te (Haziran 2025) kalındı | Unlicense'a izin ver ya da kütüphaneyi değiştir |
-| 3 günlük bağımlılık bekleme kuralına acil güvenlik düzeltmesi istisnası: kim verir, nasıl kaydedilir | Karar gerekli |
+| Üçüncü `SECURITY DEFINER` işlevi (ADR-0025'teki not) | Bilgi olarak göster |
 | Ücretli PoC öncesi: ayrı Anthropic workspace'i, anahtar, 60 USD sınır; harcama defterinin tek ortak yeri | P-08'den önce |
 | Denetim kayıtlarının saklama süresi; kaydı olan tenant'ın silinmesi; değişiklik alanlarındaki kişisel verinin silinmesi | Gerçek veriden önce |
 | Tenancy paketinin dış incelemesi | Gerçek veriden önce |
@@ -43,9 +41,9 @@ Artım sonunda tek seferde, şıklı sorularla sorulacak:
 
 ## Sıradaki işler
 
-1. Owner kararları ve A1 terfisi.
+1. Depo ayarları (owner).
 2. A2: A2-01 → A2-02 → A2-03; A2-06 A2-02'den sonra paralel.
-3. P-04 onayı → P-06 → P-07 → (anahtar ve sınır) P-08 → P-09.
+3. P-06 → P-07 → (anahtar ve sınır) P-08 → P-09.
 4. Gerçek veriden veya ilk ortak sunucudan önce: **H-13** açılışta tam katalog karşılaştırması; **A1-03b** giriş öncesi rolün ikiye ayrılması ve oturumun sahibine bağlanması.
 5. A3 sonunda ilk üç artımın hız, CI, ajan ve insan müdahalesi raporu.
 
@@ -56,7 +54,7 @@ Artım sonunda tek seferde, şıklı sorularla sorulacak:
 | A2-01…03 | `createMembership`, `provisionTenant`, `linkIdentity`, `setUserStatus` izin denetlemez. Atanan kişinin görünürlüğü ve atama izni ayrı kararlardır. `getSubtreeIds` için `[]` "erişim yok"tur; karar ve kullanım aynı transaction'dadır. Ağaç değişikliği için tenant başına bekleme sınırı (60 bekleyen istek başka bir tenant'ın okumasını 10 s geciktirdi). Geçici politika silinir; `demo-a1.ts` ve `route-leaks.db.test.ts` başlığı güncellenir. Rol ataması `(tenant_id, node_id)` bileşik anahtarıyla |
 | Üye yönetimi, davetler | `homeNodeId` eklenince `membership_home_node_active_fkey` → `org.home_node_archived`. Davet onaylıdır ve adresin kayıtlı olup olmadığını söylemez. Üye listesi `membership`'ten başlar (kişi tablosu taraması 20 bin kişide 3,9 s). Route fixture'ı hiçbir tenant'ta olmayan birini davet eder; global `app_user` yazması kapıca görülmez, kendi testini ister |
 | Yazan ilk ekran | Her değişiklik hangi tenant için yapıldığını taşır; uyuşmazlıkta reddedilir (eski sekme) |
-| `apps/web`'in sıradaki değişikliği | `test-tamper` deseni `*.spec.*` adlı yardımcıları atlar. `selectTenant` zaten açık tenant'la çağrılırsa sayfa yüklemede kalır (bugün ulaşılamaz). 360 px + %200 metinde üst çubuk |
+| `apps/web`'in sıradaki değişikliği | Kullanıcı menüsü düğmesinin görünen metni erişilebilir adında geçmeli; kalıcı axe denetimi. `test-tamper` deseni `*.spec.*` adlı yardımcıları atlar. `selectTenant` zaten açık tenant'la çağrılırsa sayfa yüklemede kalır (bugün ulaşılamaz). 360 px + %200 metinde üst çubuk |
 | A3-01, A3-02 | İstek başına tek transaction; 503 yeniden denenebilir olmalı; para ve büyük sayı metin olarak; metinlerde uzunluk sınırı. Her isteğe bağlı alan bir fixture isteğinde geçer. Yeni tenant tablosu: izin listesinde tam yetki, `grow()`'da satır, kaynağı olmayan FK eylemi yok |
 | A3-05 | "Bu vergi numarası kayıtlı" uyarısı başka tenant hakkında bir şey söylemez: kendi testi. Sayı döndüren ilk `POST`'un sayısı da kapıca görülmez |
 | A4 | Cevabın saydığı her durumdan (ör. gecikmiş görev) `grow()` bir satır ekler |
@@ -67,5 +65,5 @@ Artım sonunda tek seferde, şıklı sorularla sorulacak:
 | P-08 | Kesilen cevap ayrılan tavan kadar sayılır; koşumdan önce `assertBudget` |
 | `packages/db`'nin sıradaki değişikliği | Kurulum betiği koşmamış veritabanında açılış iletisi `database.sql`'i adıyla söylemeli (`schema-missing` → `curedByBootstrap`). `tenant-lock.db.test.ts`'te etkisiz bir koşul; `bool` ve `uuid` durumları bir şey kanıtlamıyor. "Durdurma henüz bitmedi" testleri `stop` içinden bir işaret ister |
 | H-13 | Açılıştaki `session-isolation` denetimi yüklü makinede bir kez gereksiz yere reddetti: sıklığı ve nedeni ölçülür |
-| CI | `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
+| CI | Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
 | Deployment | İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |

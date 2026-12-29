@@ -278,3 +278,76 @@ test('a focused notice that the window clears leaves the focus at the heading', 
   await expect(notice(page)).toHaveCount(0);
   await expect(heading(page)).toBeFocused();
 });
+
+test('the links of the error summary show the field and leave no history entry', async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 360, height: 240 });
+  // Something of the same origin to go back to.
+  await page.goto('/config.json');
+  await page.goto('/sign-in');
+  const email = page.getByLabel(t('signIn.email'), { exact: true });
+  const password = page.getByLabel(t('signIn.password'), { exact: true });
+  const link = (name: string) => page.getByRole('link', { name, exact: true });
+  await operate(page, button(page, t('signIn.submit')));
+  await expect(notice(page)).toBeFocused();
+  const entries = await page.evaluate(() => history.length);
+
+  for (const [name, field] of [
+    [t('signIn.passwordMissing'), password],
+    [t('signIn.emailMissing'), email],
+  ] as const) {
+    await link(name).focus();
+    await page.keyboard.press('Enter');
+    await expect(field).toBeFocused();
+    await expect(field).toBeInViewport({ ratio: 0.9 });
+  }
+  await expect(page).toHaveURL('/sign-in');
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+
+  // With a modifier key the link is still a link, and this page stays as it was.
+  const opened = context.waitForEvent('page');
+  await link(t('signIn.passwordMissing')).click({ modifiers: ['ControlOrMeta'] });
+  await (await opened).close();
+  await expect(page).toHaveURL('/sign-in');
+  expect(await page.evaluate(() => history.length)).toBe(entries);
+
+  // One Back leaves the page.
+  await email.focus();
+  await page.keyboard.press('Tab');
+  await page.goBack();
+  await expect(page).toHaveURL('/config.json');
+});
+
+test('a followed link starts at the top, and Back returns to where the page was', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 });
+  await page.goto('/no/such/page');
+  await tabTo(page, page.getByLabel(t('signIn.email')));
+  await page.keyboard.type('manager@acme-demo.example');
+  await tabTo(page, page.getByLabel(t('signIn.password'), { exact: true }));
+  await page.keyboard.insertText(passwordOf('manager@acme-demo.example'));
+  await page.keyboard.press('Enter');
+  const missing = page.getByRole('heading', { level: 1, name: t('notFound.title') });
+  await expect(missing).toBeVisible();
+
+  const scrolled = () => page.evaluate(() => Math.round(scrollY));
+  await tabTo(page, page.getByRole('link', { name: t('notFound.home') }));
+  await page.evaluate(() => {
+    scrollTo(0, document.documentElement.scrollHeight);
+  });
+  const before = await scrolled();
+  expect(before).toBeGreaterThan(0);
+
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL('/');
+  await expect(heading(page)).toBeFocused();
+  await expect.poll(scrolled).toBe(0);
+  await expect(heading(page)).toBeInViewport();
+
+  await page.goBack();
+  await expect(missing).toBeVisible();
+  await expect.poll(scrolled).toBe(before);
+});

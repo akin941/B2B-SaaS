@@ -624,7 +624,7 @@ M1'i bloke etmez; ilgili artımda ADR ile kapanır.
 2. app_user tenant dışı olduğundan giriş öncesi sorgular hangi DB rolüyle yapılır? (A1)
 3. Audit hash zinciri gerekli mi; audit saklama süresinin asgarisi ne (O-15)?
 4. Hangi action'lar sağlayıcının "yüksek riskli alan" tanımına girer (D-053)? (C2)
-5. Giriş öncesi sorgular için önerilen rol `app_auth`'tur (soru 2): [ADR-0025](../decisions/adr/0025-pre-login-database-role.md). `[Koordinatör kararı, owner onayı artım sonunda]`
+5. Giriş öncesi sorgular için rol `app_auth`'tur (soru 2): [ADR-0025](../decisions/adr/0025-pre-login-database-role.md). `[Owner kararı, 2026-12-29]`
 6. `FORCE ROW LEVEL SECURITY` altında data migration'ların ilk backfill'den önce tasarlanması gerekir.
 7. İş kuyruğu tabloları RLS dışındadır. Payload yalnız kimlik taşır ve tenant veritabanında yeniden doğrulanır.
 8. Davet, parola sıfırlama ve e-posta doğrulamanın M1'de görevi yoktur.

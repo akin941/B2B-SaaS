@@ -71,7 +71,8 @@ function dependencyNames(content: Json, file: string): string[] {
   });
 }
 
-export function workspaceAt(ref: string): Workspace {
+/** The packages at a commit, none included. Every manifest there must be readable. */
+function packagesAt(ref: string): Workspace {
   const files = gitList(['ls-tree', '-r', '-z', '--name-only', ref]).filter((file) =>
     MANIFEST.test(file),
   );
@@ -86,6 +87,11 @@ export function workspaceAt(ref: string): Workspace {
     names.add(name);
     found.set(dirname(file), { name, dependencies: dependencyNames(content, file) });
   }
+  return found;
+}
+
+export function workspaceAt(ref: string): Workspace {
+  const found = packagesAt(ref);
   if (found.size === 0) throw new Error(`no workspace package at ${ref}`);
   return found;
 }
@@ -169,7 +175,8 @@ export function select(baseRef: string, headRef: string, labels: string[]): Sele
   const unreadable = paths.find((path) => /\p{Cc}/u.test(path));
   if (unreadable !== undefined) throw new Error(`malformed path: ${JSON.stringify(unreadable)}`);
 
-  const [before, after] = [workspaceAt(base), workspaceAt(head)];
+  // Only the base may be without packages: the first promotion, from before the workspace.
+  const [before, after] = [packagesAt(base), workspaceAt(head)];
   const critical = criticalPaths(paths);
   const reasons: Reason[] = [];
   const changed = new Set<string>();
@@ -191,6 +198,8 @@ export function select(baseRef: string, headRef: string, labels: string[]): Sele
     if (ids.length === 0 && owners.length === 0 && !documentation) ids.push('unknown');
     reasons.push(...ids.map((rule) => ({ path, rule })));
   }
+  // Without a graph at the base there is nothing to narrow by.
+  if (before.size === 0) reasons.push({ path: '', rule: 'base-without-packages' });
   if (!knownGlobs(head)) reasons.push({ path: 'pnpm-workspace.yaml', rule: 'package-graph' });
   if (labels.some((label) => label.toLowerCase() === FULL_LABEL)) {
     reasons.push({ path: '', rule: 'label' });

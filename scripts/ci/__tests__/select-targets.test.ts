@@ -473,6 +473,7 @@ describe('this repository', () => {
     'modules/work',
     'packages/ai-ports',
     'poc/common',
+    'poc/runtime-a',
     'poc/runtime-d1',
   ];
 

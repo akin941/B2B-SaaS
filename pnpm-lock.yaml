@@ -557,6 +557,25 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  poc/runtime-a:
+    dependencies:
+      '@aibos/ai-ports':
+        specifier: workspace:*
+        version: link:../../packages/ai-ports
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@aibos/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@aibos/poc-common':
+        specifier: workspace:*
+        version: link:../common
+      '@aibos/testing':
+        specifier: workspace:*
+        version: link:../../packages/testing
+
   poc/runtime-d1:
     dependencies:
       '@ai-sdk/anthropic':

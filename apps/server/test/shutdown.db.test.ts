@@ -1,18 +1,41 @@
 /** The way out: running requests end before the pool closes, and nothing new is taken. */
+import { definePermissions } from '@aibos/authz';
 import { newId } from '@aibos/contracts';
 import { issueTenantContext } from '@aibos/db/bootstrap';
-import { createScratchDatabase, localConnection, type ScratchDb } from '@aibos/db/test-support';
+import { findMigrationRoots } from '@aibos/db/migrate';
+import {
+  createScratchDatabase,
+  localConnection,
+  repositoryRoot,
+  type ScratchDb,
+} from '@aibos/db/test-support';
 import { defineRoute } from '@aibos/registry';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { startApi } from '../src/api.ts';
 import { collectRoutes, routePackages } from '../src/routes.ts';
+import { writeCatalogue } from '../src/sync-catalogue.ts';
+
+/** What the slow route of the handler limit asks for; no module of the product. */
+const TEST_PERMISSIONS = definePermissions({
+  module: 'test',
+  entities: [
+    {
+      ...{ resource: 'work', table: 'app.work', scopes: ['organization'] },
+      actions: [{ action: 'read', effect: 'read', description: 'Work for a while' }],
+    },
+  ],
+});
 
 let scratch: ScratchDb;
 
 beforeAll(async () => {
-  scratch = await createScratchDatabase();
+  scratch = await createScratchDatabase({
+    migrationRoots: await findMigrationRoots(repositoryRoot),
+  });
+  const owner = localConnection({ role: 'app_owner', database: scratch.name });
+  await writeCatalogue(owner, () => undefined);
 });
 
 afterAll(async () => {
@@ -87,6 +110,7 @@ describe('the limits of a handler', () => {
     const api = await startApi(
       { ...env(), DB_TRANSACTION_TIMEOUT_MS: '1000', HTTP_HANDLER_MARGIN_MS: '10001' },
       {
+        testPermissions: [TEST_PERMISSIONS],
         ports: (db) => ({
           sessions: {
             resolve: () =>

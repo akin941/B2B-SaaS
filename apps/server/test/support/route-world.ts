@@ -3,7 +3,12 @@
  * own, the server as `api` mode puts it together with a policy that allows everything (so that
  * only tenant isolation can refuse), and a signed-in person of each tenant alone. Test-only.
  */
-import type { PolicyPort } from '@aibos/authz';
+import {
+  catalogueOf,
+  definePermissions,
+  type ModuleDeclaration,
+  type PolicyPort,
+} from '@aibos/authz';
 import { Secret } from '@aibos/config';
 import { newId, TenantId, UserId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
@@ -13,6 +18,7 @@ import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/d
 import { createMembership, createUser, finishUser, type AuthSettings } from '@aibos/identity';
 import { createBetterAuthPort } from '@aibos/identity/better-auth';
 import { createNode, renameNode } from '@aibos/organization';
+import { disableModule, enableModule, setEntitlement } from '@aibos/platform';
 import type { RouteDefinition } from '@aibos/registry';
 import {
   canaryOf,
@@ -28,6 +34,8 @@ import {
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { startApi } from '../../src/api.ts';
+import { DECLARATIONS } from '../../src/catalogue.ts';
+import { writeCatalogue } from '../../src/sync-catalogue.ts';
 import { logLine, type LogEntry } from '../../src/logging.ts';
 import type { RouteDependencies } from '../../src/routes.ts';
 
@@ -55,6 +63,7 @@ export interface RouteWorld extends LeakWorld {
   /** The server of `api` mode; `routes` replaces those of the composition root. */
   serve(
     routes?: (dependencies: RouteDependencies) => readonly RouteDefinition[],
+    testPermissions?: readonly ModuleDeclaration[],
   ): Promise<ServedApi>;
   inTenant<T>(key: string, work: (tx: TenantTx, ctx: TenantContext) => Promise<T>): Promise<T>;
   tenantId(key: string): string;
@@ -73,11 +82,23 @@ const secretsFile = (name: string) => resolve(repositoryRoot, 'infra/compose/.se
 
 const unique = () => randomBytes(6).toString('hex');
 
+/**
+ * Every module of the product is core: a tenant can hold a row of neither table. The world has one
+ * optional module more, so that both tables have rows of both tenants.
+ */
+const OPTIONAL = 'sample';
+const WITH_OPTIONAL = catalogueOf([
+  ...DECLARATIONS,
+  definePermissions({ module: OPTIONAL, entities: [] }),
+]);
+
 export async function createRouteWorld(): Promise<RouteWorld> {
   const scratch = await createScratchDatabase({
     migrationRoots: await findMigrationRoots(repositoryRoot),
   });
   const databaseName = scratch.name;
+  const ofOwner = localConnection({ role: 'app_owner', database: databaseName });
+  await writeCatalogue(ofOwner, () => undefined, WITH_OPTIONAL);
   const gate = (role: 'app_runtime' | 'app_auth') => {
     const target = { role, via: 'pooler', database: databaseName } as const;
     const { host = '', port = 0, user = '', password } = localConnection(target);
@@ -168,10 +189,11 @@ export async function createRouteWorld(): Promise<RouteWorld> {
   const auth = await createBetterAuthPort(authDb, settings);
 
   const servers = new Set<ServedApi>();
-  const serve: RouteWorld['serve'] = async (routes) => {
+  const serve: RouteWorld['serve'] = async (routes, testPermissions) => {
     const api = await startApi(env, {
       log,
       ...(routes && { routes }),
+      ...(testPermissions && { testPermissions }),
       ports: () => ({ policy: allowAll }),
     });
     const served: ServedApi = {
@@ -255,6 +277,22 @@ export async function createRouteWorld(): Promise<RouteWorld> {
   };
   const tenants = [await tenantOf(KEYS[0]), await tenantOf(KEYS[1])] as const;
 
+  /** How often each tenant has grown: it is the version of its two rows of the optional module. */
+  const grown = new Map<string, number>();
+  /** A new grant and a new state of the optional module, or the next version of each. */
+  const growModules = async (tx: TenantTx, ctx: TenantContext): Promise<void> => {
+    const version = grown.get(ctx.tenantId) ?? null;
+    await setEntitlement(tx, ctx, {
+      ...{ moduleKey: OPTIONAL, validFrom: new Date('2026-01-01'), validTo: null },
+      limits: { seats: (version ?? 0) + 1 },
+      expectedVersion: version,
+    });
+    // On after off, off after on.
+    const change = version === null || version % 2 === 0 ? enableModule : disableModule;
+    await change(tx, ctx, { moduleKey: OPTIONAL, expectedVersion: version });
+    grown.set(ctx.tenantId, (version ?? 0) + 1);
+  };
+
   const grow = async (key: string): Promise<void> => {
     await newNode(key, 'Destek');
     const email = `${newId()}@example.test`;
@@ -264,6 +302,7 @@ export async function createRouteWorld(): Promise<RouteWorld> {
     await inTenant(key, async (tx, ctx) => {
       await createMembership(tx, ctx, { tenantId: ctx.tenantId, userId });
       await growPlatformRows(tx, ctx);
+      await growModules(tx, ctx);
     });
   };
 

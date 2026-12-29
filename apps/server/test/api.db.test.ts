@@ -1,4 +1,5 @@
 /** What `api` mode makes of its environment: the limits of a session, and when it is ready. */
+import { definePermissions } from '@aibos/authz';
 import { newId, UserId } from '@aibos/contracts';
 import { issueTenantContext } from '@aibos/db/bootstrap';
 import { findMigrationRoots } from '@aibos/db/migrate';
@@ -13,6 +14,18 @@ import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { startApi, type Api } from '../src/api.ts';
+import { writeCatalogue } from '../src/sync-catalogue.ts';
+
+/** What the route of the denial limit asks for; no module of the product. */
+const TEST_PERMISSIONS = definePermissions({
+  module: 'test',
+  entities: [
+    {
+      ...{ resource: 'denied', table: 'app.denied', scopes: ['organization'] },
+      actions: [{ action: 'read', effect: 'read', description: 'Denied to everyone' }],
+    },
+  ],
+});
 
 let scratch: ScratchDb;
 let superuser: Awaited<ReturnType<ScratchDb['connect']>>;
@@ -21,6 +34,8 @@ beforeAll(async () => {
     migrationRoots: await findMigrationRoots(repositoryRoot),
   });
   superuser = await scratch.connect('superuser');
+  const owner = localConnection({ role: 'app_owner', database: scratch.name });
+  await writeCatalogue(owner, () => undefined);
 });
 afterAll(async () => {
   await superuser.end();
@@ -53,6 +68,7 @@ describe('the two limits of a session', () => {
       },
       {
         log: () => undefined,
+        testPermissions: [TEST_PERMISSIONS],
         routes: () => [
           defineRoute({
             ...{ ...spec, id: 'test.own', path: '/api/v1/own', access: { kind: 'session' } },

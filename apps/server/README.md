@@ -1,10 +1,10 @@
 # @aibos/server
 
-`node apps/server/src/main.ts api|worker|migrate`. Fastify ve dinleyen her Node modülü yalnız `src/http/server.ts` içinde kullanılır (lint); `buildServer` yalnız `listen`, `close` ve `inject` verir.
+`node apps/server/src/main.ts api|worker|migrate|sync-catalogue`. Fastify ve dinleyen her Node modülü yalnız `src/http/server.ts` içinde kullanılır (lint); `buildServer` yalnız `listen`, `close` ve `inject` verir.
 
 ## Yerelde çalıştırma
 
-`pnpm db:up`, `pnpm db:migrate`, `pnpm db:seed` (parolalar `infra/compose/.secrets/fixture-users.json` dosyasında), sonra:
+`pnpm db:up`, `pnpm db:migrate`, `pnpm db:sync-catalogue` ([izin kataloğu](../../docs/security/PERMISSION_CATALOGUE.md); yapılmadan API başlamaz), `pnpm db:seed` (parolalar `infra/compose/.secrets/fixture-users.json` dosyasında), sonra:
 
 ```sh
 S=infra/compose/.secrets

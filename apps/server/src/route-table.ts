@@ -16,6 +16,9 @@ const described = (access: RouteAccess): string => {
 const uncounted = ({ endsSession }: RouteDefinition): string =>
   endsSession === undefined ? '' : `, not counted (${endsSession.reason})`;
 
+/** Changes nothing although it is no `GET`. */
+const reading = ({ reads }: RouteDefinition): string => (reads === true ? ', reads only' : '');
+
 /** A reason is free text: nothing in it may start a line of its own or hide one. */
 const oneLine = (text: string): string => text.replaceAll(/[\p{C}\p{Zl}\p{Zp}]+/gu, ' ');
 
@@ -26,7 +29,7 @@ export function routeTable(routes: readonly RouteDefinition[]): string {
     route.id,
     route.method,
     route.path,
-    oneLine(described(route.access) + uncounted(route)),
+    oneLine(described(route.access) + reading(route) + uncounted(route)),
     route.notRecordIds
       .map(({ in: location, field, reason }) => `${location}.${field} (${oneLine(reason)})`)
       .join('; '),

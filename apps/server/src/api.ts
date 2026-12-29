@@ -1,8 +1,14 @@
 /** `api` mode: the database checks, then the server; on the way out, the other way round. */
-import { createInterimPolicy } from '@aibos/authz';
+import {
+  assertCatalogued,
+  assertDeployed,
+  catalogueOf,
+  createInterimPolicy,
+  type ModuleDeclaration,
+} from '@aibos/authz';
 import { loadConfig } from '@aibos/config';
 import type { Db } from '@aibos/db';
-import { createAuthDb, createDb, type AuthDb } from '@aibos/db/bootstrap';
+import { createAuthDb, createDb, readStoredCatalogue, type AuthDb } from '@aibos/db/bootstrap';
 import {
   authSettings,
   createSessionResolver,
@@ -13,6 +19,7 @@ import {
 } from '@aibos/identity';
 import { createBetterAuthPort } from '@aibos/identity/better-auth';
 import type { RouteDefinition } from '@aibos/registry';
+import { CATALOGUE, DECLARATIONS, OPERATIONS } from './catalogue.ts';
 import { ApiEnv } from './config.ts';
 import type { GuardPorts } from './http/guard.ts';
 import { errorFields, safely, stderrLog, type Log } from './logging.ts';
@@ -76,6 +83,29 @@ export interface ApiOptions {
   readonly routes?: (dependencies: RouteDependencies) => readonly RouteDefinition[];
   /** In place of the ones that ask the database; for tests. */
   readonly ports?: (db: Db) => Partial<Pick<GuardPorts, 'sessions' | 'tenants' | 'policy'>>;
+  /**
+   * Of the routes that a test brings: they are held to these beside the catalogue. The database is
+   * not asked for them.
+   */
+  readonly testPermissions?: readonly ModuleDeclaration[];
+}
+
+/** Every permission that a route, a command, a query or the interim policy names is declared. */
+export function assertServedPermissions(
+  routes: readonly RouteDefinition[],
+  testPermissions: readonly ModuleDeclaration[] = [],
+): void {
+  const catalogue =
+    testPermissions.length === 0 ? CATALOGUE : catalogueOf([...DECLARATIONS, ...testPermissions]);
+  assertCatalogued(catalogue, {
+    routes: routes.flatMap(({ id, method, access, reads }) =>
+      access.kind === 'tenant'
+        ? [{ id, method, permission: access.permission, ...(reads && { reads }) }]
+        : [],
+    ),
+    operations: OPERATIONS,
+    memberPermissions: INTERIM_MEMBER_PERMISSIONS,
+  });
 }
 
 export async function startApi(
@@ -114,6 +144,8 @@ export async function startApi(
   });
   let authDb: AuthDb | undefined;
   try {
+    // Before anything is served: what the code may ask for is there to be given to a role.
+    assertDeployed(CATALOGUE, await readStoredCatalogue(db));
     const preLogin = await createAuthDb({
       ...{ ...database, user: config.DB_AUTH_USER, password: config.DB_AUTH_PASSWORD },
     });
@@ -129,6 +161,7 @@ export async function startApi(
       },
       ...{ sessions, log },
     });
+    assertServedPermissions(routes, options.testPermissions);
     const server = buildServer({
       routes,
       ports: {

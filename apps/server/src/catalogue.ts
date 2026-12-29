@@ -1,0 +1,40 @@
+/**
+ * The one list of what declares permissions, until the module registry discovers them (ADR-0017,
+ * A3-01). `api` mode holds its routes to it, and `sync-catalogue` writes it into the database.
+ */
+import { catalogueOf, definePermissions, type ModuleDeclaration } from '@aibos/authz';
+import {
+  archiveNode,
+  createNode,
+  moveNode,
+  organizationPermissions,
+  readTree,
+  renameNode,
+} from '@aibos/organization';
+import { platformPermissions } from '@aibos/platform';
+
+export const DECLARATIONS: readonly ModuleDeclaration[] = [
+  platformPermissions,
+  organizationPermissions,
+  // Core, and without a permission yet: each declares in its own package from its first one on.
+  definePermissions({ module: 'identity', entities: [] }),
+  definePermissions({ module: 'audit', entities: [] }),
+];
+
+export const CATALOGUE = catalogueOf(DECLARATIONS);
+
+/** Every command and query; each names a permission of the catalogue. */
+export const OPERATIONS = [readTree, createNode, renameNode, moveNode, archiveNode] as const;
+
+/**
+ * The tenant tables that no entity declares, each with why. Every other one is named by exactly one
+ * (catalogue.db.test.ts): a new table is declared, or it is argued for here.
+ */
+export const UNDECLARED_TABLES: Readonly<Record<string, string>> = {
+  'app.active_tenant': 'a choice of a person, made before there is a tenant; only app_auth has it',
+  'app.audit_event': 'the audit trail; who reads it gets a permission with the task that shows it',
+  'app.processed_event': 'the marker of the queue: no person reads or writes it',
+  'app.membership': 'no permission yet: member management declares it with its first route',
+  'app.entitlement': 'no permission yet: who grants a licence is decided with A2-03',
+  'app.module_state': 'no permission yet: who switches a module is decided with A2-03',
+};

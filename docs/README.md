@@ -31,7 +31,7 @@ Durum: Phase 0 (Architecture Discovery & Technical Research) çıktıları — 2
 | Geliştirme işleyişi (CI, tren, swarm) | [process/DEVELOPMENT_WORKFLOW.md](process/DEVELOPMENT_WORKFLOW.md) |
 | **Nerede kaldık, sıradakiler, owner kararları** | [roadmap/HANDOVER.md](roadmap/HANDOVER.md) |
 | Ajanlara verilen metinler | [process/agents/](process/agents/README.md) |
-| PoC-1 eşikleri (owner onayı bekliyor) | [research/POC1_THRESHOLDS.md](research/POC1_THRESHOLDS.md) |
+| PoC-1 eşikleri | [research/POC1_THRESHOLDS.md](research/POC1_THRESHOLDS.md) |
 | Runtime PoC'si API bütçesi | [research/RUNTIME_POC_BUDGET.md](research/RUNTIME_POC_BUDGET.md) |
 
 ## Araştırma notları (ham kaynak)

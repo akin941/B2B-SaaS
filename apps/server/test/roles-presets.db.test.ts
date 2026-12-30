@@ -9,6 +9,7 @@ import { recordPlatformAudit } from '@aibos/audit';
 import {
   archiveRole,
   catalogueOf,
+  createPresetRoles,
   createRole,
   definePermissions,
   presetOffer,
@@ -90,7 +91,7 @@ describe('the declared presets', () => {
     }
   });
 
-  it('give the owner every permission of the roles and the tree', () => {
+  it('give the owner every permission of the whole catalogue', () => {
     const owner = SYSTEM_PRESETS[0]?.grants.map((g) => g.permission).sort();
     expect(owner).toEqual(CATALOGUE.permissions.map((p) => p.key as string).sort());
   });
@@ -155,7 +156,14 @@ describe('provisioning and the synchronisation', () => {
     const newer = SYSTEM_PRESETS.map((preset) =>
       preset.key === 'member' ? { ...preset, grants: [...preset.grants, manage] } : preset,
     );
-    expect(await world.sync(newer)).toEqual(['the catalogue is up to date']);
+    const [holders] = await world.rows<{ count: number }>(
+      `SELECT count(*)::int AS count FROM app.role WHERE preset_key = 'member'`,
+    );
+    // Said, so that somebody can take it over; applied to nobody.
+    expect(await world.sync(newer)).toEqual([
+      `preset role member: ${String(holders?.count)} tenant(s) hold less than this version ` +
+        'declares; takePresetGrants applies it',
+    ]);
     expect(await presetsOf(tenant.id)).toEqual(before);
   });
 });
@@ -246,5 +254,69 @@ describe('a preset role', () => {
     );
     expect(lines).toContain('permission organization.node.read: scope own added');
     expect(await presetsOf(tenant.id)).toEqual(before);
+  });
+});
+
+describe('the two writers of preset roles', () => {
+  /** Its own database: the synchronisation here declares a module that the product has not. */
+  let other: RolesWorld<ScratchDb>;
+  beforeAll(async () => {
+    other = await createRolesWorld(await migrated());
+  });
+  afterAll(async () => {
+    await other.close();
+  });
+
+  const MANY = 230;
+  const big = definePermissions({
+    module: 'big',
+    entities: Array.from({ length: MANY }, (_, n) => ({
+      ...{ resource: `r${String(n + 1)}`, table: `app.big_${String(n + 1)}` },
+      ...{ scopes: ['organization' as const] },
+      actions: [{ action: 'read', effect: 'read' as const, description: 'x' }],
+    })),
+  });
+  const preset = {
+    ...{ key: 'big', name: 'Big', description: 'More grants than one event holds' },
+    grants: big.permissions.map(({ key }) => ({
+      ...{ permission: key, scope: 'organization' as const },
+    })),
+  };
+
+  /** What a tenant was given, without the ids and the time, which differ. */
+  const written = async (tenant: string) => ({
+    role: await other.rows(
+      `SELECT preset_key, name, description, status, version FROM app.role WHERE tenant_id = $1`,
+      [tenant],
+    ),
+    grants: await other.rows(
+      `SELECT permission_key, scope FROM app.role_grant WHERE tenant_id = $1
+       ORDER BY permission_key COLLATE "C"`,
+      [tenant],
+    ),
+    events: await other.rows<{ field_changes: unknown[] }>(
+      `SELECT actor_type, action_key, action_version, resource_type, outcome, reason,
+         on_behalf_of, content_refs, idempotency_key, field_changes
+       FROM app.audit_event WHERE tenant_id = $1
+       ORDER BY jsonb_array_length(field_changes) DESC, field_changes::text`,
+      [tenant],
+    ),
+  });
+
+  it('write the same role, grants and audit, also past what one event holds', async () => {
+    const bySync = await other.tenant();
+    await writeCatalogue(
+      localConnection({ role: 'app_owner', database: other.scratch.name }),
+      () => undefined,
+      catalogueOf([...DECLARATIONS, big]),
+      {},
+      [preset],
+    );
+    const byCommand = await other.tenant();
+    await other.inTenant(byCommand.id, (tx, ctx) => createPresetRoles(tx, ctx, [preset]));
+
+    const expected = await written(byCommand.id);
+    expect(expected.events.map((event) => event.field_changes.length)).toEqual([100, 100, 35]);
+    expect(await written(bySync.id)).toEqual(expected);
   });
 });

@@ -1,5 +1,5 @@
 /** The rows of `app.role_grant`: read, written, and what the audit says of a change of them. */
-import { diffFields, recordAudit, type FieldClass } from '@aibos/audit';
+import { diffFields, MAX_FIELD_CHANGES, recordAudit, type FieldClass } from '@aibos/audit';
 import { newId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
@@ -64,9 +64,6 @@ export async function deleteGrants(
     .execute();
 }
 
-/** The most fields that one event of the audit holds (`MAX_FIELD_CHANGES`). */
-const PER_EVENT = 100;
-
 export interface RoleEvent {
   readonly actionKey: string;
   readonly actionVersion: number;
@@ -116,7 +113,7 @@ export async function recordRole(
   let fieldChanges = diffFields(before, after, FIELDS);
   let index = 0;
   do {
-    const keys = changed.slice(index, index + PER_EVENT - fieldChanges.length);
+    const keys = changed.slice(index, index + MAX_FIELD_CHANGES - fieldChanges.length);
     index += keys.length;
     fieldChanges = [
       ...fieldChanges,

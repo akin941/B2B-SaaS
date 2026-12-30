@@ -125,8 +125,8 @@ export function planSync(stored: Stored, catalogue: Catalogue): SyncPlan {
 }
 
 /**
- * Inside a transaction that holds off every other run and every migration. Returns what it did, a
- * line each; empty where the database was up to date.
+ * Inside a transaction that holds off every other run and every migration. Returns what it did, and
+ * what a tenant is offered and has not taken, a line each; empty where there is neither.
  *
  * @throws CatalogueError before anything is written
  */

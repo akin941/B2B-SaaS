@@ -4,7 +4,8 @@
  * is there, no grant of it and no assignment. So a tenant gains roles that nobody holds, and
  * nobody gains a right.
  */
-import { diffFields } from '@aibos/audit';
+import { diffFields, MAX_FIELD_CHANGES } from '@aibos/audit';
+import { SCOPES } from './catalogue.ts';
 import { SYSTEM_PRESETS, type Preset } from './presets.ts';
 
 /** A connection of the schema's owner, inside one transaction (`@aibos/db/migrate`). */
@@ -21,8 +22,10 @@ const force = (db: OwnerQueries, how: 'FORCE' | 'NO FORCE') =>
   );
 
 /**
- * One statement for a preset: the role in every tenant that lacks it, its grants, and the event of
- * each. A tenant's own role of the same name keeps it, and the preset gets a longer one.
+ * One statement for a preset: the role in every tenant that lacks it, its grants, and the events of
+ * each. A tenant's own role of the same name keeps it, and the preset gets a longer one. The events
+ * are those that `createPresetRoles` writes: the fields of the role by name, then a field for each
+ * grant by key, at most $8 to an event (roles-presets.db.test.ts compares the two).
  */
 const ADD = `
   WITH added AS (
@@ -49,26 +52,53 @@ const ADD = `
     JOIN app.permission AS p ON p.key = wanted.key
     WHERE p.removed_at IS NULL AND wanted.scope = ANY (p.scopes)
     RETURNING tenant_id, role_id, permission_key, scope
+  ), changes AS (
+    SELECT a.tenant_id, a.id AS role_id, 0 AS part, f.change ->> 'field' AS field, f.change
+    FROM added AS a
+    CROSS JOIN LATERAL jsonb_array_elements(
+      $6::jsonb || jsonb_build_array(jsonb_build_object('field', 'name', 'old', NULL, 'new', a.name))
+    ) AS f (change)
+    UNION ALL
+    SELECT g.tenant_id, g.role_id, 1, g.permission_key,
+      jsonb_build_object('field', 'grants.' || g.permission_key, 'old', NULL, 'new', g.scope)
+    FROM granted AS g
+  ), numbered AS (
+    SELECT tenant_id, role_id, change, row_number() OVER (
+      PARTITION BY tenant_id, role_id ORDER BY part, field COLLATE "C"
+    ) - 1 AS n
+    FROM changes
   ), recorded AS (
     INSERT INTO app.audit_event (tenant_id, id, actor_type, actor_id, action_key, action_version,
       resource_type, resource_id, outcome, field_changes, request_id)
-    SELECT a.tenant_id, uuidv7(), 'system', 'system:catalogue-sync', 'authz.role.create', 1,
-      'role', a.id, 'succeeded',
-      $6::jsonb
-        || jsonb_build_array(jsonb_build_object('field', 'name', 'old', NULL, 'new', a.name))
-        || coalesce((
-          SELECT jsonb_agg(jsonb_build_object(
-            'field', 'grants.' || g.permission_key, 'old', NULL, 'new', g.scope)
-            ORDER BY g.permission_key)
-          FROM granted AS g WHERE g.tenant_id = a.tenant_id AND g.role_id = a.id
-        ), '[]'),
-      $7::uuid
-    FROM added AS a
-    RETURNING 1
+    SELECT tenant_id, uuidv7(), 'system', 'system:catalogue-sync', 'authz.role.create', 1,
+      'role', role_id, 'succeeded', jsonb_agg(change ORDER BY n), $7::uuid
+    FROM numbered
+    GROUP BY tenant_id, role_id, n / $8::int
+    RETURNING resource_id
   )
-  SELECT count(*)::int AS tenants FROM recorded`;
+  SELECT count(DISTINCT resource_id)::int AS tenants FROM recorded`;
 
-/** Returns what it did, a line for each preset that some tenant lacked. */
+/**
+ * The tenants whose role of a preset lacks a grant of it, or holds one less far: what a newer
+ * version has added, and what a provisioning before any synchronisation left out. $4: the scopes,
+ * narrowest first.
+ */
+const HOLDING_LESS = `
+  SELECT count(*)::int AS tenants FROM app.role AS r
+  WHERE r.preset_key = $1 AND EXISTS (
+    SELECT FROM unnest($2::text[], $3::text[]) AS wanted (key, scope)
+    JOIN app.permission AS p ON p.key = wanted.key
+    WHERE p.removed_at IS NULL AND wanted.scope = ANY (p.scopes) AND NOT EXISTS (
+      SELECT FROM app.role_grant AS g
+      WHERE g.tenant_id = r.tenant_id AND g.role_id = r.id AND g.permission_key = wanted.key
+        AND array_position($4::text[], g.scope) >= array_position($4::text[], wanted.scope)
+    )
+  )`;
+
+/**
+ * Returns what it did and what it only says, a line each: the presets that some tenant lacked, and
+ * those that some tenant holds less of than this version declares.
+ */
 export async function syncPresetRoles(
   db: OwnerQueries,
   presets: readonly Preset[] = SYSTEM_PRESETS,
@@ -80,20 +110,36 @@ export async function syncPresetRoles(
   for (const preset of presets) {
     const fields = diffFields(
       null,
-      { presetKey: preset.key, status: 'active', version: 1 },
-      { presetKey: 'normal', status: 'normal', version: 'normal' },
+      {
+        presetKey: preset.key,
+        description: preset.description,
+        status: 'active',
+        version: 1,
+      },
+      { presetKey: 'normal', description: 'sensitive', status: 'normal', version: 'normal' },
     );
+    const keys = preset.grants.map(({ permission }) => permission);
+    const scopes = preset.grants.map(({ scope }) => scope);
     const added = await db.query(ADD, [
       preset.key,
       preset.name,
       preset.description,
-      preset.grants.map(({ permission }) => permission),
-      preset.grants.map(({ scope }) => scope),
+      keys,
+      scopes,
       JSON.stringify(fields),
       requestId,
+      MAX_FIELD_CHANGES,
     ]);
     const tenants = Number(added.rows[0]?.['tenants']);
     if (tenants > 0) done.push(`added preset role ${preset.key} in ${String(tenants)} tenant(s)`);
+    const less = await db.query(HOLDING_LESS, [preset.key, keys, scopes, SCOPES]);
+    const behind = Number(less.rows[0]?.['tenants']);
+    if (behind > 0) {
+      done.push(
+        `preset role ${preset.key}: ${String(behind)} tenant(s) hold less than this version ` +
+          'declares; takePresetGrants applies it',
+      );
+    }
   }
   // A failure leaves the transaction, and with it row-level security as it was.
   await force(db, 'FORCE');

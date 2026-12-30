@@ -8,7 +8,7 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
 - `main` = A1: owner 2026-12-29'da onayladı; etiketi ve birleştirmeyi onun talimatıyla koordinatör yaptı (PR #42, yalnız o commit için). Sonraki terfi yine onay ister ve merge commit ile birleşir.
-- **Bitti:** A2-01 (izin kataloğu, [kayıt](progress/A2-01.md)). Sırada H-23 (sızıntı testinin süresi) ve A2-02 (roller ve atamalar).
+- **Bitti:** A2-01 (izin kataloğu, [kayıt](progress/A2-01.md)). H-23 (sızıntı testinin süresi, [kayıt](progress/H-23.md)). Sırada A2-02 (roller ve atamalar).
 - `nightly.yml` hiç koşmadı: zamanlama yalnız varsayılan dalda çalışır, o da henüz `main` değildir.
 - Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05, P-06 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; sırada P-07. Ürün API harcaması 0.
 
@@ -65,5 +65,5 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 | P-08 | Kesilen cevap ayrılan tavan kadar sayılır; koşumdan önce `assertBudget` |
 | `packages/db`'nin sıradaki değişikliği | Kurulum betiği koşmamış veritabanında açılış iletisi `database.sql`'i adıyla söylemeli (`schema-missing` → `curedByBootstrap`). `tenant-lock.db.test.ts`'te etkisiz bir koşul; `bool` ve `uuid` durumları bir şey kanıtlamıyor. "Durdurma henüz bitmedi" testleri `stop` içinden bir işaret ister |
 | H-13 | Açılıştaki `session-isolation` denetimi yüklü makinede bir kez gereksiz yere reddetti: sıklığı ve nedeni ölçülür |
-| CI | H-23: sızıntı kapısının davranış parçası A2-02'den önce bölünsün. `db:check` taban sürümün rol denetimini yeni şemada koştursun. Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
+| CI | Sızıntı kapısında yaklaşık 40 tabloda sınıra gelen iki test ([H-23](progress/H-23.md)). `db:check` taban sürümün rol denetimini yeni şemada koştursun. Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
 | Deployment | İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |

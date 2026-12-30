@@ -194,8 +194,8 @@ describe('a grant', () => {
     expect(await world.rows(`SELECT 1 FROM app.role_grant WHERE role_id = $1`, [role.id])).toEqual(
       [],
     );
-    const insert = `INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-                    VALUES ($1, $2, $3, $4)`;
+    const insert = `INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+                    VALUES ($1, gen_random_uuid(), $2, $3, $4)`;
     await expect(raw(here.id, insert, [here.id, role.id, permission, scope])).rejects.toMatchObject(
       { constraint: by },
     );
@@ -214,16 +214,24 @@ describe('a grant', () => {
     await expect(
       raw(
         here.id,
-        `INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-         VALUES ($1, $2, 'organization.node.read', 'organization')`,
+        `INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+         VALUES ($1, gen_random_uuid(), $2, 'organization.node.read', 'organization')`,
         [here.id, role.id],
       ),
-    ).rejects.toMatchObject({ constraint: 'role_grant_pkey' });
+    ).rejects.toMatchObject({ constraint: 'role_grant_once_key' });
+    // Only the scope of a grant changes, and only to one that the permission declares.
+    await expect(
+      raw(here.id, `UPDATE app.role_grant SET scope = 'own' WHERE role_id = $1`, [role.id]),
+    ).rejects.toMatchObject({ constraint: 'role_grant_permission_check' });
+    await expect(
+      raw(here.id, `UPDATE app.role_grant SET permission_key = 'x' WHERE role_id = $1`, [role.id]),
+    ).rejects.toMatchObject({ code: '42501' });
     const columns = await world.rows<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns
        WHERE table_schema = 'app' AND table_name = 'role_grant' ORDER BY 1`,
     );
     expect(columns.map((c) => c.column_name)).toEqual([
+      'id',
       'permission_key',
       'role_id',
       'scope',
@@ -251,7 +259,7 @@ describe('an assignment', () => {
     );
     expect(row?.assigned_by).toBe('system:roles-test');
     await expect(
-      raw(here.id, `UPDATE app.role_assignment SET org_node_id = NULL`),
+      raw(here.id, `UPDATE app.role_assignment SET role_id = role_id`),
     ).rejects.toMatchObject({ code: '42501' });
 
     await revoke(part.id);

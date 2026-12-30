@@ -18,6 +18,7 @@ export type AuthzTables = {
   };
   'app.role_grant': {
     tenant_id: string;
+    id: string;
     role_id: string;
     permission_key: string;
     scope: Scope;

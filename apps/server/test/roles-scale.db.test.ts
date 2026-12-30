@@ -41,8 +41,8 @@ beforeAll(async () => {
     await world.superuser.query(`
       INSERT INTO app.role (tenant_id, id, name)
         SELECT '${id}', uuidv7(), 'role ' || n FROM generate_series(1, ${String(ROLES)}) AS n;
-      INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-        SELECT r.tenant_id, r.id, 'bulk.r' || n || '.read', 'organization'
+      INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+        SELECT r.tenant_id, uuidv7(), r.id, 'bulk.r' || n || '.read', 'organization'
         FROM app.role AS r, generate_series(1, ${String(GRANTS)}) AS n
         WHERE r.tenant_id = '${id}' AND r.preset_key IS NULL;
       WITH people AS (

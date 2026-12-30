@@ -42,8 +42,8 @@ const ADD = `
     )
     RETURNING tenant_id, id, name
   ), granted AS (
-    INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-    SELECT a.tenant_id, a.id, p.key, wanted.scope
+    INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+    SELECT a.tenant_id, uuidv7(), a.id, p.key, wanted.scope
     FROM added AS a
     CROSS JOIN unnest($4::text[], $5::text[]) AS wanted (key, scope)
     JOIN app.permission AS p ON p.key = wanted.key

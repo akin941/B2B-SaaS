@@ -192,8 +192,8 @@ describe('a preset role', () => {
       [id],
     );
     await world.superuser.query(
-      `INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-       VALUES ($1, $2, 'organization.node.manage', 'organization')`,
+      `INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+       VALUES ($1, gen_random_uuid(), $2, 'organization.node.manage', 'organization')`,
       [tenant.id, id],
     );
     const [, , member] = SYSTEM_PRESETS;

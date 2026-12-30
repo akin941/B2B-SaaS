@@ -50,10 +50,12 @@ GRANT SELECT, INSERT, UPDATE (name, description, status, version, updated_at)
 -- scope replaces a narrower one.
 CREATE TABLE app.role_grant (
   tenant_id uuid NOT NULL,
+  id uuid NOT NULL,
   role_id uuid NOT NULL,
   permission_key text NOT NULL,
   scope text NOT NULL,
-  CONSTRAINT role_grant_pkey PRIMARY KEY (tenant_id, role_id, permission_key),
+  CONSTRAINT role_grant_pkey PRIMARY KEY (tenant_id, id),
+  CONSTRAINT role_grant_once_key UNIQUE (tenant_id, role_id, permission_key),
   CONSTRAINT role_grant_role_fkey FOREIGN KEY (tenant_id, role_id)
     REFERENCES app.role (tenant_id, id),
   CONSTRAINT role_grant_permission_fkey FOREIGN KEY (permission_key)
@@ -66,9 +68,10 @@ ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.role_grant FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
--- A grant is added or removed, never edited.
+-- A grant is added or removed; of one that is there only the scope can change, and the trigger below
+-- judges it. Which role and which permission it is stays.
 REVOKE ALL ON app.role_grant FROM app_runtime;
-GRANT SELECT, INSERT, DELETE ON app.role_grant TO app_runtime;
+GRANT SELECT, INSERT, UPDATE (scope), DELETE ON app.role_grant TO app_runtime;
 
 -- What a foreign key cannot hold, held for every writer: a removed permission is not granted, and
 -- a scope is one that the permission declares. An unknown key is left to the foreign key.
@@ -88,8 +91,10 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION app.check_role_grant() FROM PUBLIC, app_runtime, app_auth;
+-- Not for app_auth, which has nothing on this table and cannot read the catalogue: its statements
+-- are refused by the privilege and by row-level security, and nothing here stands in front of them.
 CREATE TRIGGER role_grant_permission BEFORE INSERT OR UPDATE ON app.role_grant
-  FOR EACH ROW EXECUTE FUNCTION app.check_role_grant();
+  FOR EACH ROW WHEN (current_user <> 'app_auth') EXECUTE FUNCTION app.check_role_grant();
 
 -- A member holds a role for the whole tenant (no node) or for one subtree. It ends by removal; the
 -- audit keeps the history. An archived node keeps its assignments, which give nothing.
@@ -125,6 +130,9 @@ ALTER TABLE app.role_assignment FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.role_assignment FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
+-- Of an assignment only the node can change (the owner rule judges that); whose it is, of which
+-- role, and who made it stay.
 REVOKE ALL ON app.role_assignment FROM app_runtime;
-GRANT SELECT, INSERT (tenant_id, id, membership_id, role_id, org_node_id), DELETE
+GRANT SELECT, INSERT (tenant_id, id, membership_id, role_id, org_node_id),
+  UPDATE (org_node_id), DELETE
   ON app.role_assignment TO app_runtime;

@@ -1,6 +1,6 @@
 /** The rows of `app.role_grant`: read, written, and what the audit says of a change of them. */
 import { diffFields, recordAudit, type FieldClass } from '@aibos/audit';
-import type { TenantContext } from '@aibos/contracts';
+import { newId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
 import type { Scope } from './catalogue.ts';
@@ -36,12 +36,13 @@ export async function insertGrants(
   grants: readonly Grant[],
 ): Promise<Grant[]> {
   if (grants.length === 0) return [];
+  const ids = grants.map(() => newId());
   const keys = grants.map(({ permission }) => permission);
   const scopes = grants.map(({ scope }) => scope);
   const { rows } = await sql<{ permission_key: Grant['permission']; scope: Scope }>`
-    INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-    SELECT ${ctx.tenantId}::uuid, ${roleId}::uuid, p.key, wanted.scope
-    FROM unnest(${keys}::text[], ${scopes}::text[]) AS wanted (key, scope)
+    INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+    SELECT ${ctx.tenantId}::uuid, wanted.id, ${roleId}::uuid, p.key, wanted.scope
+    FROM unnest(${ids}::uuid[], ${keys}::text[], ${scopes}::text[]) AS wanted (id, key, scope)
     JOIN app.permission AS p ON p.key = wanted.key
     WHERE p.removed_at IS NULL AND wanted.scope = ANY (p.scopes)
     RETURNING permission_key, scope`.execute(tx);

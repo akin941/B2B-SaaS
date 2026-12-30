@@ -121,8 +121,8 @@ async function withGrant(
       role,
     ]);
     await client.query(
-      `INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-       VALUES ($1, $2, 'organization.node.manage', 'organization')`,
+      `INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+       VALUES ($1, gen_random_uuid(), $2, 'organization.node.manage', 'organization')`,
       [tenant, role],
     );
     await work(
@@ -158,8 +158,8 @@ describe('a migration that removes a permission', () => {
       VALUES ('organization.node.edit', 'organization', 'node', 'edit', 'write',
               ARRAY['organization'], 'Change organization nodes');
     ${lifted ? 'ALTER TABLE app.role_grant NO FORCE ROW LEVEL SECURITY;' : ''}
-    INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-      SELECT tenant_id, role_id, 'organization.node.edit', scope FROM app.role_grant
+    INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+      SELECT tenant_id, uuidv7(), role_id, 'organization.node.edit', scope FROM app.role_grant
       WHERE permission_key = 'organization.node.manage';
     DELETE FROM app.role_grant WHERE permission_key = 'organization.node.manage';
     ${lifted ? 'ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;' : ''}

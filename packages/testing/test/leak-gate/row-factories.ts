@@ -312,20 +312,19 @@ registerRowFactory('app.role', {
 });
 
 registerRowFactory('app.role_grant', {
-  // Added or removed, never edited.
-  denied: ['UPDATE', 'MOVE'],
+  denied: ['MOVE'],
   row: async (tx, tenantId) => ({
     // A permission of fixtures/module-rows.
     values: {
-      ...{ role_id: await ownRole(tx, tenantId), permission_key: 'leak_1.thing.read' },
-      scope: 'organization',
+      ...{ id: randomUUID(), role_id: await ownRole(tx, tenantId) },
+      ...{ permission_key: 'leak_1.wide.read', scope: 'organization' },
     },
     change: { column: 'scope', value: 'own' },
   }),
 });
 
 registerRowFactory('app.role_assignment', {
-  denied: ['UPDATE', 'MOVE'],
+  denied: ['MOVE'],
   row: async (tx, tenantId, auth) => {
     const role = await ownRole(tx, tenantId);
     const membership = randomUUID();
@@ -338,7 +337,7 @@ registerRowFactory('app.role_assignment', {
         ...{ id: randomUUID(), membership_id: membership, role_id: role },
         org_node_id: (await ownNodes(tx, tenantId)).root,
       },
-      change: { column: 'assigned_at', value: '2026-01-02T03:04:05.000Z' },
+      change: { column: 'org_node_id', value: null },
     };
   },
 });

@@ -58,8 +58,8 @@ Satır silinmez, işaretlenir. Yeniden adlandırma = burada kaldırma + senkronu
    INSERT INTO app.permission (key, module_key, resource, action, effect, scopes, description)
      VALUES ('m.thing.edit', 'm', 'thing', 'edit', 'write', ARRAY['organization'], '…');
    ALTER TABLE app.role_grant NO FORCE ROW LEVEL SECURITY;
-   INSERT INTO app.role_grant (tenant_id, role_id, permission_key, scope)
-     SELECT tenant_id, role_id, 'm.thing.edit', scope FROM app.role_grant
+   INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+     SELECT tenant_id, uuidv7(), role_id, 'm.thing.edit', scope FROM app.role_grant
      WHERE permission_key = 'm.thing.manage';
    DELETE FROM app.role_grant WHERE permission_key = 'm.thing.manage';
    ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;

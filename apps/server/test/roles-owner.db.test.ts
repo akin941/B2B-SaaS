@@ -164,6 +164,11 @@ describe('the last owner of a tenant', () => {
     const attempts: [string, unknown[]][] = [
       [DELETE, [only.assignment.id]],
       [`DELETE FROM app.role_assignment`, []],
+      // Moved to a subtree in place.
+      [
+        `UPDATE app.role_assignment SET org_node_id = $2 WHERE id = $1`,
+        [only.assignment.id, tenant.branch],
+      ],
       [DEACTIVATE, [only.id]],
     ];
     for (const [text, values] of attempts) {
@@ -180,6 +185,7 @@ describe('the last owner of a tenant', () => {
     const triggers = (how: 'ENABLE' | 'DISABLE') =>
       world.superuser.query(`
         ALTER TABLE app.role_assignment ${how} TRIGGER role_assignment_keeps_owner;
+        ALTER TABLE app.role_assignment ${how} TRIGGER role_assignment_move_keeps_owner;
         ALTER TABLE app.membership ${how} TRIGGER membership_keeps_owner`);
     await triggers('DISABLE');
     try {

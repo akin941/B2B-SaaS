@@ -751,6 +751,25 @@ const authzTable = (
 });
 /** The owner rule of packages/authz/migrations: one function behind both of its triggers. */
 const KEEP_OWNER = 'a8a224ed6ee08f7d48c35624d38e983415f6a5921275027c30c903f5abe2861a';
+/** A trigger of the owner rule: not run for app_auth, which writes neither table. */
+const ownerTrigger = (
+  table: string,
+  name: string,
+  event: string,
+  when: string,
+  reason: string,
+): AllowlistEntry => ({
+  object: `app.${table}.${name}`,
+  exempts: ['table-trigger'],
+  reason,
+  trigger: {
+    definition:
+      `CREATE TRIGGER ${name} AFTER ${event} ON app.${table} FOR EACH ROW ` +
+      `WHEN (((CURRENT_USER <> 'app_auth'::name) AND ${when})) ` +
+      'EXECUTE FUNCTION app.keep_tenant_owner()',
+    sha256: KEEP_OWNER,
+  },
+});
 const ROLES: readonly AllowlistEntry[] = [
   authzTable(
     'role',
@@ -759,12 +778,17 @@ const ROLES: readonly AllowlistEntry[] = [
   ),
   authzTable(
     'role_grant',
-    ['SELECT', 'INSERT', 'DELETE'],
-    'A grant is added or removed, never edited',
+    ['SELECT', 'INSERT', 'UPDATE(scope)', 'DELETE'],
+    'A grant is added or removed; only its scope changes',
   ),
   authzTable(
     'role_assignment',
-    ['SELECT', 'INSERT(tenant_id,id,membership_id,role_id,org_node_id)', 'DELETE'],
+    [
+      'SELECT',
+      'INSERT(tenant_id,id,membership_id,role_id,org_node_id)',
+      'UPDATE(org_node_id)',
+      'DELETE',
+    ],
     "An assignment is made and removed; who made it and when is the database's to say",
   ),
   {
@@ -774,34 +798,33 @@ const ROLES: readonly AllowlistEntry[] = [
     trigger: {
       definition:
         'CREATE TRIGGER role_grant_permission BEFORE INSERT OR UPDATE ON app.role_grant ' +
-        'FOR EACH ROW EXECUTE FUNCTION app.check_role_grant()',
+        "FOR EACH ROW WHEN ((CURRENT_USER <> 'app_auth'::name)) " +
+        'EXECUTE FUNCTION app.check_role_grant()',
       sha256: '463276f80fd2eb2262a5a46a8b18011d48e5a5c753dee706910f5e4a68f484a2',
     },
   },
-  {
-    object: 'app.role_assignment.role_assignment_keeps_owner',
-    exempts: ['table-trigger'],
-    reason: 'Refuses to take the last owner of a tenant away by removing an assignment',
-    trigger: {
-      definition:
-        'CREATE TRIGGER role_assignment_keeps_owner AFTER DELETE ON app.role_assignment ' +
-        'FOR EACH ROW EXECUTE FUNCTION app.keep_tenant_owner()',
-      sha256: KEEP_OWNER,
-    },
-  },
-  {
-    object: 'app.membership.membership_keeps_owner',
-    exempts: ['table-trigger'],
-    reason: 'Refuses to take the last owner of a tenant away by deactivating their membership',
-    trigger: {
-      definition:
-        'CREATE TRIGGER membership_keeps_owner AFTER UPDATE OF status, type ON app.membership ' +
-        "FOR EACH ROW WHEN (((old.status = 'active'::text) AND (old.type = 'internal'::text) AND " +
-        "((new.status <> 'active'::text) OR (new.type <> 'internal'::text)))) " +
-        'EXECUTE FUNCTION app.keep_tenant_owner()',
-      sha256: KEEP_OWNER,
-    },
-  },
+  ownerTrigger(
+    'role_assignment',
+    'role_assignment_keeps_owner',
+    'DELETE',
+    '(old.org_node_id IS NULL)',
+    'Refuses to take the last owner of a tenant away by removing an assignment',
+  ),
+  ownerTrigger(
+    'role_assignment',
+    'role_assignment_move_keeps_owner',
+    'UPDATE OF org_node_id',
+    '(old.org_node_id IS NULL) AND (new.org_node_id IS NOT NULL)',
+    'Refuses to take the last owner of a tenant away by moving it to a subtree',
+  ),
+  ownerTrigger(
+    'membership',
+    'membership_keeps_owner',
+    'UPDATE OF status, type',
+    "(old.status = 'active'::text) AND (old.type = 'internal'::text) AND " +
+      "((new.status <> 'active'::text) OR (new.type <> 'internal'::text))",
+    'Refuses to take the last owner of a tenant away by deactivating their membership',
+  ),
 ];
 
 export const ALLOWLIST: readonly AllowlistItem[] = [

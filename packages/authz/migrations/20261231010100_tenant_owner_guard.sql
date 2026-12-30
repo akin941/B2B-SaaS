@@ -101,11 +101,20 @@ END
 $$;
 REVOKE ALL ON FUNCTION app.keep_tenant_owner() FROM PUBLIC, app_runtime, app_auth;
 
+-- None of them runs for app_auth, which writes neither table (the leak gate's allow-list holds it to
+-- that) and cannot read what the function reads.
 CREATE TRIGGER role_assignment_keeps_owner AFTER DELETE ON app.role_assignment
-  FOR EACH ROW EXECUTE FUNCTION app.keep_tenant_owner();
+  FOR EACH ROW WHEN (current_user <> 'app_auth' AND OLD.org_node_id IS NULL)
+  EXECUTE FUNCTION app.keep_tenant_owner();
+-- Moved from the whole tenant to a subtree.
+CREATE TRIGGER role_assignment_move_keeps_owner AFTER UPDATE OF org_node_id ON app.role_assignment
+  FOR EACH ROW WHEN (
+    current_user <> 'app_auth' AND OLD.org_node_id IS NULL AND NEW.org_node_id IS NOT NULL
+  )
+  EXECUTE FUNCTION app.keep_tenant_owner();
 CREATE TRIGGER membership_keeps_owner AFTER UPDATE OF status, type ON app.membership
   FOR EACH ROW WHEN (
-    OLD.status = 'active' AND OLD.type = 'internal'
+    current_user <> 'app_auth' AND OLD.status = 'active' AND OLD.type = 'internal'
     AND (NEW.status <> 'active' OR NEW.type <> 'internal')
   )
   EXECUTE FUNCTION app.keep_tenant_owner();

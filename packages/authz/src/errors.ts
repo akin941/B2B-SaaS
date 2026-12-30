@@ -1,22 +1,8 @@
 /** Why a change of roles is refused, and what the database's refusals mean. */
-import { AppError } from '@aibos/contracts';
+import { AppError, type ErrorParams, type RoleReason } from '@aibos/contracts';
 
-export type RoleReason =
-  | 'role.name'
-  | 'role.name_taken'
-  | 'role.archived'
-  | 'role.assigned'
-  | 'role.preset_fixed'
-  | 'role.not_preset'
-  | 'role.grant'
-  | 'role.last_owner'
-  | 'role.already_assigned'
-  | 'role.member_inactive'
-  | 'role.member_external'
-  | 'role.node_archived';
-
-export const refused = (reason: RoleReason): AppError =>
-  new AppError('VALIDATION_FAILED', { reason });
+export const refused = (reason: RoleReason, more: ErrorParams = {}): AppError =>
+  new AppError('VALIDATION_FAILED', { reason, ...more });
 
 /** A deadlock or a serialization failure. */
 const CONCURRENT = new Set(['40001', '40P01']);

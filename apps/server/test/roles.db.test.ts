@@ -152,8 +152,23 @@ describe('roles and their grants', () => {
     const foreign = await create('Foreign', there.id);
     await expect(setGrants(foreign, [read])).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(create('Copy of foreign', here.id, foreign.id)).rejects.toMatchObject({
-      code: 'NOT_FOUND',
+      ...{ code: 'NOT_FOUND', params: { field: 'copyOf' } },
     });
+  });
+
+  it('are copied without a permission that has been removed since', async () => {
+    const source = await setGrants(await create('Source'), [read, manage]);
+    const mark = (to: string) =>
+      world.superuser.query(
+        `UPDATE app.permission SET removed_at = ${to} WHERE key = 'organization.node.manage'`,
+      );
+    await mark('now()');
+    try {
+      const copy = await create('Copy', here.id, source.id);
+      expect(copy.grants).toEqual([read]);
+    } finally {
+      await mark('NULL');
+    }
   });
 
   it('split a difference that one event cannot hold', async () => {
@@ -187,9 +202,10 @@ describe('a grant', () => {
     ['of a scope not declared', 'organization.node.read', 'own', 'role_grant_permission_check'],
   ])('%s is refused by the command and by the database', async (_, permission, scope, by) => {
     const role = await create(`Refused ${scope} ${permission}`);
-    await expect(setGrants(role, [manage, { permission, scope } as Grant])).rejects.toMatchObject(
-      refusal('role.grant'),
-    );
+    await expect(setGrants(role, [manage, { permission, scope } as Grant])).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { reason: 'role.grant', permission },
+    });
     // Nothing of the set was written.
     expect(await world.rows(`SELECT 1 FROM app.role_grant WHERE role_id = $1`, [role.id])).toEqual(
       [],

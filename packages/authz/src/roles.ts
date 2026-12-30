@@ -131,7 +131,7 @@ async function copied(
     .select('id')
     .where('id', '=', from)
     .executeTakeFirst();
-  if (!source) throw new AppError('NOT_FOUND');
+  if (!source) throw new AppError('NOT_FOUND', { field: 'copyOf' });
   return insertGrants(tx, ctx, to, await grantsOf(tx, from));
 }
 
@@ -169,7 +169,10 @@ export const createRole = command(
   z.strictObject({
     name,
     description: description.default(''),
-    /** Starts with the grants of this role, a preset among others. */
+    /**
+     * Starts with the grants of this role, a preset among others. A permission that has been
+     * removed since, or a scope that it no longer declares, is left out of the copy.
+     */
     copyOf: z.uuid().optional(),
   }),
   async (tx, data, ctx) => {
@@ -229,7 +232,9 @@ async function replaceGrants(
   );
   const added = wanted.filter((g) => !kept.has(g.permission));
   const inserted = await insertGrants(tx, ctx, roleId, added);
-  if (inserted.length !== added.length) throw refused('role.grant');
+  const left = new Set(inserted.map((g) => g.permission));
+  const refusedOne = added.find((g) => !left.has(g.permission));
+  if (refusedOne) throw refused('role.grant', { permission: refusedOne.permission });
   return { before, after: await grantsOf(tx, roleId) };
 }
 

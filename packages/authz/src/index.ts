@@ -17,7 +17,7 @@ export {
 } from './catalogue.ts';
 export { assignRole, AssignmentView, revokeRole } from './assignments.ts';
 export { assertDeployed } from './deployed.ts';
-export { asOwnerRuleError, type RoleReason } from './errors.ts';
+export { asOwnerRuleError } from './errors.ts';
 export { createInterimPolicy } from './interim.ts';
 export { memberGrants, memberGrantsQuery, type MemberGrant } from './member-grants.ts';
 export { parsedInput, type Operation } from './operation.ts';

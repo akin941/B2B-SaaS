@@ -71,6 +71,8 @@ const SEEDS = [1, 2, 3, 4, 5, 6];
 const STEPS = 150;
 /** Refusals of the owner rule, over all sequences: without one the rule was never met. */
 let lastOwner = 0;
+/** Assignments to an inactive member that were refused for that. */
+let inactiveMet = 0;
 
 describe('random sequences of commands', () => {
   it.each(SEEDS)('keep the invariants (seed %i)', async (seed) => {
@@ -140,6 +142,7 @@ describe('random sequences of commands', () => {
         'assign',
         'assign',
         'assign',
+        'assignInactive',
         'revoke',
         'revoke',
         'revoke',
@@ -152,11 +155,17 @@ describe('random sequences of commands', () => {
         'node',
       ] as const);
       if (operation === 'revoke' && now.assignments.length === 0) continue;
+      const inactive = now.members.filter((m) => m.status === 'inactive');
+      if (operation === 'assignInactive' && inactive.length === 0) continue;
+      /** Whom a command of this step would give a role. */
+      let given: State['members'][number] | undefined;
+      let reason: string | undefined;
       try {
         await world.inTenant(tenant.id, async (tx, ctx) => {
-          if (operation === 'assign') {
+          if (operation === 'assign' || operation === 'assignInactive') {
+            given = operation === 'assign' ? assignee() : pick(inactive);
             await assignRole.execute(tx, ctx, {
-              ...{ membershipId: assignee().id, roleId: role().id, orgNodeId: node() },
+              ...{ membershipId: given.id, roleId: role().id, orgNodeId: node() },
             });
           } else if (operation === 'revoke') {
             await revokeRole.execute(tx, ctx, { id: pick(now.assignments).id });
@@ -185,11 +194,15 @@ describe('random sequences of commands', () => {
           }
         });
         done[operation] = (done[operation] ?? 0) + 1;
+        // Whoever was given a role was active when it was given.
+        expect(given?.status, `seed ${String(seed)}, step ${String(step)}`).not.toBe('inactive');
       } catch (error) {
         const { code, params } = error as { code?: string; params?: { reason?: string } };
+        reason = params?.reason;
         if (!REFUSALS.has(code ?? '')) throw error;
         refused += 1;
         if (params?.reason === 'role.last_owner') lastOwner += 1;
+        if (operation === 'assignInactive' && reason === 'role.member_inactive') inactiveMet += 1;
       }
 
       const [counts] = await world.rows<{ owners: number; bad: number; twice: number }>(
@@ -218,7 +231,8 @@ describe('random sequences of commands', () => {
     expect(refused).toBeGreaterThan(3);
   });
 
-  it('have met the owner rule', () => {
+  it('have met the owner rule and an inactive assignee', () => {
     expect(lastOwner).toBeGreaterThan(0);
+    expect(inactiveMet).toBeGreaterThan(0);
   });
 });

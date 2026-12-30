@@ -68,10 +68,9 @@ ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.role_grant FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
--- A grant is added or removed; of one that is there only the scope can change, and the trigger below
--- judges it. Which role and which permission it is stays.
+-- A grant is added or removed, never edited.
 REVOKE ALL ON app.role_grant FROM app_runtime;
-GRANT SELECT, INSERT, UPDATE (scope), DELETE ON app.role_grant TO app_runtime;
+GRANT SELECT, INSERT, DELETE ON app.role_grant TO app_runtime;
 
 -- What a foreign key cannot hold, held for every writer: a removed permission is not granted, and
 -- a scope is one that the permission declares. An unknown key is left to the foreign key.
@@ -130,9 +129,9 @@ ALTER TABLE app.role_assignment FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON app.role_assignment FOR ALL TO app_runtime
   USING (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))
   WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid));
--- Of an assignment only the node can change (the owner rule judges that); whose it is, of which
--- role, and who made it stay.
+-- An assignment is made and removed, never edited, so that assigned_by stays true. Whoever gives an
+-- UPDATE on org_node_id brings with it a guard of the owner rule for a move (the triggers of
+-- 20261231010100 see a removal alone) and a new assigned_by and assigned_at for the moved row.
 REVOKE ALL ON app.role_assignment FROM app_runtime;
-GRANT SELECT, INSERT (tenant_id, id, membership_id, role_id, org_node_id),
-  UPDATE (org_node_id), DELETE
+GRANT SELECT, INSERT (tenant_id, id, membership_id, role_id, org_node_id), DELETE
   ON app.role_assignment TO app_runtime;

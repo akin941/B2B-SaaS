@@ -750,7 +750,7 @@ const authzTable = (
   privileges: { app_runtime, app_auth: [], app_queue: [] },
 });
 /** The owner rule of packages/authz/migrations: one function behind both of its triggers. */
-const KEEP_OWNER = 'a8a224ed6ee08f7d48c35624d38e983415f6a5921275027c30c903f5abe2861a';
+const KEEP_OWNER = '8d36e5ba3c290af6124ceb75905673f5c20b1f9f02b5245a58581c185ca7657f';
 /** A trigger of the owner rule: not run for app_auth, which writes neither table. */
 const ownerTrigger = (
   table: string,
@@ -778,17 +778,12 @@ const ROLES: readonly AllowlistEntry[] = [
   ),
   authzTable(
     'role_grant',
-    ['SELECT', 'INSERT', 'UPDATE(scope)', 'DELETE'],
-    'A grant is added or removed; only its scope changes',
+    ['SELECT', 'INSERT', 'DELETE'],
+    'A grant is added or removed, never edited',
   ),
   authzTable(
     'role_assignment',
-    [
-      'SELECT',
-      'INSERT(tenant_id,id,membership_id,role_id,org_node_id)',
-      'UPDATE(org_node_id)',
-      'DELETE',
-    ],
+    ['SELECT', 'INSERT(tenant_id,id,membership_id,role_id,org_node_id)', 'DELETE'],
     "An assignment is made and removed; who made it and when is the database's to say",
   ),
   {
@@ -809,13 +804,6 @@ const ROLES: readonly AllowlistEntry[] = [
     'DELETE',
     '(old.org_node_id IS NULL)',
     'Refuses to take the last owner of a tenant away by removing an assignment',
-  ),
-  ownerTrigger(
-    'role_assignment',
-    'role_assignment_move_keeps_owner',
-    'UPDATE OF org_node_id',
-    '(old.org_node_id IS NULL) AND (new.org_node_id IS NOT NULL)',
-    'Refuses to take the last owner of a tenant away by moving it to a subtree',
   ),
   ownerTrigger(
     'membership',

@@ -312,7 +312,8 @@ registerRowFactory('app.role', {
 });
 
 registerRowFactory('app.role_grant', {
-  denied: ['MOVE'],
+  // Added or removed, never edited.
+  denied: ['UPDATE', 'MOVE'],
   row: async (tx, tenantId) => ({
     // A permission of fixtures/module-rows.
     values: {
@@ -324,7 +325,7 @@ registerRowFactory('app.role_grant', {
 });
 
 registerRowFactory('app.role_assignment', {
-  denied: ['MOVE'],
+  denied: ['UPDATE', 'MOVE'],
   row: async (tx, tenantId, auth) => {
     const role = await ownRole(tx, tenantId);
     const membership = randomUUID();

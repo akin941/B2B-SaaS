@@ -164,11 +164,6 @@ describe('the last owner of a tenant', () => {
     const attempts: [string, unknown[]][] = [
       [DELETE, [only.assignment.id]],
       [`DELETE FROM app.role_assignment`, []],
-      // Moved to a subtree in place.
-      [
-        `UPDATE app.role_assignment SET org_node_id = $2 WHERE id = $1`,
-        [only.assignment.id, tenant.branch],
-      ],
       [DEACTIVATE, [only.id]],
     ];
     for (const [text, values] of attempts) {
@@ -185,7 +180,6 @@ describe('the last owner of a tenant', () => {
     const triggers = (how: 'ENABLE' | 'DISABLE') =>
       world.superuser.query(`
         ALTER TABLE app.role_assignment ${how} TRIGGER role_assignment_keeps_owner;
-        ALTER TABLE app.role_assignment ${how} TRIGGER role_assignment_move_keeps_owner;
         ALTER TABLE app.membership ${how} TRIGGER membership_keeps_owner`);
     await triggers('DISABLE');
     try {
@@ -201,6 +195,63 @@ describe('the last owner of a tenant', () => {
     } finally {
       await triggers('ENABLE');
     }
+  });
+
+  it('is not lost to one statement that takes the assignment and the membership', async () => {
+    const only = await anOwner();
+    const client = await open();
+    try {
+      // Each trigger sees what the other half of the statement has done.
+      await expect(
+        client.query(
+          `WITH gone AS (DELETE FROM app.role_assignment WHERE id = $1)
+           UPDATE app.membership SET status = 'inactive' WHERE id = $2`,
+          [only.assignment.id, only.id],
+        ),
+      ).rejects.toMatchObject({ constraint: 'tenant_last_owner' });
+    } finally {
+      await client.end();
+    }
+    expect(await owners()).toEqual([only.id]);
+  });
+
+  it('is not lost where an assignment of an inactive member is removed meanwhile', async () => {
+    const [x, y] = [await anOwner(), await anOwner()];
+    await deactivate(x.id);
+    await inTwo(async (one, two) => {
+      await one.query(DELETE, [x.assignment.id]);
+      // Both commit while the first is open: the one comes back, the other goes.
+      await world.superuser.query(`UPDATE app.membership SET status = 'active' WHERE id = $1`, [
+        x.id,
+      ]);
+      const second = two
+        .query(DEACTIVATE, [y.id])
+        .then(() => two.query('COMMIT'))
+        .catch((error: unknown) => error);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await one.query('COMMIT');
+      expect(await second).toMatchObject({ constraint: 'tenant_last_owner' });
+    });
+    expect(await owners()).toEqual([y.id]);
+  });
+
+  it('is what the assignment of one who cannot act waits for', async () => {
+    const only = await anOwner();
+    const away = await anOwner();
+    await deactivate(away.id);
+    await revoke(away.assignment);
+    // With no acting owner, the assignment of an inactive member does not go either.
+    await world.superuser.query(`UPDATE app.app_user SET status = 'disabled' WHERE id = $1`, [
+      only.userId,
+    ]);
+    const other = await world.member(tenant.id, { status: 'inactive' });
+    const id = newId();
+    await world.superuser.query(
+      `INSERT INTO app.role_assignment (tenant_id, id, membership_id, role_id, assigned_by)
+       VALUES ($1, $2, $3, $4, 'system:test')`,
+      [tenant.id, id, other.id, owner],
+    );
+    await expect(revoke({ ...only.assignment, id })).rejects.toMatchObject(LAST);
   });
 
   it('is not taken away under an older snapshot', async () => {

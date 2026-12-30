@@ -1,4 +1,4 @@
--- contract: 20261222100200_membership.sql covers trigger app.membership.membership_keeps_owner -- the previous version assigns no role, so it deactivates no owner and the trigger returns at once
+-- contract: 20261222100200_membership.sql covers trigger app.membership.membership_keeps_owner -- the previous version writes no assignment; beside this version or after a code rollback it can still deactivate an owner, which fails closed there with the database's 23001
 -- A tenant that has an owner keeps one: an active internal member, of an active account, who holds
 -- the preset `owner` for the whole tenant. Held in the database, because two writers can take the
 -- last one away: the removal of an assignment (packages/authz) and the deactivation of a membership
@@ -36,16 +36,15 @@ AS $$
 DECLARE
   member pg_catalog.uuid;
 BEGIN
-  -- Whether what is taken away is an owner's: an assignment for the whole tenant of an active
-  -- member. Also where the account is disabled: it may be enabled again, and taking the last such
-  -- assignment would leave nothing to come back to.
+  -- Whether what is taken away is an owner's. An assignment is judged by itself, whoever holds it:
+  -- what else the statement, or another transaction, does to the member is not seen here, and a
+  -- member who cannot act now may be able to again. So the assignment of an inactive member goes
+  -- only while an active owner remains.
   IF TG_TABLE_NAME = 'role_assignment' THEN
     member := OLD.membership_id;
     IF OLD.org_node_id IS NOT NULL OR NOT EXISTS (
       SELECT FROM app.role AS r
-      JOIN app.membership AS m ON m.tenant_id = r.tenant_id AND m.id = OLD.membership_id
       WHERE r.tenant_id = OLD.tenant_id AND r.id = OLD.role_id AND r.preset_key = 'owner'
-        AND m.status = 'active' AND m.type = 'internal'
     ) THEN
       RETURN NULL;
     END IF;
@@ -105,12 +104,6 @@ REVOKE ALL ON FUNCTION app.keep_tenant_owner() FROM PUBLIC, app_runtime, app_aut
 -- that) and cannot read what the function reads.
 CREATE TRIGGER role_assignment_keeps_owner AFTER DELETE ON app.role_assignment
   FOR EACH ROW WHEN (current_user <> 'app_auth' AND OLD.org_node_id IS NULL)
-  EXECUTE FUNCTION app.keep_tenant_owner();
--- Moved from the whole tenant to a subtree.
-CREATE TRIGGER role_assignment_move_keeps_owner AFTER UPDATE OF org_node_id ON app.role_assignment
-  FOR EACH ROW WHEN (
-    current_user <> 'app_auth' AND OLD.org_node_id IS NULL AND NEW.org_node_id IS NOT NULL
-  )
   EXECUTE FUNCTION app.keep_tenant_owner();
 CREATE TRIGGER membership_keeps_owner AFTER UPDATE OF status, type ON app.membership
   FOR EACH ROW WHEN (

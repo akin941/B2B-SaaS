@@ -27,8 +27,14 @@ export interface OperatorQueries {
 }
 
 const Limits = z
-  .record(z.string().regex(/^[a-z][a-z0-9_]{0,62}$/), z.int().nonnegative())
-  .refine((limits) => JSON.stringify(limits).length <= 512);
+  .unknown()
+  // A record drops this key without a word: what would not be stored as given is refused.
+  .refine((limits) => !(limits instanceof Object && Object.hasOwn(limits, '__proto__')))
+  .pipe(
+    z
+      .record(z.string().regex(/^[a-z][a-z0-9_]{0,62}$/), z.int().nonnegative())
+      .refine((limits) => JSON.stringify(limits).length <= 512),
+  );
 /** Past these the database and `Date` disagree about what a moment is. */
 const moment = z.date().min(new Date('2000-01-01')).max(new Date('9999-01-01'));
 
@@ -48,7 +54,9 @@ const NewEntitlement = z
   .refine(({ validFrom, validTo }) => !validFrom || validTo === null || validTo > validFrom, {
     path: ['validTo'],
   });
-export type NewEntitlement = z.input<typeof NewEntitlement>;
+export type NewEntitlement = Omit<z.input<typeof NewEntitlement>, 'limits'> & {
+  readonly limits: Readonly<Record<string, number>>;
+};
 
 export interface EntitlementChange {
   /** `null`: there was no row. */
@@ -60,6 +68,27 @@ const COLUMNS = 'id, module_key, valid_from, valid_to, limits, version';
 
 const rowsOf = async (db: OperatorQueries, text: string, values: unknown[]) =>
   (await db.query(text, values)).rows as unknown as EntitlementRow[];
+
+/** `VERSION_CONFLICT`, with what is there instead, so that the operator need not guess. */
+export class EntitlementConflict extends AppError {
+  /** `null`: there is no row. */
+  readonly current: Entitlement | null;
+
+  constructor(current: EntitlementRow | undefined) {
+    super('VERSION_CONFLICT');
+    this.current = current ? entitlementOf(current) : null;
+  }
+}
+
+/** The row of this module, locked until the transaction ends. */
+async function currentRow(db: OperatorQueries, key: string): Promise<EntitlementRow | undefined> {
+  const [row] = await rowsOf(
+    db,
+    `SELECT ${COLUMNS} FROM app.entitlement WHERE module_key = $1 FOR NO KEY UPDATE`,
+    [key],
+  );
+  return row;
+}
 
 /** As `optionalModule` of modules.ts: a module that exists, and needs a licence. */
 async function assertLicensable(db: OperatorQueries, key: string): Promise<void> {
@@ -115,8 +144,8 @@ async function write(
  * Row-level security holds every statement to that one tenant.
  *
  * @throws AppError VALIDATION_FAILED for a wrong field or a core module; NOT_FOUND for an unknown
- * or removed module or an unknown tenant; VERSION_CONFLICT where the row is not as
- * `expectedVersion` says
+ * or removed module or an unknown tenant; EntitlementConflict (VERSION_CONFLICT) where the row is
+ * not as `expectedVersion` says
  */
 export async function setEntitlement(
   db: OperatorQueries,
@@ -124,19 +153,16 @@ export async function setEntitlement(
 ): Promise<EntitlementChange> {
   const data = parsed(NewEntitlement, input);
   await assertLicensable(db, data.moduleKey);
-  const [row] = await rowsOf(
-    db,
-    `SELECT ${COLUMNS} FROM app.entitlement WHERE module_key = $1 FOR NO KEY UPDATE`,
-    [data.moduleKey],
-  );
-  if ((row?.version ?? null) !== data.expectedVersion) throw new AppError('VERSION_CONFLICT');
+  const row = await currentRow(db, data.moduleKey);
+  if ((row?.version ?? null) !== data.expectedVersion) throw new EntitlementConflict(row);
   if (data.validFrom === undefined && data.validTo !== null) {
     const start =
       row?.valid_from ?? ((await db.query('SELECT now() AS now')).rows[0]?.['now'] as Date);
     if (data.validTo <= start) throw new AppError('VALIDATION_FAILED', { fields: 'validTo' });
   }
   const next = await write(db, data, row);
-  if (!next) throw new AppError('VERSION_CONFLICT');
+  // Another first grant has committed since the look: the next statement sees it.
+  if (!next) throw new EntitlementConflict(await currentRow(db, data.moduleKey));
   const before = row ? entitlementOf(row) : null;
   const after = entitlementOf(next);
   await recordOperatorAudit(

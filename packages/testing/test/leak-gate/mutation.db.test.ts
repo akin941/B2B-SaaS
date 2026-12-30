@@ -537,6 +537,15 @@ const MUTATIONS: readonly Mutation[] = [
     needs: 'no INSERT',
   },
   {
+    // Every insert of the suite names more columns, and is refused as before.
+    name: 'INSERT of one column given where the row factory denies it',
+    mutate: (table, { column }) => `GRANT INSERT (${column}) ON ${table} TO app_runtime`,
+    revert: (table, { column }) => `REVOKE INSERT (${column}) ON ${table} FROM app_runtime`,
+    catalog: 'exact-privileges',
+    behaviour: { runtime: ['own-row'] },
+    needs: 'no INSERT',
+  },
+  {
     name: 'UPDATE given where the row factory denies it',
     mutate: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
     revert: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,

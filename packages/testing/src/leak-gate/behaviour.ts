@@ -492,11 +492,26 @@ async function withoutTenant(bench: Bench, options: BehaviourOptions) {
   }
 }
 
+/**
+ * Where the factory says that the application may not insert: of no column either. The statements
+ * of the suite name every column of a row, so a grant of some would read as none.
+ */
+async function noColumnInsert(bench: Bench, { runAs, tenants }: BehaviourOptions) {
+  if (bench.expected('INSERT', false) !== 'denied') return;
+  const { rows } = await runAs(tenants[0], (tx) =>
+    tx.query(`SELECT pg_catalog.has_any_column_privilege($1, 'INSERT') AS held`, [bench.table.sql]),
+  );
+  if (rows[0]?.['held'] !== false) {
+    bench.add('own-row', 'INSERT is denied by the factory, and a column of the table may be');
+  }
+}
+
 /** What `app_runtime` can do to another tenant's rows, and to its own. */
 export const runPolicyBehaviour = (options: BehaviourOptions): Promise<BehaviourResult> =>
   eachTable(options, async (bench) => {
     const { runAs, runWith, tenants } = options;
     const [a, b] = tenants;
+    await noColumnInsert(bench, options);
     if (!(await ownVisible(bench, runAs, tenants))) return;
     await attack(bench, options, [a, b]);
     await attack(bench, options, [b, a]);

@@ -2,6 +2,7 @@
  * Entitlements and module states: the application through `app_runtime` and the pooler, the
  * operator as `app_owner` in a transaction of its own.
  */
+import { recordAudit } from '@aibos/audit';
 import { Secret } from '@aibos/config';
 import { newId, type TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
@@ -439,6 +440,28 @@ describe('the application', () => {
     expect(await rows()).toEqual(before);
   });
 
+  it('may not add an event in the name of the operator', async () => {
+    const event = (name: string) => {
+      const ctx = issueTenantContext(db, {
+        tenantId,
+        actor: { type: 'system', name },
+        requestId: newId(),
+      });
+      return db.withTenantTx(ctx, (tx) =>
+        recordAudit(tx, ctx, {
+          actionKey: 'platform.entitlement.set',
+          actionVersion: 1,
+          resourceType: 'entitlement',
+          outcome: 'succeeded',
+        }),
+      );
+    };
+    await expect(event('operator')).rejects.toMatchObject({ code: '42501' });
+    expect(await events()).toEqual([]);
+    await event('seed');
+    expect(await events()).toHaveLength(1);
+  });
+
   it('reads the licence of its tenant', async () => {
     await grant();
     const found = await inTenant((tx) => sql`SELECT module_key FROM app.entitlement`.execute(tx));
@@ -490,6 +513,23 @@ describe('the operator', () => {
     expect(rows).toEqual([
       { actor_type: 'system', actor_id: 'system:operator', resource_type: 'entitlement' },
     ]);
+  });
+
+  it('takes no limit that it would not store', async () => {
+    const limits = JSON.parse('{"seats": 1, "__proto__": 2}') as Record<string, number>;
+    await expect(operate({ limits })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { fields: 'limits' },
+    });
+    expect(await everything(tenantId)).toEqual([]);
+  });
+
+  it('says what is there where the version is another', async () => {
+    await grant({ limits: { seats: 4 } });
+    await expect(operate({ expectedVersion: 7 })).rejects.toMatchObject({
+      code: 'VERSION_CONFLICT',
+      current: { limits: { seats: 4 }, version: 1 },
+    });
   });
 
   it('refuses a tenant that does not exist', async () => {

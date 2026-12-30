@@ -2627,6 +2627,11 @@ describe('the licence table', () => {
          WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))`,
       only('policy-exact', EVENTS),
     ],
+    [
+      "the operator's name no longer reserved",
+      `DROP POLICY operator_name_reserved ON ${EVENTS}`,
+      only('policy-exact', EVENTS),
+    ],
   ])('is red for %s', async (_, statement, expected) => {
     await changed.owner.query(statement);
     expect(pairs((await changed.audit(ALLOWLIST)).violations)).toEqual(expectedPairs(expected));

@@ -5,7 +5,12 @@
  */
 import { loadConfig } from '@aibos/config';
 import { withOperatorTransaction } from '@aibos/db/migrate';
-import { setEntitlement, type Entitlement, type NewEntitlement } from '@aibos/platform';
+import {
+  EntitlementConflict,
+  setEntitlement,
+  type Entitlement,
+  type NewEntitlement,
+} from '@aibos/platform';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { MigrateEnv } from './config.ts';
@@ -29,22 +34,36 @@ const OPTIONS = {
   apply: { type: 'boolean' },
 } as const;
 
-/** With an offset or `Z`: a time without one is another moment on another machine. */
-const time = z.iso.datetime({ offset: true }).transform((text) => new Date(text));
+/**
+ * With an offset or `Z`: a time without one is another moment on another machine. No finer than a
+ * millisecond: what is finer would be cut off without a word.
+ */
+const time = z.iso
+  .datetime({ offset: true })
+  .refine((text) => !/\.\d{4}/.test(text))
+  .transform((text) => new Date(text));
+
+/**
+ * Only what is stored as it is written, spaces aside: of a repeated key the last would win, and a
+ * number can be rounded.
+ */
+const json = z.string().transform((text, context): unknown => {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (JSON.stringify(value) === text.replace(/\s+/g, '')) return value;
+  } catch {
+    // Told below, as what would be read otherwise is.
+  }
+  context.addIssue({ code: 'custom' });
+  return z.NEVER;
+});
 
 const Arguments = z.object({
   tenant: z.uuid(),
   module: z.string(),
   'valid-from': time.optional(),
   'valid-to': z.union([z.literal('none').transform(() => null), time]),
-  limits: z.string().transform((text, context): unknown => {
-    try {
-      return JSON.parse(text);
-    } catch {
-      context.addIssue({ code: 'custom', message: 'no JSON' });
-      return z.NEVER;
-    }
-  }),
+  limits: json,
   'expected-version': z.union([
     z.literal('none').transform(() => null),
     z
@@ -61,11 +80,21 @@ export function parseArguments(args: readonly string[]): {
   readonly input: NewEntitlement;
   readonly apply: boolean;
 } {
-  let values: unknown;
-  try {
-    ({ values } = parseArgs({ args: [...args], options: OPTIONS }));
-  } catch {
-    throw new UsageError(`usage: ${USAGE}`);
+  const given = () => {
+    try {
+      return parseArgs({ args: [...args], options: OPTIONS, tokens: true });
+    } catch {
+      throw new UsageError(`usage: ${USAGE}`);
+    }
+  };
+  const { values, tokens } = given();
+  // The last one would win without a word.
+  const names = tokens.flatMap((token) => (token.kind === 'option' ? [token.name] : []));
+  const again = [...new Set(names.filter((name, at) => names.indexOf(name) !== at))];
+  if (again.length > 0) {
+    throw new UsageError(
+      `given more than once: ${again.map((name) => `--${name}`).join(', ')}; usage: ${USAGE}`,
+    );
   }
   const parsed = Arguments.safeParse(values);
   if (!parsed.success) {
@@ -121,7 +150,12 @@ export async function setEntitlementMode(
     );
     if (!apply) throw new DryRun();
   }).catch((error: unknown) => {
-    if (!(error instanceof DryRun)) throw error;
+    if (error instanceof DryRun) return;
+    if (error instanceof EntitlementConflict) {
+      log(`tenant ${tenantId}, module ${input.moduleKey}`);
+      log(`current: ${shown(error.current)}`);
+    }
+    throw error;
   });
   // After the commit or the rollback: what is printed has happened.
   for (const line of lines) log(line);

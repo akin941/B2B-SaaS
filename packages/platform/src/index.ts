@@ -17,6 +17,7 @@ export {
   type ModuleSwitch,
 } from './modules.ts';
 export {
+  EntitlementConflict,
   setEntitlement,
   type EntitlementChange,
   type NewEntitlement,

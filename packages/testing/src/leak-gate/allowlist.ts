@@ -632,9 +632,9 @@ const AUDIT: readonly AllowlistEntry[] = [
     object: 'app.audit_event',
     exempts: ['policy-exact'],
     reason:
-      "The tenant policy, and the adding of the operator's events. app_runtime adds events and " +
-      'reads them; it changes and removes none, and says neither when one happened nor who acted. ' +
-      'app_auth has nothing here',
+      "The tenant policy, the adding of the operator's events, and their name kept from the " +
+      'application. app_runtime adds events and reads them; it changes and removes none, and says ' +
+      'neither when one happened nor who acted. app_auth has nothing here',
     replacement: [
       tenantPolicy('tenant_id'),
       operatorPolicy(
@@ -643,6 +643,14 @@ const AUDIT: readonly AllowlistEntry[] = [
         `((tenant_id = ${setting('app.tenant_id')}) AND (actor_type = 'system'::text) AND ` +
           `(actor_id = 'system:operator'::text))`,
       ),
+      {
+        name: 'operator_name_reserved',
+        roles: ['app_runtime'],
+        command: 'INSERT',
+        permissive: false,
+        using: null,
+        check: `(actor_id IS DISTINCT FROM 'system:operator'::text)`,
+      },
     ],
     privileges: {
       app_runtime: [

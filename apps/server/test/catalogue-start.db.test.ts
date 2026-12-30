@@ -200,6 +200,9 @@ describe('a database of the version before the catalogue, with rows', () => {
       '20261230100100_entitlement.sql',
       '20261230100200_module_state.sql',
       '20261230100300_permission.sql',
+      '20261231020000_entitlement_operator.sql',
+      '20261231020100_audit_operator.sql',
+      '20261231020200_entitlement_read_only.sql',
     ]);
     await sync();
     await start(old.name);

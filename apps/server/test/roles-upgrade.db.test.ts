@@ -11,7 +11,14 @@ import {
   repositoryRoot,
   type ScratchDb,
 } from '@aibos/db/test-support';
-import { copyFileSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -176,5 +183,81 @@ describe('a migration that removes a permission', () => {
       await migrate(scratch, [...roots, added]);
       expect(await grants()).toEqual(expected);
     });
+  });
+});
+
+/** The statement block of the document after the marker, exactly as it stands there. */
+function documented(marker: string): string {
+  const text = readFileSync(
+    resolve(repositoryRoot, 'docs/security/PERMISSION_CATALOGUE.md'),
+    'utf8',
+  );
+  const after = text.split(`<!-- ${marker} -->`)[1] ?? '';
+  const block = /^\s*```sql\n([\s\S]*?)\n\s*```/.exec(after)?.[1];
+  if (!block) throw new Error(`no statements after the marker ${marker}`);
+  return block;
+}
+
+describe('a preset that loses a permission', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'preset-loses-'));
+  afterAll(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('loses it in every tenant by the documented migration, and nothing else does', async () => {
+    const scratch = await createScratchDatabase({ migrationRoots: roots });
+    const client = await scratch.connect('superuser');
+    try {
+      const [first, second, own] = [newId(), newId(), newId()];
+      for (const tenant of [first, second]) {
+        await client.query(
+          `INSERT INTO app.tenant (id, slug, name, locale, base_currency)
+           VALUES ($1::uuid, $1::text, 'T', 'en', 'EUR')`,
+          [tenant],
+        );
+      }
+      await sync(scratch);
+      // A role of a tenant's own with the same permission: not the preset's to take from.
+      await client.query(`INSERT INTO app.role (tenant_id, id, name) VALUES ($1, $2, 'Own')`, [
+        first,
+        own,
+      ]);
+      await client.query(
+        `INSERT INTO app.role_grant (tenant_id, id, role_id, permission_key, scope)
+         VALUES ($1, gen_random_uuid(), $2, 'organization.node.manage', 'organization')`,
+        [first, own],
+      );
+      const holders = async (): Promise<unknown[]> =>
+        (
+          await client.query(
+            `SELECT coalesce(r.preset_key, r.name) AS role, count(*)::int AS tenants
+             FROM app.role_grant AS g
+             JOIN app.role AS r ON r.tenant_id = g.tenant_id AND r.id = g.role_id
+             WHERE g.permission_key = 'organization.node.manage' GROUP BY 1 ORDER BY 1`,
+          )
+        ).rows as unknown[];
+      expect(await holders()).toEqual([
+        { role: 'Own', tenants: 1 },
+        { role: 'manager', tenants: 2 },
+        { role: 'owner', tenants: 2 },
+      ]);
+      writeFileSync(
+        join(directory, '20261231100000_manager_loses.sql'),
+        documented('sql: a preset loses a permission'),
+      );
+      await migrate(scratch, [...roots, directory]);
+      expect(await holders()).toEqual([
+        { role: 'Own', tenants: 1 },
+        { role: 'owner', tenants: 2 },
+      ]);
+      const { rows } = await client.query(
+        `SELECT 1 FROM pg_class WHERE relnamespace = 'app'::regnamespace
+           AND relrowsecurity AND NOT relforcerowsecurity`,
+      );
+      expect(rows).toEqual([]);
+    } finally {
+      await client.end();
+      await scratch.drop();
+    }
   });
 });

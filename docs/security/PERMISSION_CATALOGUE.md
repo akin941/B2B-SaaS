@@ -8,6 +8,7 @@ Her paket veya modül izinlerini `definePermissions` ile ilan eder (`@aibos/auth
 
 - `platform`, `organization`, `identity`, `audit`, `authz` **çekirdek** modüllerdir: hak istemez, kapatılamaz. Liste kodda (`CORE_MODULES`) ve veritabanında (`module_kind_check`) aynıdır; yeni çekirdek modül migration ister.
 - `GET` olmayan ama yalnız okuyan route `reads: true` der ve okuma izni alır; `GET` route yazma izni alamaz. Uymayan route'la sunucu başlamaz.
+- Yeni bir izin beyan eden sürüm onu `owner` preset'ine de ekler ([aşağıda](#sistem-presetleri)); eklemezse test kırmızıdır.
 - Her tenant tablosu tam bir entity'nin tablosudur ya da `UNDECLARED_TABLES` listesinde gerekçesiyle durur (`catalogue-start.db.test.ts`).
 
 ## Deploy sırası
@@ -47,7 +48,7 @@ Anahtar modül değiştiremez: modül anahtarın ilk parçasıdır ve `permissio
 
 Satır silinmez, işaretlenir. Yeniden adlandırma = burada kaldırma + senkronun eklemesi.
 
-1. **Aynı sürümde** koddan beyanı, izni kullanan route'ları, komut ve query'leri ve geçici politikanın üye listesini kaldır veya değiştir; kaldırma migration'ı bu kodla birlikte yayınlanır.
+1. **Aynı sürümde** koddan beyanı, izni kullanan route'ları, komut ve query'leri, geçici politikanın üye listesini ve **sistem preset'lerini** (`SYSTEM_PRESETS`, `packages/authz/src/presets.ts`) kaldır veya değiştir; kaldırma migration'ı bu kodla birlikte yayınlanır. Preset'te unutulan bir izin **sessizce atlanır** (provisioning ve senkron onu yazmaz); yalnız `apps/server` testi yakalar.
 2. Migration izni **ekleyerek de** işaretler, böylece anahtarı hiç görmemiş (yeni kurulan) veritabanı da aynı şeyi reddeder. Örnek, bir testin uyguladığı fixture'dır: [`20261231100000_rename_organization_node_manage.sql`](../../packages/testing/fixtures/catalogue-rename/20261231100000_rename_organization_node_manage.sql). Migration paketi: `packages/authz/migrations`.
 3. **Aynı migration grant'lar hakkında karar verir** ve hangisini yaptığını yazar.
    - **Silmek (varsayılan, dar olan; fixture bunu yapar):** kimse kendisine verilmemiş bir adla hak tutmaz. Preset rolüne yeni ad [önerilir](#sistem-presetleri), tenant'ın kendi rolüne tenant verir.
@@ -87,15 +88,40 @@ Bir **modül** kodu terk ediyorsa (izni olsun olmasın) aynı migration izinleri
 
 ### Sistem preset'leri
 
-`owner`, `manager`, `member` (`SYSTEM_PRESETS`, `packages/authz/src/presets.ts`); izinler liste olarak yazılır, `apps/server` her girdiyi kataloğa karşı sınar. Tenant provisioning'de ve senkronda **eksikse** oluşturulur; var olan preset rolüne, grant'ına ve atamasına **dokunulmaz**, kimseye atama yapılmaz. Preset düzenlenmez, kopyalanır.
+`owner`, `manager`, `member` (`SYSTEM_PRESETS`, `packages/authz/src/presets.ts`); izinler liste olarak yazılır, `apps/server` her girdiyi kataloğa karşı sınar. **`owner` preset'i kataloğun tamamını tutar:** yeni izin ekleyen sürüm onu `owner`'a da yazar (`apps/server/test/roles-presets.db.test.ts`, "give the owner every permission of the whole catalogue"). Tenant provisioning'de ve senkronda **eksikse** oluşturulur; var olan preset rolüne, grant'ına ve atamasına **dokunulmaz**, kimseye atama yapılmaz. Preset düzenlenmez, kopyalanır.
 
-Yeni sürümde preset'e eklenen izin **önerilir**: `presetOffer(preset, roldeki grant'lar)` farkı verir, `takePresetGrants` (`authz.role.manage`) rolü bu sürümün preset'ine getirir (eklenen de çıkarılan da). O zamana kadar tenant eski hâliyle kalır; preset'ten güvenlik nedeniyle izin çıkaran sürüm bunu ayrıca ele almalıdır (migration). Senkron preset eklemek için aynı transaction içinde `app.tenant`, `app.role`, `app.role_grant`, `app.audit_event` tablolarında `FORCE` RLS'i kaldırıp geri koyar: bu süre boyunca bu tablolar `ACCESS EXCLUSIVE` kilitlidir.
+Yeni sürümde preset'e eklenen izin **önerilir**: `presetOffer(preset, roldeki grant'lar)` farkı verir, `takePresetGrants` (`authz.role.manage`) rolü bu sürümün preset'ine getirir (eklenen de çıkarılan da). O zamana kadar tenant eski hâliyle kalır. Senkron, bir preset rolü bu sürümün beyanından **az** tutan tenant sayısını preset başına bir satırda söyler; hiçbir şeyi değiştirmez.
 
-Provisioning, veritabanında (senkronlanmadığı için) olmayan izni grant etmez; sonradan önerilir.
+**Tenant'lara taşınmayanlar:**
+
+- Preset'in **adı ve açıklaması** yalnız rol oluşturulurken yazılır; sonradan değişen ad veya açıklama var olan tenant'lara gitmez (`takePresetGrants` yalnız grant'ları alır).
+- Preset **anahtarı kaldırılmaz ve yeniden adlandırılmaz.** Yapılırsa tenant'ta düzenlenemeyen, adı değiştirilemeyen, arşivlenemeyen bir rol kalır ve `takePresetGrants` `role.not_preset` der. `owner` hiçbir şekilde yeniden adlandırılamaz: owner kuralının trigger'ları bu anahtarı arar.
+- Preset'ten **çıkarılan** izin var olan tenant'lardan kendiliğinden gitmez. Güvenlik nedeniyle çıkaran sürüm, preset'i koddan değiştirmenin yanında bir migration yayınlar (bu test edilen biçimdir; anahtarları değiştirin):
+
+  <!-- sql: a preset loses a permission -->
+  ```sql
+  SET LOCAL lock_timeout = '2s';
+  -- The owner sees no tenant row under forced row-level security: lifted on every table that is read.
+  ALTER TABLE app.role NO FORCE ROW LEVEL SECURITY;
+  ALTER TABLE app.role_grant NO FORCE ROW LEVEL SECURITY;
+  DELETE FROM app.role_grant AS g USING app.role AS r
+    WHERE r.tenant_id = g.tenant_id AND r.id = g.role_id
+      AND r.preset_key = 'manager' AND g.permission_key = 'organization.node.manage';
+  ALTER TABLE app.role_grant FORCE ROW LEVEL SECURITY;
+  ALTER TABLE app.role FORCE ROW LEVEL SECURITY;
+  ```
+
+  `app.role` üzerindeki `NO FORCE` unutulursa birleşim hiçbir rol görmez ve migration **hata vermeden hiçbir şey yapmaz**. Rol sürümü ve audit değişmez (sürüm notuna yazılır). Preset'ten **kopyalanmış** tenant rolleri izni tutmaya devam eder; herkesten almak gerekiyorsa koşul preset anahtarı değil yalnız `permission_key` olur.
+
+**Hiç senkronlanmamış veritabanında provisioning** preset rollerini **grant'sız** oluşturur (yalnız katalogda olan izin yazılır) ve sonraki senkron onlara dokunmaz; yalnız "daha az tutuyor" satırını yazar. Öneri yolu bunu doldurur: tenant'ın tamamı için owner preset'ini tutan üye, rolü boş olsa da `takePresetGrants` çağırabilir ([aşağıda](#a2-03-için-kurallar)). Deploy sırası (migrate, sync, süreçler) bunu bugün önler; kurulum görevi provisioning'i senkrondan sonraya koyar.
+
+Senkron preset eklemek için aynı transaction içinde `app.tenant`, `app.role`, `app.role_grant`, `app.audit_event` tablolarında `FORCE` RLS'i kaldırıp geri koyar: bu süre boyunca bu tablolar `ACCESS EXCLUSIVE` kilitlidir.
+
+`createRole` ile `copyOf`, kaldırılmış bir izni ya da artık beyan edilmeyen bir kapsamı kopyaya **almaz**.
 
 ### Owner kuralı
 
-Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında iki trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi ve üyeliğin pasifleşmesi. İkisi de `authz.roles` kilidini **beklemeden** ister, sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Kilit alınamazsa ya da kalan owner'ın satırı o an başka bir işlemdeyse `VERSION_CONFLICT` (yeniden denenir); başka owner yoksa `CONFLICT` `role.last_owner`. Aynı anda gelen iki kaldırmanın **ikisi de** `VERSION_CONFLICT` alabilir.
+Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında üç trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi, atamanın tenant'ın tamamından bir alt ağaca taşınması ve üyeliğin pasifleşmesi. Üçü de `authz.roles` kilidini **beklemeden** ister, sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Kilit alınamazsa ya da kalan owner'ın satırı o an başka bir işlemdeyse `VERSION_CONFLICT` (yeniden denenir); başka owner yoksa `CONFLICT` `role.last_owner`. Aynı anda gelen iki kaldırmanın **ikisi de** `VERSION_CONFLICT` alabilir.
 
 - Yeni tenant'ın owner'ı **yoktur** (üyesi de yoktur), var olan tenant'lara senkron atama yapmaz: ilk owner `assignRole` ile verilir; bunu kimin yapacağı A2-03 / kurulum işidir.
 - Hesabı devre dışı bir owner "kalan owner" sayılmaz; ama **son** owner ataması hesabı devre dışı olsa da kaldırılamaz (hesap açılınca geri dönülecek atama kalsın).
@@ -104,7 +130,8 @@ Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye own
 ### A2-03 için kurallar
 
 - **Okuma:** `memberGrants(tx, membershipId)` tek deyim: atama → rol grant'ları → izin; üyelik aktif ve iç, düğüm (varsa) aktif, izin kaldırılmamış. Satır: `assignment_id, role_id, org_node_id, permission_key, scope`. Modülün kullanılabilirliği (`usableModules`), alt ağaç ve kapsamın anlamı okuyanındır. Kullanıcı hesabının durumu oturum katmanınındır.
-- **Kimse kendisinde olandan fazlasını atayamaz:** `exceedingGrants(tutulan, rolün grant'ları, hedef düğüm, contains)` boş dönmeli. Kapsam `SCOPES` sırasıyla, atama yeri alt ağaçla karşılaştırılır. Aynı kural grant eklemek (`setRoleGrants`) için de gerekir. **İstisna:** `takePresetGrants` kodun beyanını uygular; owner kendi rolüne henüz tutmadığı izni bununla alır.
+- **Kimse kendisinde olandan fazlasını atayamaz:** `exceedingGrants(tutulan, rolün grant'ları, hedef düğüm, contains)` boş dönmeli. Kapsam `SCOPES` sırasıyla, atama yeri alt ağaçla karşılaştırılır. Aynı kural grant eklemek (`setRoleGrants`) için de gerekir.
+- **`takePresetGrants`:** bir preset'in eklediklerini, kendisinde olanın ötesinde de, **yalnız tenant'ın tamamı için owner preset'ini tutan üye** alabilir; başka herkes için her komuttaki gibi `exceedingGrants` uygulanır. A2-03 bunu uygular.
 - **Atamak ve görmek iki ayrı karardır:** `authz.assignment.manage` üye listesini veya atamaları okuma hakkı vermez, `read` de atama hakkı vermez.
 - **Düğüm taşınırsa** atama alt ağacı izler (düğüm kimliğine bağlıdır). **Arşivlenirse** atama kalır ve hiçbir şey vermez.
 

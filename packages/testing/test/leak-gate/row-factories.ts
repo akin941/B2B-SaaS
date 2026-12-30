@@ -131,8 +131,8 @@ async function nextModule(tx: Tx, table: 'entitlement' | 'module_state'): Promis
 }
 
 registerRowFactory('app.entitlement', {
-  // It ends by its period, and whose it is stays.
-  denied: ['DELETE', 'MOVE'],
+  // The application reads it: the operator writes it, and it ends by its period.
+  denied: ['INSERT', 'UPDATE', 'DELETE', 'MOVE'],
   row: async (tx, tenantId) => {
     await ownTenant(tx, tenantId);
     return {

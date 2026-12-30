@@ -10,11 +10,15 @@ export {
 export {
   disableModule,
   enableModule,
-  setEntitlement,
   usableModules,
   type Entitlement,
   type ModuleState,
   type ModuleStateValue,
   type ModuleSwitch,
-  type NewEntitlement,
 } from './modules.ts';
+export {
+  setEntitlement,
+  type EntitlementChange,
+  type NewEntitlement,
+  type OperatorQueries,
+} from './operator.ts';

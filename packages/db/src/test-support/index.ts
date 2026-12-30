@@ -165,3 +165,35 @@ export async function createScratchDatabase(
   }
   return scratch;
 }
+
+/**
+ * One transaction of the schema's owner that names a tenant and, unless `null`, an actor: what the
+ * policies of the owner look at. For tests of those policies; the command of a deployment opens
+ * its own (`withOperatorTransaction`), which also holds the lock of the migration runner.
+ */
+export async function ownerTransaction<T>(
+  database: ScratchDb,
+  context: { readonly tenantId: string; readonly actorId: string | null },
+  work: (tx: {
+    readonly tenantId: string;
+    query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+  }) => Promise<T>,
+): Promise<T> {
+  const client = await database.connect('app_owner');
+  try {
+    await client.query('BEGIN');
+    await client.query(`SELECT set_config('app.tenant_id', $1, true)`, [context.tenantId]);
+    if (context.actorId !== null) {
+      await client.query(`SELECT set_config('app.actor_id', $1, true)`, [context.actorId]);
+    }
+    const result = await work({
+      tenantId: context.tenantId,
+      query: (text, values) => client.query(text, values),
+    });
+    await client.query('COMMIT');
+    return result;
+  } finally {
+    // Ending the session rolls back what was not committed.
+    await client.end();
+  }
+}

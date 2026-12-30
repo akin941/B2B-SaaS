@@ -414,3 +414,26 @@ describe('api', () => {
     expect(server.output()).toMatch(/"check":"[a-z-]+"/);
   });
 });
+
+// What the mode does: apps/server/test/set-entitlement.db.test.ts.
+describe('set-entitlement', () => {
+  const args = (version: string) => [
+    'set-entitlement',
+    '--tenant=00000000-0000-4000-8000-000000000001',
+    '--module=nothing',
+    '--valid-to=none',
+    '--limits={}',
+    `--expected-version=${version}`,
+  ];
+
+  it('ends with the code of what was refused, or 2 for a wrong option', async () => {
+    const refused = await run(args('none'), migrateEnv(scratch.name));
+    expectNoSecret(refused.output);
+    expect(refused.output).toContain('set-entitlement failed: NOT_FOUND {"field":"module"}');
+    expect(refused.code).toBe(1);
+
+    const wrong = await run(args('first'), migrateEnv(scratch.name));
+    expect(wrong.output).toContain('missing or wrong: --expected-version');
+    expect(wrong.code).toBe(2);
+  });
+});

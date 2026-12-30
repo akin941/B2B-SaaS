@@ -26,13 +26,14 @@ export interface NewRow {
 }
 
 /** `MOVE` is `UPDATE` of the column that says whose the row is. */
-export type WritePrivilege = 'UPDATE' | 'DELETE' | 'MOVE';
+export type WritePrivilege = 'INSERT' | 'UPDATE' | 'DELETE' | 'MOVE';
 
 export interface RowFactory {
   /**
    * What `app_runtime` must NOT be able to do: an append-only table, for one. It is checked, not
    * trusted: a statement that works although it is named here is a finding, and so is one that
-   * is refused although it is not.
+   * is refused although it is not. With `INSERT` the suite makes the table's rows as the operator
+   * of the deployment does (`BehaviourOptions.runOperator`).
    */
   denied?: readonly WritePrivilege[];
   /**

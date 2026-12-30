@@ -8,8 +8,10 @@ export {
 export { MigrationError, type MigrationErrorKind } from './error.ts';
 export {
   migrateToLatest,
+  withOperatorTransaction,
   withOwnerTransaction,
   type MigrateOptions,
   type MigrationResult,
+  type OperatorTx,
   type OwnerTx,
 } from './run.ts';

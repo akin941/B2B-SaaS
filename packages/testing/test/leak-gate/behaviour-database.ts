@@ -202,6 +202,8 @@ export async function openCopy(template: ScratchDb) {
       factories,
       ...asRuntime,
       ...(db && { runAs: throughWithTenantTx(db) }),
+      // Past every privilege and policy: what is judged is what others can do with the rows.
+      runOperator: transactions(superuser),
       auth,
       enforceForeignKeys: async (on) => {
         await superuser.query(foreignKeyTriggers(on ? 'ENABLE' : 'DISABLE'));

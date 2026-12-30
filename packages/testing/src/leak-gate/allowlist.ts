@@ -252,6 +252,22 @@ const tenantPolicy = (column: string): ReplacementPolicy => ({
   check: `(${column} = ${setting('app.tenant_id')})`,
 });
 
+/**
+ * A policy of the operator's command (`main.ts set-entitlement`), which runs as the owner: the one
+ * tenant of its transaction, and only where that says it is the operator's.
+ */
+const operatorPolicy = (
+  name: string,
+  command: 'SELECT' | 'INSERT' | 'UPDATE',
+  condition: string,
+): ReplacementPolicy => ({
+  name,
+  roles: ['app_owner'],
+  command,
+  permissive: true,
+  using: command === 'INSERT' ? null : condition,
+  check: command === 'SELECT' ? null : condition,
+});
 /** Who somebody is and where they belong, which app_auth asks before there is a tenant (ADR-0025). */
 const PRE_LOGIN: readonly AllowlistEntry[] = [
   {
@@ -616,9 +632,18 @@ const AUDIT: readonly AllowlistEntry[] = [
     object: 'app.audit_event',
     exempts: ['policy-exact'],
     reason:
-      'The tenant policy and no other. app_runtime adds events and reads them; it changes and ' +
-      'removes none, and says neither when one happened nor who acted. app_auth has nothing here',
-    replacement: [tenantPolicy('tenant_id')],
+      "The tenant policy, and the adding of the operator's events. app_runtime adds events and " +
+      'reads them; it changes and removes none, and says neither when one happened nor who acted. ' +
+      'app_auth has nothing here',
+    replacement: [
+      tenantPolicy('tenant_id'),
+      operatorPolicy(
+        'operator_record',
+        'INSERT',
+        `((tenant_id = ${setting('app.tenant_id')}) AND (actor_type = 'system'::text) AND ` +
+          `(actor_id = 'system:operator'::text))`,
+      ),
+    ],
     privileges: {
       app_runtime: [
         'SELECT',
@@ -712,27 +737,38 @@ const CATALOGUE: readonly AllowlistEntry[] = [
   })),
 ];
 
-/** A tenant table with the tenant policy, listed for its privileges: no row is ever removed. */
-const licence = (table: string, updated: string, reason: string): AllowlistEntry => ({
+const OPERATOR =
+  `((tenant_id = ${setting('app.tenant_id')}) AND (( SELECT ` +
+  `current_setting('app.actor_id'::text, true) AS current_setting) = 'system:operator'::text))`;
+
+/** A tenant table listed for its policies and privileges: no row is ever removed. */
+const licence = (
+  table: string,
+  runtime: readonly string[],
+  operator: readonly ReplacementPolicy[],
+  reason: string,
+): AllowlistEntry => ({
   object: `app.${table}`,
   exempts: ['policy-exact'],
   reason,
-  replacement: [tenantPolicy('tenant_id')],
-  privileges: {
-    app_runtime: ['SELECT', 'INSERT', `UPDATE(${updated})`],
-    app_auth: [],
-    app_queue: [],
-  },
+  replacement: [tenantPolicy('tenant_id'), ...operator],
+  privileges: { app_runtime: runtime, app_auth: [], app_queue: [] },
 });
 const LICENCES: readonly AllowlistEntry[] = [
   licence(
     'entitlement',
-    'valid_from,valid_to,limits,version,updated_at',
-    'The tenant policy and no other. Its period and limits change; whose and of which module stays',
+    ['SELECT'],
+    [
+      operatorPolicy('operator_read', 'SELECT', OPERATOR),
+      operatorPolicy('operator_add', 'INSERT', OPERATOR),
+      operatorPolicy('operator_change', 'UPDATE', OPERATOR),
+    ],
+    'The application reads it and cannot license itself; the operator writes it, one tenant at a time',
   ),
   licence(
     'module_state',
-    'state,version,enabled_at,updated_at',
+    ['SELECT', 'INSERT', 'UPDATE(state,version,enabled_at,updated_at)'],
+    [],
     'The tenant policy and no other. A module is switched on and off; the row stays what it is',
   ),
 ];

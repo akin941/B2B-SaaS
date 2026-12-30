@@ -1,6 +1,6 @@
 # @aibos/server
 
-`node apps/server/src/main.ts api|worker|migrate|sync-catalogue`. Fastify ve dinleyen her Node modülü yalnız `src/http/server.ts` içinde kullanılır (lint); `buildServer` yalnız `listen`, `close` ve `inject` verir.
+`node apps/server/src/main.ts api|worker|migrate|sync-catalogue|set-entitlement` (sonuncusu operatörün: [hak yazımı](../../packages/platform/README.md#hakkı-yalnız-operatör-yazar)). Fastify ve dinleyen her Node modülü yalnız `src/http/server.ts` içinde kullanılır (lint); `buildServer` yalnız `listen`, `close` ve `inject` verir.
 
 ## Yerelde çalıştırma
 

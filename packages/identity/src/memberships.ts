@@ -1,5 +1,6 @@
 /** Which person belongs to which tenant: `app.membership`. */
 import { diffFields, recordAudit } from '@aibos/audit';
+import { asOwnerRuleError } from '@aibos/authz';
 import {
   AppError,
   MembershipId,
@@ -170,7 +171,11 @@ export async function createMembership(
   return membership;
 }
 
-/** @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`; NOT_FOUND */
+/**
+ * @throws AppError VERSION_CONFLICT where the record is not at `expectedVersion`, or the roles of
+ * the tenant are changing while an owner is deactivated; NOT_FOUND; CONFLICT `role.last_owner` for
+ * the last active member who holds the owner role for the whole tenant
+ */
 export async function setMembershipStatus(
   tx: TenantTx,
   ctx: TenantContext,
@@ -188,6 +193,9 @@ export async function setMembershipStatus(
     .returning([...COLUMNS, sql<MembershipStatus>`old.status`.as('before')])
     .executeTakeFirst()
     .catch((error: unknown) => {
+      // The database alone holds the owner rule (packages/authz/migrations).
+      const owner = asOwnerRuleError(error);
+      if (owner) throw owner;
       // The database alone holds it: an active member is at home on an active node, or on none.
       if (brokenReference(error) !== 'membership_home_node_active_fkey') throw error;
       const reason: OrgReason = 'org.home_node_archived';

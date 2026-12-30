@@ -82,11 +82,16 @@ describe('a synchronisation', () => {
     expect(first).toEqual([
       'added core module platform',
       'added core module organization',
+      'added core module authz',
       'added core module identity',
       'added core module audit',
       'added permission platform.tenant.read',
       'added permission organization.node.read',
       'added permission organization.node.manage',
+      'added permission authz.role.read',
+      'added permission authz.role.manage',
+      'added permission authz.assignment.read',
+      'added permission authz.assignment.manage',
     ]);
     const before = await stored();
     expect(await sync()).toEqual(['the catalogue is up to date']);
@@ -121,7 +126,7 @@ describe('a synchronisation', () => {
   it('run twice at the same time adds everything once', async () => {
     const runs = await Promise.all([sync(), sync(), sync()]);
     expect(runs.filter((lines) => lines[0] === 'the catalogue is up to date')).toHaveLength(2);
-    expect(await rows('SELECT key FROM app.permission')).toHaveLength(3);
+    expect(await rows('SELECT key FROM app.permission')).toHaveLength(7);
   });
 
   it.each<[string, () => readonly ModuleDeclaration[], RegExp]>([
@@ -283,7 +288,7 @@ describe('a synchronisation with a larger catalogue', () => {
     });
     expect(widened).toBe(2);
     expect(await rows(GRANTS)).toEqual(expected);
-    expect(await rows('SELECT key, effect FROM app.permission ORDER BY key')).toHaveLength(4);
+    expect(await rows('SELECT key, effect FROM app.permission ORDER BY key')).toHaveLength(8);
     // The new module is nobody's: no tenant has a row of it.
     expect(
       await rows(`SELECT 1 FROM app.entitlement WHERE module_key = 'extra'

@@ -5,7 +5,8 @@
  *
  * Seeded here: `tenant`, `user`, `orgNode`, `membership`. Not seeded yet, by the task that adds
  * each one:
- * - `role`, `roleAssignment`: A2-02
+ * - `role`, `roleAssignment`: A4-01: the fixture's roles grant permissions that no module declares
+ *   before then, and the database refuses them
  * - `serviceIdentity`, `delegation`: A2-06
  * - `account`, `relationshipType`, `accountRelationship`, `contact`: A3-03 (the contract; the
  *   tables come with A3-04)
@@ -34,8 +35,8 @@ export const DB_SINK_ENTITIES = [
 type SeededEntity = (typeof DB_SINK_ENTITIES)[number];
 
 const LATER: Readonly<Record<Exclude<FixtureEntity, SeededEntity>, string>> = {
-  role: 'A2-02',
-  roleAssignment: 'A2-02',
+  role: 'A4-01',
+  roleAssignment: 'A4-01',
   serviceIdentity: 'A2-06',
   delegation: 'A2-06',
   account: 'A3-03',

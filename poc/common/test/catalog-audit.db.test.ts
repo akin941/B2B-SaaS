@@ -55,6 +55,9 @@ const PRODUCT_TABLES = [
   'app.module_state',
   'app.org_node',
   'app.processed_event',
+  'app.role',
+  'app.role_assignment',
+  'app.role_grant',
   'app.tenant',
 ];
 

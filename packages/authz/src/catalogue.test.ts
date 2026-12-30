@@ -265,6 +265,7 @@ describe('the plan of a synchronisation', () => {
   /** What a synchronisation prints, against these rows. */
   const run = (state: Stored, of = catalogue) => {
     const db: OwnerQueries = {
+      lockWaitAtMost: (ms) => Promise.resolve(ms),
       query: (text) =>
         Promise.resolve({
           rows: text.startsWith('SELECT key, kind')

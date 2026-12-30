@@ -180,7 +180,7 @@ export interface LibrarySchemaEntry {
 export type AllowlistItem = AllowlistEntry | LibrarySchemaEntry;
 
 /** How many tenant tables the real schema has at least. It may only grow. */
-export const MIN_TENANT_TABLES: number = 7;
+export const MIN_TENANT_TABLES: number = 10;
 
 const JOURNAL = 'Migration journal of the runner: no tenant data, no application role can use it';
 
@@ -223,7 +223,7 @@ const USER_OPENER: AllowlistEntry = {
   sha256: '43db91d09c83ce14ea8f1d5aa693a3fc8b41f27ecaa38385e164f8271d4f30b8',
 };
 
-/** packages/organization/migrations; the one advisory lock of app_runtime. */
+/** packages/organization/migrations, and packages/authz for its topic; the one advisory lock. */
 const TENANT_LOCK: AllowlistEntry = {
   object: 'app.try_lock_tenant_topic(text)',
   exempts: ['definer-function', 'executable-function'],
@@ -231,7 +231,7 @@ const TENANT_LOCK: AllowlistEntry = {
     'Locks a topic of the closed list for the tenant of the transaction: app_runtime may not call ' +
     'the advisory lock functions, with which it could hold any key',
   privileges: { app_runtime: ['EXECUTE'], app_auth: [], app_queue: [] },
-  sha256: '6293db40f2db2cb72ab794fa56877bd8c1d7bdfa966c39eef304ef47ac491f90',
+  sha256: 'a2f9d2ba3f342b2c020e2833f2607265ae761d350176d8b29075e1ee5d8819ce',
 };
 
 /** As PostgreSQL prints the conditions of the policies below. */
@@ -737,6 +737,84 @@ const LICENCES: readonly AllowlistEntry[] = [
   ),
 ];
 
+/** A tenant table of packages/authz with the tenant policy, listed for its privileges. */
+const authzTable = (
+  table: string,
+  app_runtime: readonly string[],
+  reason: string,
+): AllowlistEntry => ({
+  object: `app.${table}`,
+  exempts: ['policy-exact'],
+  reason: `The tenant policy and no other. ${reason}`,
+  replacement: [tenantPolicy('tenant_id')],
+  privileges: { app_runtime, app_auth: [], app_queue: [] },
+});
+/** The owner rule of packages/authz/migrations: one function behind both of its triggers. */
+const KEEP_OWNER = '8d36e5ba3c290af6124ceb75905673f5c20b1f9f02b5245a58581c185ca7657f';
+/** A trigger of the owner rule: not run for app_auth, which writes neither table. */
+const ownerTrigger = (
+  table: string,
+  name: string,
+  event: string,
+  when: string,
+  reason: string,
+): AllowlistEntry => ({
+  object: `app.${table}.${name}`,
+  exempts: ['table-trigger'],
+  reason,
+  trigger: {
+    definition:
+      `CREATE TRIGGER ${name} AFTER ${event} ON app.${table} FOR EACH ROW ` +
+      `WHEN (((CURRENT_USER <> 'app_auth'::name) AND ${when})) ` +
+      'EXECUTE FUNCTION app.keep_tenant_owner()',
+    sha256: KEEP_OWNER,
+  },
+});
+const ROLES: readonly AllowlistEntry[] = [
+  authzTable(
+    'role',
+    ['SELECT', 'INSERT', 'UPDATE(name,description,status,version,updated_at)'],
+    'A role is archived, never removed, and stays a preset of the same key or none',
+  ),
+  authzTable(
+    'role_grant',
+    ['SELECT', 'INSERT', 'DELETE'],
+    'A grant is added or removed, never edited',
+  ),
+  authzTable(
+    'role_assignment',
+    ['SELECT', 'INSERT(tenant_id,id,membership_id,role_id,org_node_id)', 'DELETE'],
+    "An assignment is made and removed; who made it and when is the database's to say",
+  ),
+  {
+    object: 'app.role_grant.role_grant_permission',
+    exempts: ['table-trigger'],
+    reason: 'Refuses a grant of a removed permission or of a scope that it does not declare',
+    trigger: {
+      definition:
+        'CREATE TRIGGER role_grant_permission BEFORE INSERT OR UPDATE ON app.role_grant ' +
+        "FOR EACH ROW WHEN ((CURRENT_USER <> 'app_auth'::name)) " +
+        'EXECUTE FUNCTION app.check_role_grant()',
+      sha256: '463276f80fd2eb2262a5a46a8b18011d48e5a5c753dee706910f5e4a68f484a2',
+    },
+  },
+  ownerTrigger(
+    'role_assignment',
+    'role_assignment_keeps_owner',
+    'DELETE',
+    '(old.org_node_id IS NULL)',
+    'Refuses to take the last owner of a tenant away by removing an assignment',
+  ),
+  ownerTrigger(
+    'membership',
+    'membership_keeps_owner',
+    'UPDATE OF status, type',
+    "(old.status = 'active'::text) AND (old.type = 'internal'::text) AND " +
+      "((new.status <> 'active'::text) OR (new.type <> 'internal'::text))",
+    'Refuses to take the last owner of a tenant away by deactivating their membership',
+  ),
+];
+
 export const ALLOWLIST: readonly AllowlistItem[] = [
   TENANT_OPENER,
   USER_OPENER,
@@ -750,6 +828,7 @@ export const ALLOWLIST: readonly AllowlistItem[] = [
   PROCESSED_EVENT,
   ...CATALOGUE,
   ...LICENCES,
+  ...ROLES,
   ...AUDIT,
   { object: 'migrations', exempts: ['unknown-schema'], reason: JOURNAL },
   ...journalTable('file_hash'),

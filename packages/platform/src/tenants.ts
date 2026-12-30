@@ -1,5 +1,6 @@
 /** The tenant itself: `app.tenant`. */
 import { recordAudit, type PlatformAuditEntry, type PlatformAuditPort } from '@aibos/audit';
+import { createPresetRoles } from '@aibos/authz';
 import { AppError, newId, TenantId } from '@aibos/contracts';
 import { TenantTxAbortedError, type Db, type TenantTx } from '@aibos/db';
 import { DbCheckError, issueTenantContext } from '@aibos/db/bootstrap';
@@ -128,6 +129,8 @@ export async function provisionTenant(
         resourceId: id,
         outcome: 'succeeded',
       });
+      // With the tenant or not at all. Nobody holds them yet: there is no member.
+      await createPresetRoles(tx, context);
       workDone = true;
       return toTenant(row);
     });

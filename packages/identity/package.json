@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@aibos/audit": "workspace:*",
+    "@aibos/authz": "workspace:*",
     "@aibos/config": "workspace:*",
     "@aibos/contracts": "workspace:*",
     "@aibos/db": "workspace:*",

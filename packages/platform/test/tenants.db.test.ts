@@ -32,7 +32,8 @@ const audit: PlatformAuditPort = { record, lost: (error) => lost.push(error) };
 
 beforeAll(async () => {
   scratch = await createScratchDatabase({
-    migrationRoots: ['platform', 'audit'].map((name) =>
+    // Provisioning writes the preset roles, whose tables stand on those of the other three.
+    migrationRoots: ['platform', 'audit', 'organization', 'identity', 'authz'].map((name) =>
       resolve(repositoryRoot, `packages/${name}/migrations`),
     ),
   });
@@ -131,7 +132,7 @@ describe('the audit of provisionTenant', () => {
     (
       await superuser.query<Record<string, unknown>>(
         `SELECT tenant_id, actor_type, actor_id, action_key, resource_type, resource_id, outcome
-         FROM app.audit_event WHERE request_id = $1`,
+         FROM app.audit_event WHERE request_id = $1 ORDER BY id`,
         [requestId],
       )
     ).rows;
@@ -151,6 +152,12 @@ describe('the audit of provisionTenant', () => {
         ...{ action_key: 'tenant.provision', resource_type: 'tenant', resource_id: id },
         outcome: 'succeeded',
       },
+      // The preset roles are made with the tenant: owner, manager and member, in that order.
+      ...[0, 1, 2].map(() => ({
+        ...{ tenant_id: id, actor_type: 'system', actor_id: 'system:tenant-provisioning' },
+        ...{ action_key: 'authz.role.create', resource_type: 'role' },
+        ...{ resource_id: expect.any(String) as string, outcome: 'succeeded' },
+      })),
     ]);
   });
 
@@ -255,8 +262,12 @@ describe('the audit of provisionTenant', () => {
     expect(result).toMatchObject({ status: 'active' });
     expect(rows.map((row) => row.outcome)).toEqual(['requested']);
     expect(lost).toHaveLength(1);
-    // The tenant's own event says that it is there.
-    expect(await tenantEvents(rows[0]?.request_id ?? '')).toHaveLength(1);
+    // The tenant's own event says that it is there, beside those of its three preset roles.
+    const written = await tenantEvents(rows[0]?.request_id ?? '');
+    expect(written.map((event) => event['action_key'])).toEqual([
+      'tenant.provision',
+      ...Array<string>(3).fill('authz.role.create'),
+    ]);
   });
 
   it('creates no tenant where its own event cannot be written', async () => {

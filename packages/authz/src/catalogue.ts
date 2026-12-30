@@ -17,7 +17,13 @@ const EFFECTS: readonly string[] = ['read', 'write'];
  * Modules that need no entitlement and cannot be switched off. Closed, and the database holds the
  * same list (packages/platform/migrations): making a module core is a decision and a migration.
  */
-export const CORE_MODULES: readonly string[] = ['platform', 'organization', 'identity', 'audit'];
+export const CORE_MODULES: readonly string[] = [
+  'platform',
+  'organization',
+  'identity',
+  'audit',
+  'authz',
+];
 export type ModuleKind = 'core' | 'optional';
 
 export interface ActionDeclaration {

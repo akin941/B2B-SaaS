@@ -22,14 +22,21 @@ const routes = collectRoutes(
 );
 
 describe('the catalogue of the server', () => {
-  it('holds the three permissions of today, with their scopes', () => {
+  it('holds the seven permissions of today, with their scopes', () => {
     expect(CATALOGUE.permissions.map(({ key, effect, scopes }) => [key, effect, scopes])).toEqual([
       ['platform.tenant.read', 'read', ['organization']],
       ['organization.node.read', 'read', ['organization']],
       ['organization.node.manage', 'write', ['organization']],
+      ['authz.role.read', 'read', ['organization']],
+      ['authz.role.manage', 'write', ['organization']],
+      ['authz.assignment.read', 'read', ['organization']],
+      ['authz.assignment.manage', 'write', ['organization']],
     ]);
     expect(CATALOGUE.modules).toEqual(
-      ['platform', 'organization', 'identity', 'audit'].map((key) => ({ key, kind: 'core' })),
+      ['platform', 'organization', 'authz', 'identity', 'audit'].map((key) => ({
+        key,
+        kind: 'core',
+      })),
     );
   });
 

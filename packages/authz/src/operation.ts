@@ -1,5 +1,5 @@
 /** The shape of a command and of a query: the smallest one that `defineAction` can wrap (A3-01). */
-import type { PermissionKey } from '@aibos/authz';
+import type { PermissionKey } from './permission.ts';
 import { AppError, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import type { z } from 'zod';

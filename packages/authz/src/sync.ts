@@ -1,12 +1,15 @@
 /**
  * Writes the catalogue of the code into the database at deploy. It adds, and describes anew; what
  * would take something back, or change what a grant means, is a migration's to say, and stops it
- * with the whole list and nothing written. It reads and writes no grant and no role.
+ * with the whole list and nothing written. Of the tenants it adds the preset roles that one lacks
+ * and nothing else (sync-presets.ts): no role, grant or assignment that is there is changed.
  *
  * The table of an entity is not stored: nothing that a grant says depends on it in the database.
  * That each tenant table has its entity is judged in the code (catalogue-start.db.test.ts).
  */
 import { CatalogueError, type Catalogue, type ModuleKind, type Permission } from './catalogue.ts';
+import { SYSTEM_PRESETS, type Preset } from './presets.ts';
+import { syncPresetRoles, type OwnerQueries } from './sync-presets.ts';
 
 export interface StoredPermission {
   readonly key: string;
@@ -29,6 +32,8 @@ export interface Stored {
   }[];
   readonly permissions: readonly StoredPermission[];
 }
+
+export type { OwnerQueries } from './sync-presets.ts';
 
 export interface SyncPlan {
   readonly modules: readonly { readonly key: string; readonly kind: ModuleKind }[];
@@ -119,18 +124,17 @@ export function planSync(stored: Stored, catalogue: Catalogue): SyncPlan {
   return { modules, added, changed };
 }
 
-/** A connection of the schema's owner, inside one transaction (`@aibos/db/migrate`). */
-export interface OwnerQueries {
-  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
-}
-
 /**
- * Inside a transaction that holds off every other run and every migration. Returns what it did, a
- * line each; empty where the database was up to date.
+ * Inside a transaction that holds off every other run and every migration. Returns what it did, and
+ * what a tenant is offered and has not taken, a line each; empty where there is neither.
  *
  * @throws CatalogueError before anything is written
  */
-export async function syncCatalogue(db: OwnerQueries, catalogue: Catalogue): Promise<string[]> {
+export async function syncCatalogue(
+  db: OwnerQueries,
+  catalogue: Catalogue,
+  presets: readonly Preset[] = SYSTEM_PRESETS,
+): Promise<string[]> {
   const modules = await db.query(
     'SELECT key, kind, removed_at IS NOT NULL AS removed FROM app.module',
   );
@@ -179,5 +183,7 @@ export async function syncCatalogue(db: OwnerQueries, catalogue: Catalogue): Pro
     if (repeated) done.push(`permission ${key}: a scope was stored twice, now once`);
     if (described) done.push(`permission ${key}: description updated`);
   }
+  // After the permissions, which the grants of a preset refer to.
+  done.push(...(await syncPresetRoles(db, presets)));
   return done;
 }

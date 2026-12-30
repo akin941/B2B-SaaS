@@ -4,9 +4,12 @@
  * only tenant isolation can refuse), and a signed-in person of each tenant alone. Test-only.
  */
 import {
+  assignRole,
   catalogueOf,
+  createRole,
   definePermissions,
   type ModuleDeclaration,
+  setRoleGrants,
   type PolicyPort,
 } from '@aibos/authz';
 import { Secret } from '@aibos/config';
@@ -307,7 +310,17 @@ export async function createRouteWorld(): Promise<RouteWorld> {
     );
     await growLicence(tenantId(key));
     await inTenant(key, async (tx, ctx) => {
-      await createMembership(tx, ctx, { tenantId: ctx.tenantId, userId });
+      const member = await createMembership(tx, ctx, { tenantId: ctx.tenantId, userId });
+      // A role of its own with a grant, held by the new member.
+      const name = `Role ${unique()} ${canaryOf(key)}`;
+      const role = await createRole.execute(tx, ctx, { name });
+      await setRoleGrants.execute(tx, ctx, {
+        ...{ id: role.id, expectedVersion: 1 },
+        grants: [{ permission: 'organization.node.read', scope: 'organization' }],
+      });
+      await assignRole.execute(tx, ctx, {
+        ...{ membershipId: member.id, roleId: role.id, orgNodeId: null },
+      });
       await growPlatformRows(tx, ctx);
       await growModules(tx, ctx);
     });

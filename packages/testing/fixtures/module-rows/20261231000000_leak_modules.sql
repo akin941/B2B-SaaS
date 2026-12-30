@@ -7,6 +7,9 @@ INSERT INTO app.permission (key, module_key, resource, action, effect, scopes, d
   SELECT 'leak_' || n || '.thing.read', 'leak_' || n, 'thing', 'read', 'read', ARRAY['organization'],
          'Read'
   FROM generate_series(1, 3) AS n;
+-- One with two scopes: the behaviour suite changes the scope of a grant from one to the other.
+INSERT INTO app.permission (key, module_key, resource, action, effect, scopes, description)
+  VALUES ('leak_1.wide.read', 'leak_1', 'wide', 'read', 'read', ARRAY['own', 'organization'], 'Read');
 -- Where the row factories of the two tenant tables take the next module from, each table its own.
 -- As many as there are modules, and no CYCLE: running out is an error that says so.
 CREATE SEQUENCE app.leak_entitlement_modules MAXVALUE 4000;

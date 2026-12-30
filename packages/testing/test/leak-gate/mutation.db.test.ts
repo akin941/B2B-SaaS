@@ -88,6 +88,8 @@ interface Mutation {
   guarded?: Expected;
   /** The same for the tenant root, where it is another; or why the break has no meaning for it. */
   root?: Expected | string;
+  /** The same for one that app_runtime may not UPDATE. */
+  noUpdate?: Expected;
   /** The break shows only through this privilege: where it is denied, the catalog alone sees it. */
   only?: WritePrivilege;
   /** Only for tables where app_runtime has the privilege, or where it has not. */
@@ -567,7 +569,7 @@ const MUTATIONS: readonly Mutation[] = [
     // The policy still refuses, but not the privilege that was said to.
     behaviour: { runtime: ['tenant-move'] },
     // Where no column could be updated, one is enough to lock rows with.
-    appendOnly: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
+    noUpdate: { runtime: ['own-row', 'tenant-move', ...LOCKS] },
     needs: 'no MOVE',
   },
 ];
@@ -630,6 +632,7 @@ function expectedOf(mutation: Mutation, subject: Subject): Expected {
   const { behaviour, root, opensAuth, only, needs, appendOnly, guarded } = mutation;
   if (guarded && subject.guarded) return guarded;
   if (appendOnly && isAppendOnly(subject)) return appendOnly;
+  if (mutation.noUpdate && subject.denied.includes('UPDATE')) return mutation.noUpdate;
   if (only !== undefined && subject.denied.includes(only)) return {};
   const all = isRoot(subject) && typeof root === 'object' ? root : behaviour;
   // Of a break of the privilege itself nothing is left out. `needs: 'UPDATE'` only picks tables.
@@ -819,7 +822,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
         });
         caught('role that bypasses RLS', table, 'runtime', findings);
         // Nor does a privilege hold it back, which the factory of some tables says it does.
-        const more: Check[] = subject.denied.includes('DELETE')
+        const more: Check[] = subject.denied.some((one) => one !== 'MOVE')
           ? ['own-row', 'truncate']
           : ['truncate'];
         expect(checksOf(findings)).toEqual([...EVERYTHING, ...more].sort());

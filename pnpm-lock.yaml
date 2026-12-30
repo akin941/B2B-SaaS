@@ -339,9 +339,21 @@ importers:
 
   packages/authz:
     dependencies:
+      '@aibos/audit':
+        specifier: workspace:*
+        version: link:../audit
       '@aibos/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@aibos/db':
+        specifier: workspace:*
+        version: link:../db
+      kysely:
+        specifier: 0.29.10
+        version: 0.29.10
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/config:
     dependencies:
@@ -407,6 +419,9 @@ importers:
       '@aibos/audit':
         specifier: workspace:*
         version: link:../audit
+      '@aibos/authz':
+        specifier: workspace:*
+        version: link:../authz
       '@aibos/config':
         specifier: workspace:*
         version: link:../config

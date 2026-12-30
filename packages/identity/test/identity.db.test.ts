@@ -44,7 +44,7 @@ const configFor = (role: 'app_runtime' | 'app_auth') => {
 beforeAll(async () => {
   scratch = await createScratchDatabase({
     // membership.home_node_id refers to the organization tree.
-    migrationRoots: ['platform', 'audit', 'organization', 'identity'].map((name) =>
+    migrationRoots: ['platform', 'audit', 'organization', 'identity', 'authz'].map((name) =>
       resolve(repositoryRoot, `packages/${name}/migrations`),
     ),
   });

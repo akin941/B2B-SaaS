@@ -201,7 +201,7 @@ describe('a failure that is not "already seeded"', () => {
 
 describe('the database sink', () => {
   it.each([
-    ['role', 'A2-02'],
+    ['role', 'A4-01'],
     ['serviceIdentity', 'A2-06'],
     ['account', 'A3-03'],
     ['task', 'A4-01'],

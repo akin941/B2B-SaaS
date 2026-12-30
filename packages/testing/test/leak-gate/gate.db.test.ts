@@ -42,6 +42,9 @@ const TABLES = [
   { name: 'app.processed_event', tenantColumn: 'tenant_id', auth: [] },
   { name: 'app.entitlement', tenantColumn: 'tenant_id', auth: [] },
   { name: 'app.module_state', tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.role', tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.role_grant', tenantColumn: 'tenant_id', auth: [] },
+  { name: 'app.role_assignment', tenantColumn: 'tenant_id', auth: [] },
   { name: TENANTS, tenantColumn: 'id', auth: ['SELECT(id,slug,name,locale,status)'] },
 ].map(({ name, ...rest }) => ({ schema: 'app', name: name.slice('app.'.length), ...rest }));
 
@@ -1094,6 +1097,7 @@ const RED: Red[] = [
             ALTER TABLE ${EVENTS} DROP CONSTRAINT audit_event_tenant_fkey;
             ALTER TABLE app.entitlement DROP CONSTRAINT entitlement_tenant_fkey;
             ALTER TABLE app.module_state DROP CONSTRAINT module_state_tenant_fkey;
+            ALTER TABLE app.role DROP CONSTRAINT role_tenant_fkey;
             ALTER TABLE ${TENANTS} DROP CONSTRAINT tenant_pkey,
               ADD CONSTRAINT tenant_pkey PRIMARY KEY (id, slug)`,
     expected: only('tenant-column', TENANTS),

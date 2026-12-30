@@ -200,6 +200,11 @@ describe('a database of the version before the catalogue, with rows', () => {
       '20261230100100_entitlement.sql',
       '20261230100200_module_state.sql',
       '20261230100300_permission.sql',
+      // And those of the roles.
+      '20261231010000_role.sql',
+      '20261231010100_tenant_owner_guard.sql',
+      '20261231010200_authz_core_module.sql',
+      // And those of the operator's licence.
       '20261231020000_entitlement_operator.sql',
       '20261231020100_audit_operator.sql',
       '20261231020200_entitlement_read_only.sql',

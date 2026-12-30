@@ -444,6 +444,15 @@ const licenceWrites = writtenBy({
     "(the operator's command), enableModule or disableModule.",
   ignores: ['packages/platform/**'],
 });
+// Who may do what: each change is checked and recorded there.
+const roleWrites = writtenBy({
+  plugin: 'roles',
+  tables: 'role|role_grant|role_assignment',
+  message:
+    'Only packages/authz writes app.role, app.role_grant and app.role_assignment: call its ' +
+    'commands.',
+  ignores: ['packages/authz/**'],
+});
 export default defineConfig(
   globalIgnores([
     '**/node_modules/',
@@ -483,6 +492,7 @@ export default defineConfig(
   noConsole,
   treeWrites,
   licenceWrites,
+  roleWrites,
   webBuildEnv,
   syntax('ts,tsx,mts,js,jsx,mjs', [...SELECTORS, ...MODULE_SELECTORS]),
   syntax('cjs,cts', [...SELECTORS, ...COMMONJS_SELECTORS]),

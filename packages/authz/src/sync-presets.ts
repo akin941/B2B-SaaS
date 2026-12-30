@@ -5,7 +5,7 @@
  * nobody gains a right.
  */
 import { diffFields, MAX_FIELD_CHANGES } from '@aibos/audit';
-import { SCOPES } from './catalogue.ts';
+import { CatalogueError, SCOPES } from './catalogue.ts';
 import { SYSTEM_PRESETS, type Preset } from './presets.ts';
 
 /** A connection of the schema's owner, inside one transaction (`@aibos/db/migrate`). */
@@ -96,13 +96,22 @@ const HOLDING_LESS = `
   )`;
 
 /**
+ * While `NO FORCE` waits for a table, every later statement on that table waits behind it, sign-in
+ * included: given up soon, and the deploy step is run again.
+ */
+const LOCK_WAIT_MS = 2_000;
+
+/** A lock that did not come in time, and a deadlock. */
+const AGAIN: Readonly<Record<string, string>> = {
+  '55P03': `gave up after ${String(LOCK_WAIT_MS)} ms waiting for a lock on the tables of the tenants`,
+  '40P01': 'a deadlock with a transaction of the application on the tables of the tenants',
+};
+
+/**
  * Returns what it did and what it only says, a line each: the presets that some tenant lacked, and
  * those that some tenant holds less of than this version declares.
  */
-export async function syncPresetRoles(
-  db: OwnerQueries,
-  presets: readonly Preset[] = SYSTEM_PRESETS,
-): Promise<string[]> {
+async function addPresetRoles(db: OwnerQueries, presets: readonly Preset[]): Promise<string[]> {
   const done: string[] = [];
   await force(db, 'NO FORCE');
   const { rows } = await db.query('SELECT uuidv7() AS id');
@@ -144,4 +153,25 @@ export async function syncPresetRoles(
   // A failure leaves the transaction, and with it row-level security as it was.
   await force(db, 'FORCE');
   return done;
+}
+
+/**
+ * @throws CatalogueError where the tables of the tenants cannot be had; the caller's transaction,
+ * and with it everything that the synchronisation wrote, is then lost
+ */
+export async function syncPresetRoles(
+  db: OwnerQueries,
+  presets: readonly Preset[] = SYSTEM_PRESETS,
+): Promise<string[]> {
+  await db.query(`SET LOCAL lock_timeout = ${String(LOCK_WAIT_MS)}`);
+  try {
+    return await addPresetRoles(db, presets);
+  } catch (error) {
+    const why = AGAIN[String((error as { code?: unknown }).code)];
+    if (why === undefined) throw error;
+    throw new CatalogueError(
+      `The catalogue was not synchronised, nothing was changed: ${why}. Run it again`,
+      { cause: error },
+    );
+  }
 }

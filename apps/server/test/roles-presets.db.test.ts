@@ -320,3 +320,88 @@ describe('the two writers of preset roles', () => {
     expect(await written(bySync.id)).toEqual(expected);
   });
 });
+
+describe('a synchronisation that cannot have the tables of the tenants', () => {
+  /** Its own database: the catalogue of the shared one has been widened above. */
+  let locked: RolesWorld<ScratchDb>;
+  beforeAll(async () => {
+    locked = await createRolesWorld(await migrated());
+  });
+  afterAll(async () => {
+    await locked.close();
+  });
+
+  /** One permission more: were anything written, it would be there. */
+  const larger = catalogueOf([
+    ...DECLARATIONS,
+    definePermissions({
+      module: 'extra',
+      entities: [
+        {
+          ...{ resource: 'thing', table: 'app.extra_thing', scopes: ['organization'] },
+          actions: [{ action: 'read', effect: 'read', description: 'x' }],
+        },
+      ],
+    }),
+  ]);
+  const synchronise = () =>
+    writeCatalogue(
+      localConnection({ role: 'app_owner', database: locked.scratch.name }),
+      () => undefined,
+      larger,
+    ).then(
+      () => 'written',
+      (error: unknown) => (error as Error).message,
+    );
+  const nothingWritten = async () => {
+    expect(await locked.rows(`SELECT 1 FROM app.module WHERE key = 'extra'`)).toEqual([]);
+  };
+  /** Until the synchronisation stands in the queue for a table. */
+  const waiting = async () => {
+    for (let left = 200; left > 0; left -= 1) {
+      const found = await locked.rows(
+        `SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'app.role'::regclass`,
+      );
+      if (found.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('the synchronisation never waited');
+  };
+
+  it('gives up after two seconds, so that the application is not kept behind it', async () => {
+    const reader = await locked.scratch.connect('superuser');
+    try {
+      await reader.query('BEGIN');
+      await reader.query('SELECT count(*) FROM app.tenant');
+      const started = performance.now();
+      const result = await synchronise();
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect(result).toBe(
+        'The catalogue was not synchronised, nothing was changed: gave up after 2000 ms ' +
+          'waiting for a lock on the tables of the tenants. Run it again',
+      );
+      await nothingWritten();
+    } finally {
+      await reader.end();
+    }
+  }, 90_000);
+
+  it('says the same where it is the one that a deadlock ends', async () => {
+    const application = await locked.scratch.connect('superuser');
+    try {
+      await application.query('BEGIN');
+      await application.query('SELECT count(*) FROM app.role');
+      const result = synchronise();
+      // It holds app.tenant and waits for app.role: asking for app.tenant now closes the circle.
+      await waiting();
+      await application.query('SELECT count(*) FROM app.tenant');
+      expect(await result).toBe(
+        'The catalogue was not synchronised, nothing was changed: a deadlock with a transaction ' +
+          'of the application on the tables of the tenants. Run it again',
+      );
+      await nothingWritten();
+    } finally {
+      await application.end();
+    }
+  }, 90_000);
+});

@@ -158,6 +158,22 @@ Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compo
 
 **Parçalar commit'ler arasında karşılaştırılamaz:** dağıtım, sabit bir anahtar sırası üzerinde konuma göredir; bir durum eklemek başkalarını parçalar arasında kaydırır. Bölünme yine tamdır, ama bir parçanın süresi başka bir commit'inkiyle karşılaştırılmaz. Sonraki bölme kuralı tek parçanın geçmişine değil, **işin bütün süresine** (`db-leak`: en uzun parça) bakar.
 
+### Davranış kapısının süresi
+
+`behaviour.db.test.ts` her yol ve tablo için bir test koşar (H-23); 60 s sınırı tek tablo içindir. Testler katalogdan üretildiği için şablon veritabanı ve kopyası dosya toplanırken kurulur: bu adımın zaman sınırı yoktur, takılırsa onu yalnız iş sınırı (25 dk) durdurur. Ölçüm (yerel, 4 çekirdek, makine başka işlerle paylaşılıyor; tek koşum; 10, 20 ve 40 tenant tablosu geçici bir fixture ile üretildi, yarısında bir foreign key):
+
+| Tenant tablosu | Dosyanın süresi | En uzun test | Yük ortalaması |
+|---|---|---|---|
+| 10 | 79 s | 3,6 s | 4–7 |
+| 20 | 128 s | 3,6 s | 4–6 |
+| 40 | 260 s | 3,9 s | 4–9 |
+
+Tablo başına yaklaşık 6 s (yük 15–18 iken bir tabloluk test 7,4 s'ye çıktı). Mutation parçaları ayrıca büyür: durum sayısı tabloyla, her durumun süresi de (bütün tabloları doldurur) tabloyla artar; izleyen ölçüt aşağıdaki tablodadır.
+
+`db-leak (catalog-and-behaviour)` işinin 8 dakikalık bölme eşiğine yerel hızla **40–50 tenant tablosunda** varması beklenir (GitHub'da ölçülmedi). O zaman `behaviour.db.test.ts` kendi parçası olur; aşılırsa yollar (`PATHS`) ayrı parçalara dağıtılır.
+
+**Bundan önce gelen sınır:** `scripts/ci/__tests__/leak-gate.db.test.ts` bu dosyayı iki kez alt süreç olarak koşar ve test başına 300 s bekler. Dosyanın süresi oraya yaklaşık **40 tabloda** (yüklü makinede daha önce) varır; o görev sınırı yükseltmeden alt sürecin ne koştuğunu yeniden düzenler.
+
 ### Durum başına zaman sınırı
 
 Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.ts`); diğer sızıntı testleri 60 s'de kalır (`vitest.leak.config.ts`). Sınır bir zaman bütçesidir, hiçbir doğrulamayı değiştirmez; takılan durum yine kırmızıdır. Bu **elle doğrulandı** (veritabanı kopyası hiç açılmayan bir stub ile: `Test timed out in 240000ms`, çıkış 1, 242 s); otomatik testi **yoktur**, çünkü her koşuma dört dakika eklerdi. Dayanağı: dört parçanın yerel koşumunda (dört çekirdek, başka paketlerle yüklü, yük ortalaması 13–26; tek koşum) en yavaş meşru durum **79,5 s** (`app.membership`); sınır bunun **3 katı**, yukarı yuvarlanmış. 60 s'lik eski sınır yüklü makinede 11–13 durumu doğrulama hatası olmadan düşürüyordu. Bir parçada durumlar yine sekizli koşar: parça sayısı tek bir durumun süresini kısaltmaz.
@@ -167,7 +183,7 @@ Mutation durumlarının sınırı `CASE_TIMEOUT` = **240 s** (`mutation.db.test.
 | Gözlem (GitHub koşumundan; `gate` işinin süre tablosu ve `verbose` log) | Yapılacak |
 |---|---|
 | `db-leak` mutation parçalarının en uzunu **8 dakikayı** geçer | `MUTATION_SHARDS` artırılır |
-| `db-leak (catalog-and-behaviour)` 8 dakikayı geçer | en uzun dosya (`gate.db.test.ts`) ayrı parça olur |
+| `db-leak (catalog-and-behaviour)` 8 dakikayı geçer | en uzun dosya (`gate.db.test.ts` ya da `behaviour.db.test.ts`, loga bakılır) ayrı parça olur |
 | `db-tests` parçalarından biri 8 dakikayı geçer | `suite-shards.ts`'te yeni adlı parça (bir `test:db` komutu daha ayrılır); `db-package` büyürse `@aibos/db` dosya bazında bölünür |
 | `ci-selftest` parçalarından biri 8 dakikayı geçer | `suite-shards.ts`'te üçüncü parça ya da ağır dosyalar yeniden dağıtılır; tek dosya (`boundaries.test.ts`) tek başına sınıra yaklaşırsa dosya bölünür |
 | `test` 8 dakikayı geçer | paket testleri paket bazında parçalanır, aynı tamlık testiyle |
@@ -211,7 +227,7 @@ En uzun iş 312 s iken koşumun 7 dakikayı aşması kuyruktandır: aynı commit
 
 `pnpm test:leak` (`packages/testing`, Turborepo'dan geçmez, önbellek yoktur) bulunan bütün gerçek migration'ları geçici bir veritabanına uygular ve son durumu `pg_catalog`'dan yargılar: sıfır ihlal beklenir. Aynı koşum kapının kendi testlerini de içerir (gerçek şema ve örnek tablolarda yeşil, her kural için kırmızı). `db` adımının, dolayısıyla `db-leak` işinin parçasıdır ve her zaman tam koşar (CI'da parçaların birleşimi olarak). Kurallar, tenant tablosu sözleşmesi, izin listesi ve sınırlar: [leak-gate/README.md](../../packages/testing/src/leak-gate/README.md).
 
-**Davranış ve mutation (T2, T8).** Aynı komut, gerçek migration'lar ile örnek tabloların şemasında, katalogdaki **her** tenant tablosuna gerçek PgBouncer üzerinden uygulama rolleriyle iki yönde çapraz tenant deyimleri çalıştırır; `SECURITY DEFINER` fonksiyonları ve view'ları iki uygulama rolüyle dener; bağlantı yeniden kullanımını, index planlarını ve izolasyon bilerek bozulunca paketin kırmızıya döndüğünü sınar (her kırık × her tablo ayrı test). Global tablolar ve giriş öncesi rolün (`app_auth`) bir kişi için gördükleri de aynı komutta denenir. Fabrikası olmayan tablo kırmızıdır. Komutun sızıntıda gerçekten sıfırdan farklı çıktığını `pnpm test:db` içindeki `scripts/ci/__tests__/leak-gate.db.test.ts` kanıtlar (`LEAK_GATE_EXTRA_MIGRATIONS` yalnız test migration'ı **ekler**). Denetlenen tablolar loga yazılır. Süre tablo başına yaklaşık 40 saniye artar; CI işi bu yüzden [parçalıdır](#sızıntı-kapısının-parçaları). Paketi durum, tablo veya deyim eksilterek ya da örnekleyerek kısaltmak **owner onayı** ister.
+**Davranış ve mutation (T2, T8).** Aynı komut, gerçek migration'lar ile örnek tabloların şemasında, katalogdaki **her** tenant tablosuna gerçek PgBouncer üzerinden uygulama rolleriyle iki yönde çapraz tenant deyimleri çalıştırır; `SECURITY DEFINER` fonksiyonları ve view'ları iki uygulama rolüyle dener; bağlantı yeniden kullanımını, index planlarını ve izolasyon bilerek bozulunca paketin kırmızıya döndüğünü sınar (her kırık × her tablo ayrı test). Global tablolar ve giriş öncesi rolün (`app_auth`) bir kişi için gördükleri de aynı komutta denenir. Fabrikası olmayan tablo kırmızıdır. Komutun sızıntıda gerçekten sıfırdan farklı çıktığını `pnpm test:db` içindeki `scripts/ci/__tests__/leak-gate.db.test.ts` kanıtlar (`LEAK_GATE_EXTRA_MIGRATIONS` yalnız test migration'ı **ekler**). Denetlenen tablolar loga yazılır. Davranış kapısı her yol ve tablo için ayrı bir testtir, katalogdan üretilir; süresi [tablo sayısıyla](#davranış-kapısının-süresi) artar, tek bir testinki artmaz. Paketi durum, tablo veya deyim eksilterek ya da örnekleyerek kısaltmak **owner onayı** ister.
 
 **FK eylemleri ve `tenant_id` varsayılanı:** FK eylemleri RLS'siz çalışır. Bu yüzden `tenant_id`'yi yazan `SET NULL`/`SET DEFAULT` eylemi ve kanonik context ifadesi olmayan her `tenant_id` varsayılanı istisnasız ihlaldir.
 

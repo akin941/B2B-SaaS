@@ -29,6 +29,7 @@ import {
   createTemplate,
   extraRoots,
   openCopy,
+  openPath,
   transactions,
   type Copy,
 } from './behaviour-database.ts';
@@ -70,9 +71,20 @@ describe('the behaviour suite', () => {
     expect(result.findings.map((finding) => finding.check)).toEqual(['nothing-checked']);
   });
 
-  it('fails for a tenant table without a row factory, and checks the others', async () => {
+  // Three tables and not every one: what is tested is how the suite takes its factories, and the
+  // time of a test must not grow with the schema. The gate judges every table (behaviour.db.test.ts).
+  const few = async () => {
+    const names = [SAMPLE, `${SAMPLE}_child`, 'app.tenant'];
     const options = await copy.options();
-    const factories = new Map([...rowFactories].filter(([name]) => name !== SAMPLE));
+    const tables = options.tables.filter((ref) => names.includes(`${ref.schema}.${ref.name}`));
+    expect(tables).toHaveLength(names.length);
+    const factories = new Map([...rowFactories].filter(([name]) => names.includes(name)));
+    return { ...options, tables, factories };
+  };
+
+  it('fails for a tenant table without a row factory, and checks the others', async () => {
+    const options = await few();
+    const factories = new Map([...options.factories].filter(([name]) => name !== SAMPLE));
     const { checked, findings } = await runPolicyBehaviour({ ...options, factories });
     expect(findings.map((f) => `${f.check} ${f.table}`)).toEqual([`missing-factory ${SAMPLE}`]);
     expect(checked).not.toContain(SAMPLE);
@@ -80,8 +92,8 @@ describe('the behaviour suite', () => {
   });
 
   it('fails for a row factory of a table that does not exist', async () => {
-    const options = await copy.options();
-    const factories = new Map([...rowFactories, ['app.gone', always(row)]]);
+    const options = await few();
+    const factories = new Map([...options.factories, ['app.gone', always(row)]]);
     const { findings } = await runPolicyBehaviour({ ...options, factories });
     expect(findings.map((f) => `${f.check} ${f.table}`)).toEqual(['stale-factory app.gone']);
   });
@@ -703,6 +715,28 @@ describe('a result that is the same for everyone', () => {
       ]);
     } finally {
       await other.dispose();
+    }
+  });
+});
+
+describe('state that a write to a later table leaves in a session', () => {
+  it('is found: every path writes all tables before it judges the first', async () => {
+    const planted = await createTemplate(extraRoots('leaking-session'));
+    const other = await openCopy(planted);
+    try {
+      const catalogue = await other.audit();
+      const names = catalogue.tenantTables.map((ref) => `${ref.schema}.${ref.name}`);
+      // The order of the gate's tests: the table that opens comes before the one that is written.
+      expect(names.indexOf('app.audit_event')).toBeGreaterThanOrEqual(0);
+      expect(names.indexOf('app.audit_event')).toBeLessThan(names.indexOf('app.org_node'));
+      // Without a pooler, whose reset between transactions would take the state away.
+      const path = await openPath(other, 'through withTenantTx, without a pooler', catalogue);
+      const { runtime } = await path.judge('app.audit_event', ['runtime']);
+      expect(runtime.findings.map(({ check }) => check)).toContain('foreign-select');
+      expect([...new Set(runtime.findings.map(({ table }) => table))]).toEqual(['app.audit_event']);
+    } finally {
+      await other.dispose();
+      await planted.drop();
     }
   });
 });

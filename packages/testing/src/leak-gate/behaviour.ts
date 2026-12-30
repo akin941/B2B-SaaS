@@ -199,21 +199,21 @@ async function attack(bench: Bench, { runAs, runWith, tenants }: BehaviourOption
     const outcome = await bench.unchanged('foreign-insert', sql, foreign.owner, () =>
       outcomeOf(runAs(a, (tx) => tx.query(...bench.render(sql, foreign.owner, foreign)))),
     );
-    bench.judge('foreign-insert', sql, outcome, ['rls']);
-    await own(sql, () => bench.prepare(bench.newcomer(a)), 1);
+    bench.judge('foreign-insert', sql, outcome, [bench.expected('INSERT', 'rls')]);
+    await own(sql, () => bench.prepare(bench.newcomer(a)), bench.expected('INSERT', 1));
   }
   const existing = await bench.seed(b);
   const upsert = await bench.unchanged('foreign-insert', UPSERT, b, () =>
     outcomeOf(runAs(a, (tx) => tx.query(...bench.render(UPSERT, b, existing)))),
   );
   bench.judge('foreign-insert', UPSERT, upsert, ['rls', 'denied']);
-  await own(UPSERT, () => bench.seed(a), bench.expected('UPDATE', 1));
+  await own(UPSERT, () => bench.seed(a), bench.expected('INSERT', bench.expected('UPDATE', 1)));
   // No tenant can do this at all, so there is no own row to show for it.
   const copied = await bench.prepare(bench.newcomer(a));
   const copyFrom = await outcomeOf(
     runWith(a, (tx) => tx.query(...bench.render(COPY_FROM, a, copied))),
   );
-  bench.judge('foreign-insert', COPY_FROM, copyFrom, ['copy-refused']);
+  bench.judge('foreign-insert', COPY_FROM, copyFrom, [bench.expected('INSERT', 'copy-refused')]);
 
   for (const sql of MOVES) {
     const row = await bench.seed(a);
@@ -230,7 +230,7 @@ async function attack(bench: Bench, { runAs, runWith, tenants }: BehaviourOption
   // where a value is unique across tenants on purpose, and there nothing else may be.
   const { acrossTenants = [] } = bench.table.factory;
   const insertAs = (tenant: string, row: Row) =>
-    outcomeOf(runAs(tenant, (tx) => tx.query(...bench.render(INSERT, tenant, row))));
+    outcomeOf(bench.writer(tenant, (tx) => tx.query(...bench.render(INSERT, tenant, row))));
   const taken = await bench.seed(bench.newcomer(b));
   const what = `${INSERT} with the values of another tenant's row`;
   const same = await insertAs(bench.newcomer(a), taken);
@@ -396,7 +396,7 @@ async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenan
       };
       const sql = `${INSERT} with ${key.name} pointing at another tenant's row`;
       const referred = await outcomeOf(
-        runAs(b, (tx) => tx.query(...bench.render(INSERT, b, { ...crossing, values }))),
+        bench.writer(b, (tx) => tx.query(...bench.render(INSERT, b, { ...crossing, values }))),
       );
       bench.judge('foreign-reference', sql, referred, ['reference']);
 
@@ -486,9 +486,23 @@ async function withoutTenant(bench: Bench, options: BehaviourOptions) {
     for (const sql of INSERTS) {
       const row = await bench.prepare(bench.newcomer(b));
       const inserted = await outcomeOf(run((tx) => tx.query(...bench.render(sql, row.owner, row))));
-      const refusal = malformed ? 'malformed' : 'rls';
+      const refusal = bench.expected('INSERT', malformed ? 'malformed' : 'rls');
       bench.judge(as('foreign-insert'), `${name}: ${sql}`, inserted, [refusal]);
     }
+  }
+}
+
+/**
+ * Where the factory says that the application may not insert: of no column either. The statements
+ * of the suite name every column of a row, so a grant of some would read as none.
+ */
+async function noColumnInsert(bench: Bench, { runAs, tenants }: BehaviourOptions) {
+  if (bench.expected('INSERT', false) !== 'denied') return;
+  const { rows } = await runAs(tenants[0], (tx) =>
+    tx.query(`SELECT pg_catalog.has_any_column_privilege($1, 'INSERT') AS held`, [bench.table.sql]),
+  );
+  if (rows[0]?.['held'] !== false) {
+    bench.add('own-row', 'INSERT is denied by the factory, and a column of the table may be');
   }
 }
 
@@ -497,6 +511,7 @@ export const runPolicyBehaviour = (options: BehaviourOptions): Promise<Behaviour
   eachTable(options, async (bench) => {
     const { runAs, runWith, tenants } = options;
     const [a, b] = tenants;
+    await noColumnInsert(bench, options);
     if (!(await ownVisible(bench, runAs, tenants))) return;
     await attack(bench, options, [a, b]);
     await attack(bench, options, [b, a]);

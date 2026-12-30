@@ -61,6 +61,6 @@ export const UNDECLARED_TABLES: Readonly<Record<string, string>> = {
   'app.audit_event': 'the audit trail; who reads it gets a permission with the task that shows it',
   'app.processed_event': 'the marker of the queue: no person reads or writes it',
   'app.membership': 'no permission yet: member management declares it with its first route',
-  'app.entitlement': 'no permission yet: who grants a licence is decided with A2-03',
+  'app.entitlement': "no permission: the application reads it, the operator's command writes it",
   'app.module_state': 'no permission yet: who switches a module is decided with A2-03',
 };

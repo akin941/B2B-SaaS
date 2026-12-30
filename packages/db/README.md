@@ -222,9 +222,10 @@ Hata iletileri host, bağlantı metni ve sır içermez.
 
 ## `app.actor_id`
 
-Transaction'ın aktörü: insanda **membership id**, ajanda service identity id, kendi işimizde `system:<ad>` (`actorId`, `src/gate/context.ts`). Veritabanında iki yer ona dayanır; biçimi değişirse ikisi de aynı migration'da değişir:
+Transaction'ın aktörü: insanda **membership id**, ajanda service identity id, kendi işimizde `system:<ad>` (`actorId`, `src/gate/context.ts`). Veritabanında üç yer ona dayanır; biçimi değişirse hepsi aynı migration'da değişir:
 
 - **Denetim kaydı:** `app.audit_event.actor_id` sütununun varsayılanıdır; `app_runtime` bu sütuna yazamaz ([audit](../audit/README.md)).
+- **Operatör:** `withOperatorTransaction` (`@aibos/db/migrate`, `app_owner`, tek tenant) transaction'ı `system:operator` adıyla açar; `app.entitlement`'ın `operator_*` ve `app.audit_event`'in `operator_record` policy'leri bu ada bakar ([platform](../platform/README.md)). `app_runtime` de bu adla transaction açabilir (`{ type: 'system', name: 'operator' }`); reddedilen yalnız o adla olay eklemesidir (`operator_name_reserved`). Ayrılan yalnız bu tam dizgedir, benzer yazımlar değil.
 - **İş kuyruğu:** `publish_own` policy'si bir işi yalnız zarfındaki aktör buysa kabul eder ([events](../events/README.md)).
 
 ## `isOpenedWith(tx, ctx)`

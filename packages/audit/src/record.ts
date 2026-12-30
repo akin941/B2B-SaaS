@@ -182,6 +182,46 @@ export async function recordAudit(
     .execute();
 }
 
+/** The operator's transaction (`withOperatorTransaction` of `@aibos/db/migrate`). */
+export interface OperatorAuditQueries {
+  query(text: string, values?: unknown[]): Promise<unknown>;
+}
+
+/**
+ * As `recordAudit`, for the operator's command of the deployment, which has no tenant context: in
+ * its transaction. The actor is the database's word, `system:operator`; it refuses the event in any
+ * other transaction of the owner, and for any other tenant.
+ *
+ * @throws AuditEntryError for an entry that is not acceptable; the database's error otherwise
+ */
+export async function recordOperatorAudit(
+  db: OperatorAuditQueries,
+  of: { readonly tenantId: string; readonly requestId: string },
+  entry: AuditEntry,
+): Promise<void> {
+  const row = checked(entry);
+  await db.query(
+    `INSERT INTO app.audit_event
+       (tenant_id, id, actor_type, action_key, action_version, resource_type, resource_id,
+        outcome, reason, field_changes, content_refs, request_id, idempotency_key)
+     VALUES ($1, $2, 'system', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+    [
+      of.tenantId,
+      newId(),
+      row.actionKey,
+      row.actionVersion,
+      row.resourceType,
+      row.resourceId ?? null,
+      row.outcome,
+      row.reason ?? null,
+      row.field_changes,
+      row.content_refs,
+      of.requestId,
+      row.idempotencyKey ?? null,
+    ],
+  );
+}
+
 export type DeniedEntry = Omit<AuditEntry, 'outcome'>;
 
 /**

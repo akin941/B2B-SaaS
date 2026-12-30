@@ -22,6 +22,8 @@ export {
   MAX_ENTRY_BYTES,
   recordAudit,
   recordDenied,
+  recordOperatorAudit,
   type AuditEntry,
   type DeniedEntry,
+  type OperatorAuditQueries,
 } from './record.ts';

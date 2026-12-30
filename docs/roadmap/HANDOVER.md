@@ -1,6 +1,6 @@
 # Devir belgesi
 
-Durum: 2026-12-30. Owner'ın "devam et" demesiyle çalışma aynı düzenle sürüyor; A2 başladı.
+Durum: 2026-12-30. **Mola:** owner'ın isteğiyle başlanmış işler bitirildi, yeni iş başlatılmadı. Owner "devam et" deyince çalışma aynı düzenle A2-03'ten sürer.
 
 Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindir. Görev tanımları [M1_BACKLOG](M1_BACKLOG.md)'dadır, biten işlerin kaydı [progress/](progress/README.md) altındadır; burada yalnız başka yerde yazmayanlar durur. Bir madde yerine getirilince buradan silinir.
 
@@ -8,7 +8,7 @@ Bu belge, çalışma ortamı silinse de işin kaldığı yerden sürmesi içindi
 
 - **A1 (iskelet)** bitti: dokuz görevin dokuzu ve yanında H-15 – H-20 birleşti. Kanıt: [docs/increments/A1.md](../increments/A1.md). Gösterim: `pnpm demo:a1`.
 - `main` = A1: owner 2026-12-29'da onayladı; etiketi ve birleştirmeyi onun talimatıyla koordinatör yaptı (PR #42, yalnız o commit için). Sonraki terfi yine onay ister ve merge commit ile birleşir.
-- **Bitti:** A2-01 (izin kataloğu, [kayıt](progress/A2-01.md)). A2-02 (roller ve atamalar, [kayıt](progress/A2-02.md)). H-23 (sızıntı testinin süresi, [kayıt](progress/H-23.md)). Sırada A2-03a (lisans yazma yetkisi), sonra A2-03 (politika motoru).
+- **Bitti:** A2-01 (izin kataloğu, [kayıt](progress/A2-01.md)). A2-02 (roller ve atamalar, [kayıt](progress/A2-02.md)). A2-03a (lisansı yalnız operatör yazar, [kayıt](progress/A2-03a.md)). H-23 (sızıntı testinin süresi, [kayıt](progress/H-23.md)). Sırada A2-03 (politika motoru).
 - **Depo ayarları açık** (owner, 2026-12-30): varsayılan dal `main`; birleşen dal kendiliğinden silinir; `main` (`gate`, `promotion-guard`) ve `next` (`gate`) korumalıdır, istisna yoktur.
 - `nightly.yml` artık her gece `main`'deki sürümle koşar; ilk sonuca bakılır (`stability` işinin süresini aşması beklenir).
 - Yapay zekâ karşılaştırması: P-01, P-02, P-03, P-05, P-06 bitti. P-04'ün ana eşikleri onaylandı, N ve öteki değerler P-07'den önce sorulur; sırada P-07. Ürün API harcaması 0.
@@ -30,6 +30,7 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 | Konu | Öneri |
 |---|---|
+| Bir kaydın sorumlusu değişince kayıt eski bölümde mi kalır, yeni sorumlunun bölümüne mi geçer | A2-03'ten önce |
 | PoC-1'in kalan değerleri, N ve karar kuralının ayrıntıları ([POC1_THRESHOLDS](../research/POC1_THRESHOLDS.md)) | P-07'den önce onayla |
 | İkinci GitHub kimliği | Değerlendir |
 | Ücretli PoC öncesi: ayrı Anthropic workspace'i, anahtar, 60 USD sınır; harcama defterinin tek ortak yeri | P-08'den önce |
@@ -40,10 +41,11 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 
 ## Sıradaki işler
 
-1. A2: A2-03a → A2-03; A2-06 paralel gidebilir.
-2. P-07 → (anahtar ve sınır) P-08 → P-09.
-3. Gerçek veriden veya ilk ortak sunucudan önce: **H-13** açılışta tam katalog karşılaştırması; **A1-03b** giriş öncesi rolün ikiye ayrılması ve oturumun sahibine bağlanması.
-4. A3 sonunda ilk üç artımın hız, CI, ajan ve insan müdahalesi raporu.
+1. `chore(deps)`: `minimatch` 11.0.19 → ≥ 11.0.25 (orta düzey uyarı, yalnız lint araçlarında).
+2. A2: A2-03; A2-06 paralel gidebilir.
+3. P-07 → (anahtar ve sınır) P-08 → P-09.
+4. Gerçek veriden veya ilk ortak sunucudan önce: **H-13** açılışta tam katalog karşılaştırması; **A1-03b** giriş öncesi rolün ikiye ayrılması ve oturumun sahibine bağlanması.
+5. A3 sonunda ilk üç artımın hız, CI, ajan ve insan müdahalesi raporu.
 
 ## Görevlere taşınan notlar
 
@@ -64,5 +66,5 @@ Bağlayıcı kurallar: [CLAUDE.md](../../CLAUDE.md) ve [DEVELOPMENT_WORKFLOW](..
 | P-08 | Kesilen cevap ayrılan tavan kadar sayılır; koşumdan önce `assertBudget` |
 | `packages/db`'nin sıradaki değişikliği | Kurulum betiği koşmamış veritabanında açılış iletisi `database.sql`'i adıyla söylemeli (`schema-missing` → `curedByBootstrap`). `tenant-lock.db.test.ts`'te etkisiz bir koşul; `bool` ve `uuid` durumları bir şey kanıtlamıyor. "Durdurma henüz bitmedi" testleri `stop` içinden bir işaret ister |
 | H-13 | Açılıştaki `session-isolation` denetimi yüklü makinede bir kez gereksiz yere reddetti: sıklığı ve nedeni ölçülür |
-| CI | `20261231100000`'dan sonraki ilk gerçek migration, `catalogue-sync` yeniden adlandırma testinin tarihini de ilerletir. Sızıntı kapısında yaklaşık 40 tabloda sınıra gelen iki test ([H-23](progress/H-23.md)). `db:check` taban sürümün rol denetimini yeni şemada koştursun. Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
-| Deployment | Senkron eksik yoksa kilit almasın; tenant silme, owner kuralının trigger'larını hesaba katar. İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |
+| CI | Sır taramasının geçmiş testi yüklü makinede 60 s'yi aşabiliyor. `20261231100000`'dan sonraki ilk gerçek migration, `catalogue-sync` yeniden adlandırma testinin tarihini de ilerletir. Sızıntı kapısında yaklaşık 40 tabloda sınıra gelen iki test ([H-23](progress/H-23.md)). `db:check` taban sürümün rol denetimini yeni şemada koştursun. Acil güvenlik düzeltmesi için bekleme istisnası: tek paket, tam sürüm, gerekçe, bitiş tarihi, owner onayı (ADR-0026). `ci-selftest (gates)` (7 dk 49 s'ye kadar) ve `post-merge`'ün `tests` işi (8 dk 18 s) bölünecek sıradaki işlerdir |
+| Deployment | `set-entitlement`'ı kimin çalıştırdığını deployment'ın günlüğü tutar. Senkron eksik yoksa kilit almasın; tenant silme, owner kuralının trigger'larını hesaba katar. İleri yönlü şema: önce yeni kod listesi, sonra migration; eski süreçler bir dakika içinde durur. Roller için ayrı sırlar (`DB_AUTH_PASSWORD_FILE` en korunan). Vekilin tam adresi, bağlantı ve istek sınırı; `tcp_user_timeout`; İngilizce sunucu iletileri; durdurma süresi ≥ 120 s; hazır olma hatasında yeniden başlatma yok; içerik güvenliği politikası (web README'sinde denenmiş hâli) |

@@ -150,5 +150,5 @@ Owner kuralı `app_owner` için, `FORCE` yalnız **bir** tabloda kaldırılırsa
 
 - Tenant ve modül başına **tek** hak satırı vardır (tek dönem): çakışma böylece imkânsızdır. Birden çok dönem `btree_gist` ister ve henüz hiçbir extension desteklenmez. Geçmiş audit'tedir; ileri tarihli ikinci dönem gerekirse (faturalama) yeni bir tasarım ve migration gerekir.
 - `validFrom` **ilk** hakta verilmezse dönem veritabanı saatine göre **şimdi** başlar; değişiklikte verilmezse kayıtlı başlangıç kalır. `limits` her çağrıda yazılır (`{}` = sınır yok).
-- **Kimin çağırabileceği karar verilmedi** ve hak henüz bir sınır değildir: route yoktur, ama `app_runtime` kendi tenant'ının hakkını yazabilir. Kabul kriteri [platform README](../../packages/platform/README.md) içindedir.
+- **Hakkı yalnız operatör yazar** (`main.ts set-entitlement`, `app_owner`); `app_runtime` yalnız okur ([platform README](../../packages/platform/README.md)). Modülü kimin açıp kapatabileceği henüz karar verilmedi (A2-03): route yoktur.
 - İleride purge ve modül bağımlılık planı: tabloları hiçbir iş tablosu göstermez; satırlar modül anahtarıyla bulunur ve sahibi tarafından silinebilir; bağımlılık tablosu `app.module (key)`'e bağlanabilir.

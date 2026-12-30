@@ -2597,3 +2597,47 @@ describe('the schema of the authentication library', () => {
     }
   });
 });
+
+/** The application cannot license itself: only the operator's policies write, one tenant each. */
+describe('the licence table', () => {
+  const LICENCE = 'app.entitlement';
+  let changed: Database;
+  beforeEach(async () => {
+    changed = await migratedDatabase([...realRoots, sampleRoot]);
+  });
+  afterEach(async () => {
+    await changed.dispose();
+  });
+
+  it.each<[string, string, Expected[]]>([
+    [
+      'INSERT granted to app_runtime again',
+      `GRANT INSERT ON ${LICENCE} TO app_runtime`,
+      only('exact-privileges', LICENCE),
+    ],
+    [
+      'UPDATE of the end granted to app_runtime again',
+      `GRANT UPDATE (valid_to) ON ${LICENCE} TO app_runtime`,
+      only('exact-privileges', LICENCE),
+    ],
+    [
+      "the operator's policy opened to every tenant",
+      `ALTER POLICY operator_read ON ${LICENCE} USING (true)`,
+      only('policy-exact', LICENCE),
+    ],
+    [
+      "the operator's event no longer in its name",
+      `ALTER POLICY operator_record ON ${EVENTS}
+         WITH CHECK (tenant_id = (SELECT nullif(current_setting('app.tenant_id', true), '')::uuid))`,
+      only('policy-exact', EVENTS),
+    ],
+    [
+      "the operator's name no longer reserved",
+      `DROP POLICY operator_name_reserved ON ${EVENTS}`,
+      only('policy-exact', EVENTS),
+    ],
+  ])('is red for %s', async (_, statement, expected) => {
+    await changed.owner.query(statement);
+    expect(pairs((await changed.audit(ALLOWLIST)).violations)).toEqual(expectedPairs(expected));
+  });
+});

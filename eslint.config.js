@@ -440,8 +440,8 @@ const licenceWrites = writtenBy({
   plugin: 'licence',
   tables: 'entitlement|module_state',
   message:
-    'Only packages/platform writes app.entitlement and app.module_state: call setEntitlement, ' +
-    'enableModule or disableModule.',
+    'Only packages/platform writes app.entitlement and app.module_state: call setEntitlement ' +
+    "(the operator's command), enableModule or disableModule.",
   ignores: ['packages/platform/**'],
 });
 // Who may do what: each change is checked and recorded there.

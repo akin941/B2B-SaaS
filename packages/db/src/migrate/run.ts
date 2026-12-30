@@ -8,6 +8,7 @@
 import { randomBytes } from 'node:crypto';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import { Migrator, type Migration } from 'kysely/migration';
+import { TenantId } from '@aibos/contracts';
 import pg from 'pg';
 import { discoverMigrations, type MigrationFile } from './discover.ts';
 import { MigrationError } from './error.ts';
@@ -407,4 +408,40 @@ export async function withOwnerTransaction<T>(
     // Ending the session rolls back what was not committed and releases the lock.
     await client.end();
   }
+}
+
+/** Who the operator is to the database: the policies of a licence and of its event name it. */
+const OPERATOR_ACTOR = 'system:operator';
+
+export interface OperatorTx extends OwnerTx {
+  /** The one tenant of the transaction. */
+  readonly tenantId: string;
+}
+
+/**
+ * `withOwnerTransaction` for one command of the deployment's operator on one tenant: the
+ * transaction is opened for that tenant and in the operator's name, so that row-level security,
+ * which holds the owner too, lets it reach that tenant's rows where a policy says so.
+ *
+ * @throws as `withOwnerTransaction`; a validation error for an id that is no UUID
+ */
+export async function withOperatorTransaction<T>(
+  connection: pg.ClientConfig,
+  tenantId: string,
+  work: (tx: OperatorTx) => Promise<T>,
+  options: { readonly lockWaitMs?: number } = {},
+): Promise<T> {
+  const id = TenantId.parse(tenantId);
+  return withOwnerTransaction(
+    connection,
+    async (tx) => {
+      await tx.query(
+        `SELECT pg_catalog.set_config('app.tenant_id', $1, true),
+                pg_catalog.set_config('app.actor_id', $2, true)`,
+        [id, OPERATOR_ACTOR],
+      );
+      return work({ ...tx, tenantId: id });
+    },
+    options,
+  );
 }

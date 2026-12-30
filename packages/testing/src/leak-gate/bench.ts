@@ -90,6 +90,11 @@ export interface BehaviourOptions {
    * the application's own path, `withTenantTx`, is put to the test.
    */
   runAs: RunAs;
+  /**
+   * A transaction of this tenant of whoever writes a table that the application may not insert
+   * into (a factory that denies `INSERT`): it makes the rows that the statements are tried on.
+   */
+  runOperator: RunAs;
   /** As `app_runtime`, straight to the database: the second line of defence on its own. */
   runWith: RunWith;
   /** As `app_runtime`, without a context, on a session that has served tenants before. */
@@ -261,12 +266,17 @@ export class Bench {
   /** The tenant that is attacking, where both do. */
   side: Probe['as'];
   private readonly runAs: RunAs;
+  private readonly runOperator: RunAs;
   private readonly auth: Tx;
   private readonly onProbe: BehaviourOptions['onProbe'];
 
-  constructor(table: Table, options: Pick<BehaviourOptions, 'runAs' | 'auth' | 'onProbe'>) {
+  constructor(
+    table: Table,
+    options: Pick<BehaviourOptions, 'runAs' | 'runOperator' | 'auth' | 'onProbe'>,
+  ) {
     this.table = table;
     this.runAs = options.runAs;
+    this.runOperator = options.runOperator;
     this.auth = options.auth;
     this.onProbe = options.onProbe;
   }
@@ -311,18 +321,26 @@ export class Bench {
     return refused || (needs === 'MOVE' && denied.includes('UPDATE')) ? 'denied' : otherwise;
   }
 
+  /**
+   * Who adds rows to the table: the application, or else the operator. What must refuse a row by
+   * the table's own constraints is tried as this one, which a missing privilege does not stop.
+   */
+  get writer(): RunAs {
+    return this.expected('INSERT', false) === 'denied' ? this.runOperator : this.runAs;
+  }
+
   /** A new row of the tenant, checked but not inserted. */
   prepare(tenantId: string): Promise<Row> {
     return this.runAs(tenantId, (tx) => this.made(tx, tenantId));
   }
 
   /**
-   * A new row of the tenant, inserted by the tenant itself. Of the tenant root it has at most one:
+   * A new row of the tenant, inserted by the tenant itself (`writer`). Of the tenant root it has at most one:
    * where it is there already, only the key and the change of the result stand for it.
    */
   seed(tenantId: string): Promise<Row> {
     const root = this.table.key.length === 0;
-    return this.runAs(tenantId, async (tx) => {
+    return this.writer(tenantId, async (tx) => {
       const row = await this.made(tx, tenantId);
       const { rowCount } = await setup('the tenant cannot insert its own row', () =>
         tx.query(...this.render(root ? `${INSERT} ON CONFLICT DO NOTHING` : INSERT, tenantId, row)),

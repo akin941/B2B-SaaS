@@ -16,7 +16,7 @@ import { Secret } from '@aibos/config';
 import { newId, TenantId, UserId, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { createAuthDb, createDb, issueTenantContext } from '@aibos/db/bootstrap';
-import { findMigrationRoots } from '@aibos/db/migrate';
+import { findMigrationRoots, withOperatorTransaction } from '@aibos/db/migrate';
 import { createScratchDatabase, localConnection, repositoryRoot } from '@aibos/db/test-support';
 import { createMembership, createUser, finishUser, type AuthSettings } from '@aibos/identity';
 import { createBetterAuthPort } from '@aibos/identity/better-auth';
@@ -283,13 +283,19 @@ export async function createRouteWorld(): Promise<RouteWorld> {
   /** How often each tenant has grown: it is the version of its two rows of the optional module. */
   const grown = new Map<string, number>();
   /** A new grant and a new state of the optional module, or the next version of each. */
+  const growLicence = async (tenantId: string): Promise<void> => {
+    const version = grown.get(tenantId) ?? null;
+    // The operator's write: the application cannot license itself.
+    await withOperatorTransaction(ofOwner, tenantId, (tx) =>
+      setEntitlement(tx, {
+        ...{ moduleKey: OPTIONAL, validFrom: new Date('2026-01-01'), validTo: null },
+        limits: { seats: (version ?? 0) + 1 },
+        expectedVersion: version,
+      }),
+    );
+  };
   const growModules = async (tx: TenantTx, ctx: TenantContext): Promise<void> => {
     const version = grown.get(ctx.tenantId) ?? null;
-    await setEntitlement(tx, ctx, {
-      ...{ moduleKey: OPTIONAL, validFrom: new Date('2026-01-01'), validTo: null },
-      limits: { seats: (version ?? 0) + 1 },
-      expectedVersion: version,
-    });
     // On after off, off after on.
     const change = version === null || version % 2 === 0 ? enableModule : disableModule;
     await change(tx, ctx, { moduleKey: OPTIONAL, expectedVersion: version });
@@ -302,6 +308,7 @@ export async function createRouteWorld(): Promise<RouteWorld> {
     const { id: userId } = await authDb.withAuthTx((tx) =>
       createUser(tx, { email, displayName: `Grown ${canaryOf(key)}` }),
     );
+    await growLicence(tenantId(key));
     await inTenant(key, async (tx, ctx) => {
       const member = await createMembership(tx, ctx, { tenantId: ctx.tenantId, userId });
       // A role of its own with a grant, held by the new member.

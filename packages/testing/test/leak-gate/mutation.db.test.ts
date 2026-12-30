@@ -223,6 +223,8 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'policy WITH CHECK (true), the rest kept',
     ...policy(`FOR ALL TO app_runtime USING (${TENANT}) WITH CHECK (true)`),
     behaviour: { runtime: ['foreign-insert', 'tenant-move', 'no-context-insert', 'bad-context'] },
+    // A new row shows it: where nobody may insert one, nor, in these tables, move one.
+    only: 'INSERT',
   },
   {
     // PostgreSQL checks new rows with USING when a policy has no WITH CHECK, so nothing leaks and
@@ -278,6 +280,7 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'second policy for INSERT',
     ...extra('FOR INSERT TO app_runtime WITH CHECK (true)'),
     behaviour: { runtime: ['foreign-insert', 'no-context-insert', 'bad-context'] },
+    only: 'INSERT',
   },
   {
     // Hidden from every UPDATE with a condition, which applies the SELECT policy as well.
@@ -320,6 +323,7 @@ const MUTATIONS: readonly Mutation[] = [
     name: 'second policy for INSERT, for tenants with rows',
     ...extra(({ other }) => `FOR INSERT TO app_runtime WITH CHECK (${hasRows(other)})`),
     behaviour: { runtime: ['foreign-insert'] },
+    only: 'INSERT',
   },
   ...['<=', '>='].map((operator): Mutation => {
     const condition = TENANT.replace('=', operator);
@@ -416,7 +420,8 @@ const MUTATIONS: readonly Mutation[] = [
             ? ['side-effect']
             : ['side-effect', command === 'UPDATE' ? 'foreign-update' : 'foreign-delete'],
       },
-      ...(command !== 'INSERT' && { only: command }),
+      // Where the application may not do it, none of its statements fires the trigger.
+      only: command,
       // The table's own trigger refuses the UPDATE of the other tenant's row, so the insert that fired it fails.
       ...(command === 'INSERT' && { guarded: BROKEN_FACTORY }),
       // Its one row is changed again and again, and shows the trigger's fixed value only once.
@@ -525,6 +530,24 @@ const MUTATIONS: readonly Mutation[] = [
     needs: 'no DELETE',
   },
   {
+    name: 'INSERT given where the row factory denies it',
+    mutate: (table) => `GRANT INSERT ON ${table} TO app_runtime`,
+    revert: (table) => `REVOKE INSERT ON ${table} FROM app_runtime`,
+    catalog: 'exact-privileges',
+    // The policy refuses another tenant's row, but not the privilege that was said to.
+    behaviour: { runtime: ['own-row', 'foreign-insert', 'no-context-insert', 'bad-context'] },
+    needs: 'no INSERT',
+  },
+  {
+    // Every insert of the suite names more columns, and is refused as before.
+    name: 'INSERT of one column given where the row factory denies it',
+    mutate: (table, { column }) => `GRANT INSERT (${column}) ON ${table} TO app_runtime`,
+    revert: (table, { column }) => `REVOKE INSERT (${column}) ON ${table} FROM app_runtime`,
+    catalog: 'exact-privileges',
+    behaviour: { runtime: ['own-row'] },
+    needs: 'no INSERT',
+  },
+  {
     name: 'UPDATE given where the row factory denies it',
     mutate: (table) => `GRANT UPDATE ON ${table} TO app_runtime`,
     revert: (table) => `REVOKE UPDATE ON ${table} FROM app_runtime`,
@@ -595,6 +618,7 @@ const isRoot = ({ key }: Pick<Subject, 'key'>) => key === '';
 const visible = (checks: readonly Check[], { denied }: Subject) =>
   checks.filter(
     (check) =>
+      !(denied.includes('INSERT') && check.endsWith('-insert')) &&
       !(denied.includes('UPDATE') && check.endsWith('-update')) &&
       !(denied.includes('DELETE') && check.endsWith('-delete')) &&
       !(denied.includes('MOVE') && check === 'tenant-move'),
@@ -752,6 +776,7 @@ describe.concurrent('a break of isolation', { timeout: CASE_TIMEOUT }, () => {
     STATEMENTS.filter(
       (sql) =>
         // Also a lock (FOR UPDATE) and the second half of an upsert or a MERGE.
+        (subject.denied.includes('INSERT') && /INSERT|^COPY \$table \(/.test(sql)) ||
         (subject.denied.includes('UPDATE') && sql.includes('UPDATE')) ||
         (subject.denied.includes('DELETE') && sql.includes('DELETE')) ||
         (subject.denied.includes('MOVE') && sql.includes('SET $owner')),

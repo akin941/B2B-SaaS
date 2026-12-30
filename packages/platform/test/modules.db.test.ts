@@ -1,4 +1,8 @@
-/** Entitlements and module states, through `app_runtime` and the pooler. */
+/**
+ * Entitlements and module states: the application through `app_runtime` and the pooler, the
+ * operator as `app_owner` in a transaction of its own.
+ */
+import { recordAudit } from '@aibos/audit';
 import { Secret } from '@aibos/config';
 import { newId, type TenantContext } from '@aibos/contracts';
 import type { Db, TenantTx } from '@aibos/db';
@@ -6,9 +10,11 @@ import { createDb, issueTenantContext } from '@aibos/db/bootstrap';
 import {
   createScratchDatabase,
   localConnection,
+  ownerTransaction,
   repositoryRoot,
   type ScratchDb,
 } from '@aibos/db/test-support';
+import { sql, type RawBuilder } from 'kysely';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -16,7 +22,9 @@ import {
   enableModule,
   setEntitlement,
   usableModules,
+  type EntitlementChange,
   type NewEntitlement,
+  type OperatorQueries,
 } from '../src/index.ts';
 
 let scratch: ScratchDb;
@@ -67,15 +75,23 @@ const inTenant = <T>(
   return db.withTenantTx(ctx, (tx) => work(tx, ctx));
 };
 
+/** The operator's write, without the runner's lock: two of them really run at once. */
+const asOperator = <T>(work: (owner: OperatorQueries) => Promise<T>, of = tenantId) =>
+  ownerTransaction(scratch, { tenantId: of, actorId: 'system:operator' }, work);
+
 const FROM = new Date('2026-01-01T00:00:00Z');
-const grant = (change: Partial<NewEntitlement> = {}) =>
-  inTenant((tx, ctx) =>
-    setEntitlement(tx, ctx, {
-      ...{ moduleKey: 'sample', validFrom: FROM, validTo: null, limits: {} },
-      expectedVersion: null,
-      ...change,
-    }),
+const operate = (change: Partial<NewEntitlement> = {}, of = tenantId): Promise<EntitlementChange> =>
+  asOperator(
+    (owner) =>
+      setEntitlement(owner, {
+        ...{ moduleKey: 'sample', validFrom: FROM, validTo: null, limits: {} },
+        expectedVersion: null,
+        ...change,
+      }),
+    of,
   );
+const grant = async (change: Partial<NewEntitlement> = {}, of = tenantId) =>
+  (await operate(change, of)).after;
 const enable = (expectedVersion: number | null = null, moduleKey = 'sample') =>
   inTenant((tx, ctx) => enableModule(tx, ctx, { moduleKey, expectedVersion }));
 const disable = (expectedVersion: number | null) =>
@@ -142,10 +158,8 @@ describe('usable modules', () => {
 
 describe('a period from now', () => {
   it('begins by the clock of the database, so that the module can be enabled at once', async () => {
+    await grant({ validFrom: undefined });
     const found = await inTenant(async (tx, ctx) => {
-      await setEntitlement(tx, ctx, {
-        ...{ moduleKey: 'sample', validTo: null, limits: {}, expectedVersion: null },
-      });
       await enableModule(tx, ctx, { moduleKey: 'sample', expectedVersion: null });
       return usableModules(tx);
     });
@@ -332,27 +346,14 @@ describe('a change', () => {
 });
 
 describe('the database itself', () => {
-  const insert = (moduleKey: string, limits = '{}', extra = 'NULL') =>
-    inTenant(async (tx) => {
-      await tx
-        .$extendTables<{
-          'app.entitlement': {
-            tenant_id: string;
-            id: string;
-            module_key: string;
-            valid_from: Date;
-            valid_to: Date | null;
-            limits: string;
-          };
-        }>()
-        .insertInto('app.entitlement')
-        .values({
-          ...{ tenant_id: tenantId, id: newId(), module_key: moduleKey, limits },
-          valid_from: FROM,
-          valid_to: extra === 'NULL' ? null : new Date(extra),
-        })
-        .execute();
-    });
+  /** Past every privilege and policy: what is left is the table's own. */
+  const insert = async (moduleKey: string, limits = '{}', validTo: string | null = null) => {
+    await superuser.query(
+      `INSERT INTO app.entitlement (tenant_id, id, module_key, limits, valid_from, valid_to)
+       VALUES ($1, $2, $3, $4, $5, $6)`,
+      [tenantId, newId(), moduleKey, limits, FROM, validTo],
+    );
+  };
 
   it('takes an object of whole numbers as limits', async () => {
     await expect(insert('sample', '{"seats": 0, "max_files": 100}')).resolves.toBeUndefined();
@@ -405,5 +406,227 @@ describe('the database itself', () => {
     await expect(insert('sample', '{}', FROM.toISOString())).rejects.toMatchObject({
       constraint: 'entitlement_period_check',
     });
+  });
+});
+
+describe('the application', () => {
+  /** Raw statements as `app_runtime`, of its own tenant. */
+  const insert = (tail = sql``) =>
+    sql`INSERT INTO app.entitlement (tenant_id, id, module_key, valid_from)
+        VALUES (${tenantId}, ${newId()}, 'sample', now()) ${tail}`;
+
+  it.each<[string, () => RawBuilder<unknown>]>([
+    ['an insert', () => insert()],
+    ['an insert that would do nothing', () => insert(sql`ON CONFLICT DO NOTHING`)],
+    [
+      'an upsert',
+      () => insert(sql`ON CONFLICT (tenant_id, module_key) DO UPDATE SET valid_to = NULL`),
+    ],
+    ['an update of the period', () => sql`UPDATE app.entitlement SET valid_to = NULL`],
+    ['an update of the limits', () => sql`UPDATE app.entitlement SET limits = '{}'`],
+    ['a lock of the row', () => sql`SELECT id FROM app.entitlement FOR UPDATE`],
+  ])('may not write a licence: %s is refused', async (_, statement) => {
+    await grant();
+    const rows = async () =>
+      (
+        await superuser.query<Record<string, unknown>>(
+          'SELECT xmin::text, * FROM app.entitlement ORDER BY id',
+        )
+      ).rows;
+    const before = await rows();
+    await expect(inTenant((tx) => statement().execute(tx))).rejects.toMatchObject({
+      code: '42501',
+    });
+    expect(await rows()).toEqual(before);
+  });
+
+  it('may not add an event in the name of the operator', async () => {
+    const event = (name: string) => {
+      const ctx = issueTenantContext(db, {
+        tenantId,
+        actor: { type: 'system', name },
+        requestId: newId(),
+      });
+      return db.withTenantTx(ctx, (tx) =>
+        recordAudit(tx, ctx, {
+          actionKey: 'platform.entitlement.set',
+          actionVersion: 1,
+          resourceType: 'entitlement',
+          outcome: 'succeeded',
+        }),
+      );
+    };
+    await expect(event('operator')).rejects.toMatchObject({ code: '42501' });
+    expect(await events()).toEqual([]);
+    await event('seed');
+    expect(await events()).toHaveLength(1);
+  });
+
+  it('reads the licence of its tenant', async () => {
+    await grant();
+    const found = await inTenant((tx) => sql`SELECT module_key FROM app.entitlement`.execute(tx));
+    expect(found.rows).toEqual([{ module_key: 'sample' }]);
+  });
+});
+
+describe('the operator', () => {
+  let other: string;
+  beforeEach(async () => {
+    other = newId();
+    await superuser.query(
+      `INSERT INTO app.tenant (id, slug, name, locale, base_currency)
+       VALUES ($1::uuid, $1::text, 'O', 'en', 'EUR')`,
+      [other],
+    );
+  });
+
+  const everything = async (of: string) =>
+    (
+      await superuser.query<Record<string, unknown>>(
+        `SELECT 'row' AS what, xmin::text FROM app.entitlement WHERE tenant_id = $1
+         UNION ALL SELECT 'event', id::text FROM app.audit_event WHERE tenant_id = $1
+         ORDER BY 1, 2`,
+        [of],
+      )
+    ).rows;
+
+  it('writes the named tenant alone, and says before and after', async () => {
+    await grant({ limits: { seats: 1 } }, other);
+    const theirs = await everything(other);
+    expect(await operate({ limits: { seats: 2 } })).toMatchObject({
+      before: null,
+      after: { limits: { seats: 2 }, version: 1 },
+    });
+    expect(await operate({ limits: { seats: 3 }, expectedVersion: 1 })).toMatchObject({
+      before: { limits: { seats: 2 }, version: 1 },
+      after: { limits: { seats: 3 }, version: 2 },
+    });
+    expect(await everything(other)).toEqual(theirs);
+  });
+
+  it('is named in the audit', async () => {
+    await grant();
+    const { rows } = await superuser.query(
+      'SELECT actor_type, actor_id, resource_type FROM app.audit_event WHERE tenant_id = $1',
+      [tenantId],
+    );
+    expect(rows).toEqual([
+      { actor_type: 'system', actor_id: 'system:operator', resource_type: 'entitlement' },
+    ]);
+  });
+
+  it('takes no limit that it would not store', async () => {
+    const limits = JSON.parse('{"seats": 1, "__proto__": 2}') as Record<string, number>;
+    await expect(operate({ limits })).rejects.toMatchObject({
+      code: 'VALIDATION_FAILED',
+      params: { fields: 'limits' },
+    });
+    expect(await everything(tenantId)).toEqual([]);
+  });
+
+  it('says what is there where the version is another', async () => {
+    await grant({ limits: { seats: 4 } });
+    await expect(operate({ expectedVersion: 7 })).rejects.toMatchObject({
+      code: 'VERSION_CONFLICT',
+      current: { limits: { seats: 4 }, version: 1 },
+    });
+  });
+
+  it('refuses a tenant that does not exist', async () => {
+    await expect(operate({}, newId())).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      params: { field: 'tenant' },
+    });
+  });
+
+  it('changes a row once where two have seen the same version', async () => {
+    await grant();
+    const results = await Promise.allSettled([
+      grant({ limits: { seats: 1 }, expectedVersion: 1 }),
+      grant({ limits: { seats: 2 }, expectedVersion: 1 }),
+    ]);
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(results.find((one) => one.status === 'rejected')).toMatchObject({
+      reason: { code: 'VERSION_CONFLICT' },
+    });
+    expect(await events()).toHaveLength(2);
+  });
+
+  it.each(['app.audit_event', 'app.entitlement'])(
+    'writes neither row nor event where the write to %s fails',
+    async (table) => {
+      await superuser.query(
+        `CREATE FUNCTION public.fail() RETURNS trigger LANGUAGE plpgsql
+           AS $$BEGIN RAISE EXCEPTION 'failed on purpose'; END$$;
+         GRANT EXECUTE ON FUNCTION public.fail() TO app_owner;
+         CREATE TRIGGER fail BEFORE INSERT ON ${table} FOR EACH ROW EXECUTE FUNCTION public.fail()`,
+      );
+      try {
+        await expect(grant()).rejects.toThrow('failed on purpose');
+        expect(await everything(tenantId)).toEqual([]);
+      } finally {
+        await superuser.query(`DROP FUNCTION public.fail() CASCADE`);
+      }
+      await grant();
+      expect(await everything(tenantId)).toHaveLength(2);
+    },
+  );
+
+  /** The owner's own statements, in a transaction that says what it is for. */
+  const held = <T>(actorId: string | null, work: (owner: OperatorQueries) => Promise<T>) =>
+    ownerTransaction(scratch, { tenantId, actorId }, work);
+  const seen = (owner: OperatorQueries) =>
+    owner.query('SELECT tenant_id FROM app.entitlement').then(({ rows }) => rows);
+
+  it('reaches, with its transaction, the one tenant that it names', async () => {
+    await grant();
+    await grant({}, other);
+    expect(await held('system:operator', seen)).toEqual([{ tenant_id: tenantId }]);
+    const theirs = await everything(other);
+    const changed = await held('system:operator', (owner) =>
+      owner.query('UPDATE app.entitlement SET valid_to = NULL WHERE tenant_id = $1 RETURNING id', [
+        other,
+      ]),
+    );
+    expect(changed.rows).toEqual([]);
+    await expect(
+      held('system:operator', (owner) =>
+        owner.query(
+          `INSERT INTO app.entitlement (tenant_id, id, module_key, valid_from)
+           VALUES ($1, $2, 'other', now())`,
+          [other, newId()],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '42501' });
+    expect(await everything(other)).toEqual(theirs);
+  });
+
+  it.each([null, 'system:someone', ''])(
+    'is the only work of the owner that sees a row: none for the actor %s',
+    async (actor) => {
+      await grant();
+      expect(await held(actor, seen)).toEqual([]);
+    },
+  );
+
+  it('adds events in its own name alone, and reads and removes nothing', async () => {
+    await grant();
+    const event = (of: string) => (owner: OperatorQueries) =>
+      owner.query(
+        `INSERT INTO app.audit_event
+           (tenant_id, id, actor_type, action_key, action_version, resource_type, outcome, request_id)
+         VALUES ($1, $2, 'system', 'a.b', 1, 'entitlement', 'succeeded', $2)`,
+        [of, newId()],
+      );
+    await expect(held('system:operator', event(tenantId))).resolves.toBeDefined();
+    await expect(held('system:someone', event(tenantId))).rejects.toMatchObject({ code: '42501' });
+    await expect(held('system:operator', event(other))).rejects.toMatchObject({ code: '42501' });
+    for (const statement of [
+      'SELECT * FROM app.audit_event',
+      'DELETE FROM app.entitlement RETURNING id',
+    ]) {
+      const { rows } = await held('system:operator', (owner) => owner.query(statement));
+      expect(rows).toEqual([]);
+    }
   });
 });

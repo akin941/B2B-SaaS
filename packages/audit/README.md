@@ -4,12 +4,13 @@ Değiştirilemez iz. İki tablo, ikisi de append-only:
 
 | Tablo | İçerik | Kim yazar | Kim okur |
 |---|---|---|---|
-| `app.audit_event` | tenant'ın olayları (RLS, `tenant_id`) | `app_runtime` (`recordAudit`, `recordDenied`) | `app_runtime`, yalnız kendi tenant'ı |
+| `app.audit_event` | tenant'ın olayları (RLS, `tenant_id`) | `app_runtime` (`recordAudit`, `recordDenied`); operatörün komutu `app_owner` olarak (`recordOperatorAudit`), yalnız `INSERT` | `app_runtime`, yalnız kendi tenant'ı |
 | `app.platform_audit_event` | tenant'sız olaylar: giriş, çıkış, oturum iptali, kullanıcı kapatma, tenant açma | `app_auth` (`recordPlatformAudit`), yalnız `INSERT` | hiçbir uygulama rolü; `FORCE` RLS yüzünden M1'de yalnız superuser |
 
 ## Kullanım
 
 - `recordAudit(tx, ctx, entry)` **değişikliğin kendi transaction'ında** çağrılır ve `await` edilir. `ctx`, o transaction'ın açıldığı **nesnenin kendisi** olmalıdır (`isOpenedWith`): kopya, başka bir isteğin context'i ve kapanmış transaction `AuditEntryError` (`context`) ile reddedilir ve hiçbir şey commit edilmez. Tenant, aktör, adına hareket edilen kişi ve istek kimliği `ctx`'ten gelir; `entry`'de bu alanlar yoktur ve verilirse reddedilir. Yazılamazsa (geçersiz girdi dahil) transaction düşer: çağıran hatayı yutsa da hiçbir şey commit edilmez.
+- `recordOperatorAudit(db, { tenantId, requestId }, entry)` yalnız operatörün transaction'ında (`withOperatorTransaction`) yazar. `actor_id = system:operator` yalnız operatörün adıdır: `operator_name_reserved` policy'si `app_runtime`'ın bu adla olay eklemesini reddeder.
 - `recordDenied(db, ctx, entry, failed)` kendi transaction'ını açar, hiçbir zaman reddetmez; açık bir transaction içinden çağrılmaz.
 - `diffFields(before, after, spec)`: `spec` **her** alanı `normal`, `sensitive` (yalnız "değişti") veya `secret` (hiç yok) olarak sınıflandırır; sınıflandırılmamış alan hatadır. `normal` alan yalnız skaler veya skaler listesi olabilir (nesne, içinde sır saklayabilir: `unsupported-value`). 500 karakterden uzun değer uzunluk ve SHA-256 olur.
 - **İçerik (prompt, yanıt, belge, not) audit değeri olmaz;** `contentRefs` ile kimliği yazılır. `reason` küçük harfli bir kod veya izin adıdır (en çok 100 karakter; izin adının sınırı da budur), `field` bir alan yoludur (`name`, `lines.0.amount`), `idempotencyKey` bir kimliktir (harf, rakam, `_ : -`); serbest metin ve adres reddedilir.

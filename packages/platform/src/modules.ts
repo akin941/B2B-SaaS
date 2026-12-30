@@ -1,7 +1,9 @@
 /**
  * Which modules a tenant may use and has switched on: `app.entitlement` and `app.module_state`,
- * which this package alone writes. Each function runs in the caller's transaction, and each change
- * writes its audit event with it. Who may call them is not decided here (A2-03).
+ * which this package alone writes. The application reads the first and switches the second; the
+ * first is written by the operator alone (operator.ts). Each function runs in the caller's
+ * transaction, and each change writes its audit event with it. Who may switch a module is not
+ * decided here (A2-03).
  */
 import { diffFields, recordAudit, type FieldClass } from '@aibos/audit';
 import { AppError, newId, type TenantContext } from '@aibos/contracts';
@@ -14,16 +16,7 @@ export type ModuleStateValue = 'enabled' | 'disabled';
 // Types, not interfaces: Kysely wants an index signature.
 type Tables = {
   'app.module': { key: string; kind: 'core' | 'optional'; removed_at: Date | null };
-  'app.entitlement': {
-    tenant_id: string;
-    id: string;
-    module_key: string;
-    valid_from: Date;
-    valid_to: Date | null;
-    limits: Generated<Record<string, number>>;
-    version: number;
-    updated_at: Generated<Date>;
-  };
+  'app.entitlement': { module_key: string; id: string; valid_from: Date; valid_to: Date | null };
   'app.module_state': {
     tenant_id: string;
     id: string;
@@ -55,39 +48,15 @@ export interface ModuleState {
 }
 
 /** `null`: there is no row yet. */
-const expectedVersion = z.int().positive().max(2_147_483_647).nullable();
-const moduleKey = z
+export const expectedVersion = z.int().positive().max(2_147_483_647).nullable();
+export const moduleKey = z
   .string()
   .max(63)
   .regex(/^[a-z][a-z0-9_]*$/);
-const Limits = z
-  .record(z.string().regex(/^[a-z][a-z0-9_]{0,62}$/), z.int().nonnegative())
-  .refine((limits) => JSON.stringify(limits).length <= 512);
-/** Past these the database and `Date` disagree about what a moment is. */
-const moment = z.date().min(new Date('2000-01-01')).max(new Date('9999-01-01'));
-
-const NewEntitlement = z
-  .strictObject({
-    moduleKey,
-    /**
-     * Omitted on a first grant: from now, by the clock of the database. Omitted on a change: the
-     * stored start stays, so that no field that nobody named opens a licence.
-     */
-    validFrom: moment.optional(),
-    validTo: moment.nullable(),
-    /** Always said, `{}` for none: a default would take away the limits that nobody named. */
-    limits: Limits,
-    expectedVersion,
-  })
-  .refine(({ validFrom, validTo }) => !validFrom || validTo === null || validTo > validFrom, {
-    path: ['validTo'],
-  });
-export type NewEntitlement = z.input<typeof NewEntitlement>;
-
 const Switch = z.strictObject({ moduleKey, expectedVersion });
 export type ModuleSwitch = z.input<typeof Switch>;
 
-function parsed<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
+export function parsed<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
   const result = schema.safeParse(input);
   if (result.success) return result.data;
   const fields = [...new Set(result.error.issues.map(({ path }) => path.join('.') || 'input'))];
@@ -109,20 +78,22 @@ async function optionalModule(tx: TenantTx, key: string): Promise<void> {
   if (found.kind === 'core') throw new AppError('VALIDATION_FAILED', { reason: 'module.core' });
 }
 
-const ENTITLEMENT = ['id', 'module_key', 'valid_from', 'valid_to', 'limits', 'version'] as const;
 const STATE = ['id', 'module_key', 'state', 'enabled_at', 'version'] as const;
 
-type EntitlementRow = Pick<Tables['app.entitlement'], 'module_key' | 'valid_from' | 'valid_to'> & {
-  id: string;
-  limits: Record<string, number>;
-  version: number;
-};
+export interface EntitlementRow {
+  readonly id: string;
+  readonly module_key: string;
+  readonly valid_from: Date;
+  readonly valid_to: Date | null;
+  readonly limits: Record<string, number>;
+  readonly version: number;
+}
 type StateRow = Pick<
   Tables['app.module_state'],
   'id' | 'module_key' | 'state' | 'enabled_at' | 'version'
 >;
 
-const entitlementOf = (row: EntitlementRow): Entitlement => ({
+export const entitlementOf = (row: EntitlementRow): Entitlement => ({
   moduleKey: row.module_key,
   validFrom: row.valid_from,
   validTo: row.valid_to,
@@ -137,7 +108,7 @@ const stateOf = (row: StateRow): ModuleState => ({
   version: row.version,
 });
 
-const AUDITED: Readonly<Record<string, FieldClass>> = {
+export const AUDITED: Readonly<Record<string, FieldClass>> = {
   moduleKey: 'normal',
   validFrom: 'normal',
   validTo: 'normal',
@@ -148,7 +119,7 @@ const AUDITED: Readonly<Record<string, FieldClass>> = {
 };
 
 /** Limits as one text, keys in order: the audit keeps no object. */
-const audited = (value: Entitlement | ModuleState | null): object | null =>
+export const audited = (value: Entitlement | ModuleState | null): object | null =>
   value &&
   ('limits' in value
     ? { ...value, limits: JSON.stringify(Object.entries(value.limits).sort()) }
@@ -159,17 +130,16 @@ async function record(
   ctx: TenantContext,
   change: {
     readonly actionKey: string;
-    readonly resourceType: 'entitlement' | 'module_state';
     readonly id: string;
-    readonly before: Entitlement | ModuleState | null;
-    readonly after: Entitlement | ModuleState;
+    readonly before: ModuleState | null;
+    readonly after: ModuleState;
   },
 ): Promise<void> {
-  const { actionKey, resourceType, id, before, after } = change;
+  const { actionKey, id, before, after } = change;
   await recordAudit(tx, ctx, {
     actionKey,
     actionVersion: 1,
-    resourceType,
+    resourceType: 'module_state',
     resourceId: id,
     outcome: 'succeeded',
     // Which module, also where it is not what changed.
@@ -181,79 +151,6 @@ async function record(
 /** The version that the caller has seen is the one that is there, or there is nothing, as said. */
 function assertSeen(row: { version: number } | undefined, expected: number | null): void {
   if ((row?.version ?? null) !== expected) throw new AppError('VERSION_CONFLICT');
-}
-
-/**
- * Grants a module to the tenant of the transaction, or changes the grant: its one period and its
- * limits. To end it, give `validTo`; a row is never removed here.
- *
- * NOT A BOUNDARY YET: `app_runtime` may insert and update the entitlement of its own tenant, so a
- * fault in the application can grant a licence. Acceptance criterion, before the first optional
- * module and at the latest in A2-03: take INSERT and UPDATE on app.entitlement from `app_runtime`
- * and give the write to the operator's path (README.md).
- *
- * @throws AppError as `optionalModule`; VALIDATION_FAILED for a wrong field; VERSION_CONFLICT where
- * the row is not as `expectedVersion` says
- */
-export async function setEntitlement(
-  tx: TenantTx,
-  ctx: TenantContext,
-  input: NewEntitlement,
-): Promise<Entitlement> {
-  const data = parsed(NewEntitlement, input);
-  await optionalModule(tx, data.moduleKey);
-  const row = await tables(tx)
-    .selectFrom('app.entitlement')
-    .select(ENTITLEMENT)
-    .where('module_key', '=', data.moduleKey)
-    .forNoKeyUpdate()
-    .executeTakeFirst();
-  assertSeen(row, data.expectedVersion);
-  if (data.validFrom === undefined && data.validTo !== null) {
-    const start =
-      row?.valid_from ??
-      (
-        await tables(tx)
-          .selectNoFrom(sql<Date>`now()`.as('now'))
-          .executeTakeFirstOrThrow()
-      ).now;
-    if (data.validTo <= start) throw new AppError('VALIDATION_FAILED', { fields: 'validTo' });
-  }
-  const values = { valid_to: data.validTo, limits: data.limits };
-  const from = data.validFrom;
-  const next = row
-    ? await tables(tx)
-        .updateTable('app.entitlement')
-        .set({
-          ...values,
-          ...(from && { valid_from: from }),
-          ...{ version: row.version + 1, updated_at: sql<Date>`now()` },
-        })
-        .where('id', '=', row.id)
-        .returning(ENTITLEMENT)
-        .executeTakeFirst()
-    : // Another first grant that committed meanwhile: no row, and no error of the database.
-      await tables(tx)
-        .insertInto('app.entitlement')
-        .values({
-          ...values,
-          // Written by the database itself: a `Date` would round its microseconds.
-          valid_from: from ?? sql<Date>`now()`,
-          ...{ tenant_id: ctx.tenantId, id: newId(), module_key: data.moduleKey, version: 1 },
-        })
-        .onConflict((conflict) => conflict.columns(['tenant_id', 'module_key']).doNothing())
-        .returning(ENTITLEMENT)
-        .executeTakeFirst();
-  if (!next) throw new AppError('VERSION_CONFLICT');
-  const after = entitlementOf(next);
-  await record(tx, ctx, {
-    actionKey: 'platform.entitlement.set',
-    resourceType: 'entitlement',
-    id: next.id,
-    before: row ? entitlementOf(row) : null,
-    after,
-  });
-  return after;
 }
 
 /** By the clock of the database: the start of the transaction. */
@@ -308,7 +205,6 @@ async function switchModule(
   const after = stateOf(next);
   await record(tx, ctx, {
     actionKey: state === 'enabled' ? 'platform.module.enable' : 'platform.module.disable',
-    resourceType: 'module_state',
     id: next.id,
     before: row ? stateOf(row) : null,
     after,
@@ -317,8 +213,8 @@ async function switchModule(
 }
 
 /**
- * @throws AppError as `optionalModule`; VERSION_CONFLICT as `setEntitlement`; CONFLICT where the
- * module is not entitled now, or is enabled already
+ * @throws AppError as `optionalModule`; VERSION_CONFLICT where the row is not as `expectedVersion`
+ * says; CONFLICT where the module is not entitled now, or is enabled already
  */
 export const enableModule = (
   tx: TenantTx,

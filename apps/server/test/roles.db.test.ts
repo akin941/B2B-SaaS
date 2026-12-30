@@ -235,12 +235,9 @@ describe('a grant', () => {
         [here.id, role.id],
       ),
     ).rejects.toMatchObject({ constraint: 'role_grant_once_key' });
-    // Only the scope of a grant changes, and only to one that the permission declares.
+    // A grant is added or removed, never edited.
     await expect(
-      raw(here.id, `UPDATE app.role_grant SET scope = 'own' WHERE role_id = $1`, [role.id]),
-    ).rejects.toMatchObject({ constraint: 'role_grant_permission_check' });
-    await expect(
-      raw(here.id, `UPDATE app.role_grant SET permission_key = 'x' WHERE role_id = $1`, [role.id]),
+      raw(here.id, `UPDATE app.role_grant SET scope = scope WHERE role_id = $1`, [role.id]),
     ).rejects.toMatchObject({ code: '42501' });
     const columns = await world.rows<{ column_name: string }>(
       `SELECT column_name FROM information_schema.columns
@@ -275,7 +272,7 @@ describe('an assignment', () => {
     );
     expect(row?.assigned_by).toBe('system:roles-test');
     await expect(
-      raw(here.id, `UPDATE app.role_assignment SET role_id = role_id`),
+      raw(here.id, `UPDATE app.role_assignment SET org_node_id = NULL`),
     ).rejects.toMatchObject({ code: '42501' });
 
     await revoke(part.id);
@@ -374,6 +371,25 @@ describe('an assignment', () => {
       archiveNode.execute(tx, ctx, { id: tenant.department, expectedVersion: 2 }),
     );
     expect(await given()).toEqual([]);
+  });
+
+  it('gives no grant of a scope that the permission declares no longer', async () => {
+    const role = await create('Narrowed');
+    await setGrants(role, [read]);
+    const member = await world.member(here.id);
+    await assign(member.id, role.id);
+    const declare = (scopes: string) =>
+      world.superuser.query(
+        `UPDATE app.permission SET scopes = '${scopes}' WHERE key = 'organization.node.read'`,
+      );
+    await declare('{own}');
+    try {
+      // As after a migration that narrows the scopes and leaves the grants.
+      expect(await granted(member.id)).toEqual([]);
+    } finally {
+      await declare('{organization}');
+    }
+    expect(await granted(member.id)).toEqual([['organization.node.read', null]]);
   });
 
   it('gives nothing to an inactive member, and nothing of a removed permission', async () => {

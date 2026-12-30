@@ -13,7 +13,8 @@ export interface MemberGrant extends HeldGrant {
 
 /**
  * One statement. A row for each grant of each assignment of the member; none for a member who is
- * inactive or external, for an assignment on an archived node, or for a removed permission.
+ * inactive or external, for an assignment on an archived node, or for a removed permission or a
+ * scope that the permission declares no longer.
  * Entitlement of the module, the subtree of a node and the meaning of a scope are the reader's.
  */
 export const memberGrantsQuery = (membershipId: MembershipId) => sql<{
@@ -31,7 +32,7 @@ export const memberGrantsQuery = (membershipId: MembershipId) => sql<{
   LEFT JOIN app.org_node AS n ON n.tenant_id = a.tenant_id AND n.id = a.org_node_id
   WHERE a.membership_id = ${membershipId}
     AND m.status = 'active' AND m.type = 'internal'
-    AND p.removed_at IS NULL
+    AND p.removed_at IS NULL AND g.scope = ANY (p.scopes)
     AND (a.org_node_id IS NULL OR n.status = 'active')`;
 
 /** In the caller's transaction; decides nothing. */

@@ -20,6 +20,10 @@ const ENV: Record<string, string> = {
   'apps/web/src/alias.ts': 'const meta = import.meta;\nexport const e = meta;\n',
   'packages/contracts/src/cast.ts':
     'export const e = (import.meta as unknown as { env: string }).env;\n',
+  // Vite would load every file the pattern matches, of any kind and from anywhere.
+  'apps/web/src/glob.ts': "export const m = import.meta.glob('./*.es');\n",
+  'apps/web/src/glob-cast.ts': "export const m = (import.meta as any).glob('./*');\n",
+  'apps/web/src/glob-name.ts': "export const m = import.meta['glob']('./*');\n",
   'apps/web/test/in-a-test.ts': 'export const url = import.meta.env.VITE_API;\n',
 };
 const PLACE = 'apps/web/src/place.ts';

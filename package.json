@@ -18,6 +18,8 @@
     "test:packages": "turbo run test",
     "boundaries": "node scripts/ci/boundaries.ts",
     "boundaries:generated": "node scripts/ci/tracked-generated.ts",
+    "boundaries:stand-ins": "node scripts/ci/import-stand-ins.ts",
+    "boundaries:paths": "node scripts/ci/import-paths.ts",
     "gitleaks:install": "node scripts/ci/gitleaks.ts install",
     "test-tamper": "node scripts/ci/test-tamper.ts --json dist/test-tamper.json",
     "secret-scan": "node scripts/ci/secret-scan.ts",

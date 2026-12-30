@@ -160,7 +160,7 @@ Her iş `scripts/ci/db-integration.sh <db-tests|db-leak|db-check>` koşar: Compo
 
 ### Davranış kapısının süresi
 
-`behaviour.db.test.ts` her yol ve tablo için bir test koşar (H-23); 60 s sınırı tek tablo içindir. Ölçüm (yerel, 4 çekirdek, makine başka işlerle paylaşılıyor; tek koşum; 10, 20 ve 40 tenant tablosu geçici bir fixture ile üretildi, yarısında bir foreign key):
+`behaviour.db.test.ts` her yol ve tablo için bir test koşar (H-23); 60 s sınırı tek tablo içindir. Testler katalogdan üretildiği için şablon veritabanı ve kopyası dosya toplanırken kurulur: bu adımın zaman sınırı yoktur, takılırsa onu yalnız iş sınırı (25 dk) durdurur. Ölçüm (yerel, 4 çekirdek, makine başka işlerle paylaşılıyor; tek koşum; 10, 20 ve 40 tenant tablosu geçici bir fixture ile üretildi, yarısında bir foreign key):
 
 | Tenant tablosu | Dosyanın süresi | En uzun test | Yük ortalaması |
 |---|---|---|---|

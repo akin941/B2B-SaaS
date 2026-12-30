@@ -315,3 +315,42 @@ export async function openCopy(template: ScratchDb) {
 }
 
 export type Copy = Awaited<ReturnType<typeof openCopy>>;
+
+/** The first two are the path the product uses, the last one the database alone. */
+export const PATHS = [
+  'through withTenantTx and the pooler',
+  'through withTenantTx, without a pooler',
+  'by the database alone',
+] as const;
+
+/**
+ * What the tests of one path share: its connections, and the one order in which the gate judges,
+ * a table at a time (behaviour.db.test.ts). The self-test of that order runs through here as well.
+ */
+export async function openPath(
+  copy: Copy,
+  path: (typeof PATHS)[number],
+  catalogue: NonNullable<Run['catalogue']>,
+) {
+  let db: Db | undefined;
+  let authDb: AuthDb | undefined;
+  if (path.startsWith('through')) {
+    const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
+    db = await copy.application({ via });
+    // The pre-login role by its own path as well.
+    authDb = await copy.preLogin({ via });
+  }
+  // Every table once, on the connections of the path, before the first is judged: a write to a
+  // later table can leave state in a session that opens an earlier one.
+  const problems = await populate(await copy.options(undefined, undefined, db, catalogue));
+  if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
+
+  const judge = async (name: string, parts: readonly Part[], onProbe?: Run['onProbe']) => {
+    // Rows in every table, because a policy can depend on those of another. Making them again for
+    // every table would cost more with every table, so only where some are missing.
+    const populated = (await copy.emptyTables(catalogue)).length === 0;
+    const run: Run = { parts, catalogue, populated, ...(onProbe && { onProbe }) };
+    return copy.behaviour(name, undefined, db, authDb, run);
+  };
+  return { db, authDb, judge };
+}

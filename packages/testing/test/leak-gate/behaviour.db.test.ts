@@ -1,11 +1,10 @@
 /** The behaviour gate: every tenant table of the migrated schema, through the real pooler. */
-import { TenantTxRefusedError, type Db } from '@aibos/db';
-import type { AuthDb } from '@aibos/db/bootstrap';
+import { TenantTxRefusedError } from '@aibos/db';
 import type { ScratchDb } from '@aibos/db/test-support';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MIN_TENANT_TABLES, TRIED_ELSEWHERE } from '../../src/leak-gate/allowlist.ts';
-import { tableName, tableSql, type Probe } from '../../src/leak-gate/bench.ts';
+import { tableName, tableSql } from '../../src/leak-gate/bench.ts';
 import { SOURCES, type IndirectResult } from '../../src/leak-gate/indirect.ts';
 import { appendOnlyFactories, rowFactories } from '../../src/leak-gate/rows.ts';
 import { throughWithTenantTx } from './application.ts';
@@ -13,21 +12,15 @@ import {
   createTemplate,
   extraRoots,
   openCopy,
+  openPath,
   PARTS,
+  PATHS,
   type Copy,
   type Part,
 } from './behaviour-database.ts';
 import { cell, probeProblems, recorder } from './probes.ts';
 
 const SAMPLES = ['app.leak_sample', 'app.leak_sample_child'];
-
-// The first two prove the path the product uses, the last one that the database keeps the tenants
-// apart also when that path is not taken.
-const PATHS = [
-  'through withTenantTx and the pooler',
-  'through withTenantTx, without a pooler',
-  'by the database alone',
-] as const;
 
 // Made here and not in a hook: the tests below are one per table, and the tables are those of the
 // catalogue of this very database, so that a new one is covered without anyone listing it.
@@ -50,30 +43,43 @@ afterAll(async () => {
 });
 
 /**
- * How many probes of each kind a tenant table gets on every path, whatever its columns: both ways
- * round where two tenants attack each other. A number that changes means that the suite tries more
- * or less than before: fewer needs the owner (README.md).
+ * How many probes of each kind a tenant table gets on every path, whatever its columns. A number
+ * that changes means that the suite tries more or less than before: fewer needs the owner
+ * (README.md). Where one tenant attacks, the record names it (`foreign-select A`).
  */
+const ATTACKS = {
+  'own-row': 19,
+  'foreign-select': 9,
+  'foreign-update': 6,
+  'foreign-delete': 6,
+  'foreign-insert': 7,
+  'tenant-move': 2,
+} as const;
+/** What one tenant, A or B, must have tried: `kinds`, under its name. */
+const by = (side: 'A' | 'B', kinds: Readonly<Record<string, number>>) =>
+  Object.fromEntries(Object.entries(kinds).map(([kind, count]) => [`${kind} ${side}`, count]));
 const TENANT_TABLE = {
   runtime: {
-    'own-row': 38,
-    'foreign-select': 22,
-    'foreign-update': 14,
-    'foreign-delete': 14,
-    'foreign-insert': 19,
-    'tenant-move': 4,
+    // Both ways round.
+    ...by('A', ATTACKS),
+    ...by('B', ATTACKS),
+    // Without a usable context, where nobody attacks in particular.
+    'foreign-select': 4,
+    'foreign-update': 2,
+    'foreign-delete': 2,
+    'foreign-insert': 5,
     'no-context-select': 8,
     'no-context-update': 4,
     'no-context-delete': 4,
     'no-context-insert': 10,
     'bad-context': 26,
-    truncate: 1,
+    ...by('A', { truncate: 1 }),
   },
-  owner: { 'owner-access': 30 },
-  auth: { 'auth-access': 31 },
-} as const;
-/** For each foreign key to a tenant table: both actions, each way round. */
-const PER_REFERENCE = 8;
+  owner: by('A', { 'owner-access': 30 }),
+  auth: by('A', { 'auth-access': 31 }),
+};
+/** For each foreign key to a tenant table and for each tenant: both actions. */
+const PER_REFERENCE = 4;
 /** A list everyone reads, and a table no role may use. */
 const [LOOKUP, UNUSED] = [52, 2];
 /** An insert-only table: what does not depend on the columns, and what each column adds. */
@@ -113,8 +119,10 @@ async function indirectReads(): Promise<string[]> {
   return reads;
 }
 
-async function expectedProbes(): Promise<Map<string, Record<string, number>>> {
+async function expectedProbes() {
   const expected = new Map<string, Record<string, number>>();
+  /** For a cell whose number nobody has written: where to write it. */
+  const unwritten = new Map<string, string>();
   const reads = Object.fromEntries((await indirectReads()).map((read) => [read, 1]));
   const tables = catalogue.tenantTables.map(tableSql);
   for (const path of PATHS) {
@@ -129,11 +137,11 @@ async function expectedProbes(): Promise<Map<string, Record<string, number>>> {
       const references = (row?.keys ?? 0) * PER_REFERENCE;
       // Values of another tenant's row: free, but where one is unique across tenants on purpose.
       const unique = rowFactories.get(name)?.acrossTenants?.length ?? 0;
-      add(name, 'runtime', {
-        ...TENANT_TABLE.runtime,
-        'shared-key': 2 * (unique === 0 ? 1 : 2 + unique),
+      const sides = {
+        'shared-key': unique === 0 ? 1 : 2 + unique,
         ...(references > 0 && { 'foreign-reference': references }),
-      });
+      };
+      add(name, 'runtime', { ...TENANT_TABLE.runtime, ...by('A', sides), ...by('B', sides) });
       add(name, 'owner', TENANT_TABLE.owner);
       add(name, 'auth', TENANT_TABLE.auth);
       if (Object.keys(reads).length > 0) add(name, 'indirect', reads);
@@ -149,13 +157,15 @@ async function expectedProbes(): Promise<Map<string, Record<string, number>>> {
           : values
             ? APPEND_ONLY + PER_COLUMN * Object.keys(values).length
             : (GLOBAL[name] ?? 0);
+      if (count === 0) unwritten.set(cell(path, name, 'global'), 'GLOBAL');
       add(name, 'global', { 'global-access': count });
     }
     for (const name of [...preLogin, ...personNames]) {
+      if (!(name in PRE_LOGIN)) unwritten.set(cell(path, name, 'preLogin'), 'PRE_LOGIN');
       add(name, 'preLogin', { 'auth-access': PRE_LOGIN[name] ?? 0 });
     }
   }
-  return expected;
+  return { expected, unwritten };
 }
 
 describe('the migrated schema with the sample tables', () => {
@@ -187,34 +197,25 @@ describe('the migrated schema with the sample tables', () => {
    * tests of a path share its connections, as the tables of one run do, and run in their order.
    */
   describe.each(PATHS)('keeps every tenant table apart in every statement: %s', (path) => {
-    let db: Db | undefined;
-    let authDb: AuthDb | undefined;
+    let opened: Awaited<ReturnType<typeof openPath>>;
     const checked = Object.fromEntries(PARTS.map((part) => [part, [] as string[]]));
     const writable = new Set<string>();
     const takes = new Set<string>();
     let personTransactions = 0;
 
     beforeAll(async () => {
-      if (!path.startsWith('through')) return;
-      const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
-      db = await copy.application({ via });
-      // The pre-login role by its own path as well.
-      authDb = await copy.preLogin({ via });
+      opened = await openPath(copy, path, catalogue);
     });
 
     async function tryTable(name: string, parts: readonly Part[]) {
+      const { db, authDb, judge } = opened;
       const withTenantTx = db && vi.spyOn(Object.getPrototypeOf(db) as typeof db, 'withTenantTx');
       const withUserTx =
         authDb && vi.spyOn(Object.getPrototypeOf(authDb) as typeof authDb, 'withUserTx');
       try {
-        // Rows in every table, because a policy can depend on those of another. Making them again
-        // for every table would cost more with every table, so only where some are missing.
-        const populated = (await copy.emptyTables(catalogue)).length === 0;
-        const onProbe = (part: Part, probe: Probe) => {
+        const result = await judge(name, parts, (part, probe) => {
           tried.add(path, part, probe);
-        };
-        const run = { parts, catalogue, populated, onProbe };
-        const result = await copy.behaviour(name, undefined, db, authDb, run);
+        });
         for (const part of parts) checked[part]?.push(...result[part].checked);
         // Absent where the part was not run.
         const indirect = result.indirect as IndirectResult | undefined;
@@ -265,7 +266,7 @@ describe('the migrated schema with the sample tables', () => {
       expect(personNames).toEqual(['app.active_tenant']);
       expect(tenantNames).not.toContain('app.active_tenant');
       expect(tenantNames.length).toBeGreaterThanOrEqual(MIN_TENANT_TABLES + SAMPLES.length);
-      if (authDb) expect(personTransactions).toBeGreaterThan(50);
+      if (opened.authDb) expect(personTransactions).toBeGreaterThan(50);
       // Each on its own cannot tell: a source may take the rows of a table that was not its turn.
       expect([...writable].filter((source) => !takes.has(source))).toEqual([]);
     });
@@ -273,7 +274,8 @@ describe('the migrated schema with the sample tables', () => {
 
   // After the tests above, which have recorded what they judged.
   it('has tried every table on every path with every kind of statement', async () => {
-    const problems = probeProblems(await expectedProbes(), tried.probes());
+    const { expected, unwritten } = await expectedProbes();
+    const problems = probeProblems(expected, tried.probes(), unwritten);
     expect(problems).toEqual([]);
   });
 
@@ -299,14 +301,23 @@ describe('the migrated schema with the sample tables', () => {
     [
       'a kind',
       (probes, key) => {
-        delete probes.get(key)?.['foreign-delete'];
+        delete probes.get(key)?.['foreign-delete A'];
       },
     ],
     [
       'one statement of a kind',
       (probes, key) => {
         const kinds = probes.get(key);
-        if (kinds) kinds['foreign-select'] = (kinds['foreign-select'] ?? 0) - 1;
+        if (kinds) kinds['foreign-select B'] = (kinds['foreign-select B'] ?? 0) - 1;
+      },
+    ],
+    [
+      'one of the two tenants attacking',
+      (probes, key) => {
+        const kinds = probes.get(key);
+        for (const kind of Object.keys(kinds ?? {})) {
+          if (kind.endsWith(' B')) delete kinds?.[kind];
+        }
       },
     ],
     [
@@ -316,11 +327,20 @@ describe('the migrated schema with the sample tables', () => {
       },
     ],
   ])('would notice that %s was not tried', async (_, spoil) => {
-    const expected = await expectedProbes();
+    const { expected } = await expectedProbes();
     const probes = new Map([...expected].map(([key, kinds]) => [key, { ...kinds }]));
     expect(probeProblems(expected, probes)).toEqual([]);
     spoil(probes, cell(PATHS[0], 'app.tenant', 'runtime'));
     expect(probeProblems(expected, probes)).not.toEqual([]);
+  });
+
+  it('says where to write the number of a table that has none', () => {
+    const tried = new Map([['path | app.new | global', { 'global-access': 7 }]]);
+    const expected = new Map([['path | app.new | global', { 'global-access': 0 }]]);
+    const notes = new Map([['path | app.new | global', 'GLOBAL']]);
+    expect(probeProblems(expected, tried, notes)).toEqual([
+      'path | app.new | global: global-access: 7 probe(s), expected 0 (write the number in GLOBAL)',
+    ]);
   });
 
   it('takes an empty list for a failure', () => {

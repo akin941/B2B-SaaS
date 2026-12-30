@@ -29,6 +29,7 @@ import {
   createTemplate,
   extraRoots,
   openCopy,
+  openPath,
   transactions,
   type Copy,
 } from './behaviour-database.ts';
@@ -714,6 +715,28 @@ describe('a result that is the same for everyone', () => {
       ]);
     } finally {
       await other.dispose();
+    }
+  });
+});
+
+describe('state that a write to a later table leaves in a session', () => {
+  it('is found: every path writes all tables before it judges the first', async () => {
+    const planted = await createTemplate(extraRoots('leaking-session'));
+    const other = await openCopy(planted);
+    try {
+      const catalogue = await other.audit();
+      const names = catalogue.tenantTables.map((ref) => `${ref.schema}.${ref.name}`);
+      // The order of the gate's tests: the table that opens comes before the one that is written.
+      expect(names.indexOf('app.audit_event')).toBeGreaterThanOrEqual(0);
+      expect(names.indexOf('app.audit_event')).toBeLessThan(names.indexOf('app.org_node'));
+      // Without a pooler, whose reset between transactions would take the state away.
+      const path = await openPath(other, 'through withTenantTx, without a pooler', catalogue);
+      const { runtime } = await path.judge('app.audit_event', ['runtime']);
+      expect(runtime.findings.map(({ check }) => check)).toContain('foreign-select');
+      expect([...new Set(runtime.findings.map(({ table }) => table))]).toEqual(['app.audit_event']);
+    } finally {
+      await other.dispose();
+      await planted.drop();
     }
   });
 });

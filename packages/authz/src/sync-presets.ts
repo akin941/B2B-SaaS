@@ -99,7 +99,8 @@ const HOLDING_LESS = `
 
 /**
  * While `NO FORCE` waits for a table, every later statement on that table waits behind it, sign-in
- * included: given up soon, and the deploy step is run again.
+ * included: given up soon, and the deploy step is run again. The bound is of each wait: with four
+ * tables, the first of them held all along, up to about four times as long in the worst case.
  */
 const LOCK_WAIT_MS = 2_000;
 

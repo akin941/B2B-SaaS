@@ -14,7 +14,10 @@ export const ROLE_REASONS = [
   /** A preset role is copied, not edited. */
   'role.preset_fixed',
   'role.not_preset',
-  /** `params.permission` names the grant: not in the catalogue, removed, or not with that scope. */
+  /**
+   * Not in the catalogue, removed, or not with that scope. `params.permission` names the grant where
+   * the command found it, not where a constraint of the database refused it (two paths).
+   */
   'role.grant',
   /** A tenant keeps an active member who holds the owner preset for all of it. */
   'role.last_owner',

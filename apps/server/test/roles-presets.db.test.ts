@@ -344,11 +344,12 @@ describe('a synchronisation that cannot have the tables of the tenants', () => {
       ],
     }),
   ]);
-  const synchronise = () =>
+  const synchronise = (lockWaitMs?: number) =>
     writeCatalogue(
       localConnection({ role: 'app_owner', database: locked.scratch.name }),
       () => undefined,
       larger,
+      lockWaitMs === undefined ? {} : { lockWaitMs },
     ).then(
       () => 'written',
       (error: unknown) => (error as Error).message,
@@ -381,6 +382,8 @@ describe('a synchronisation that cannot have the tables of the tenants', () => {
           'waiting for a lock on the tables of the tenants. Run it again',
       );
       await nothingWritten();
+      // A caller that waits less than that is not made to wait longer, and the text says so.
+      expect(await synchronise(500)).toContain('gave up after 500 ms waiting');
     } finally {
       await reader.end();
     }

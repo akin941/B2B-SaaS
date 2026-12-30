@@ -11,6 +11,8 @@ import { SYSTEM_PRESETS, type Preset } from './presets.ts';
 /** A connection of the schema's owner, inside one transaction (`@aibos/db/migrate`). */
 export interface OwnerQueries {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+  /** Bounds every later wait for a lock in the transaction; returns the bound that holds. */
+  lockWaitAtMost(ms: number): Promise<number>;
 }
 
 /** Forced row-level security hides every row from the owner too: lifted for this transaction. */
@@ -102,10 +104,10 @@ const HOLDING_LESS = `
 const LOCK_WAIT_MS = 2_000;
 
 /** A lock that did not come in time, and a deadlock. */
-const AGAIN: Readonly<Record<string, string>> = {
-  '55P03': `gave up after ${String(LOCK_WAIT_MS)} ms waiting for a lock on the tables of the tenants`,
+const again = (waitMs: number): Readonly<Record<string, string>> => ({
+  '55P03': `gave up after ${String(waitMs)} ms waiting for a lock on the tables of the tenants`,
   '40P01': 'a deadlock with a transaction of the application on the tables of the tenants',
-};
+});
 
 /**
  * Returns what it did and what it only says, a line each: the presets that some tenant lacked, and
@@ -163,11 +165,11 @@ export async function syncPresetRoles(
   db: OwnerQueries,
   presets: readonly Preset[] = SYSTEM_PRESETS,
 ): Promise<string[]> {
-  await db.query(`SET LOCAL lock_timeout = ${String(LOCK_WAIT_MS)}`);
+  const waitMs = await db.lockWaitAtMost(LOCK_WAIT_MS);
   try {
     return await addPresetRoles(db, presets);
   } catch (error) {
-    const why = AGAIN[String((error as { code?: unknown }).code)];
+    const why = again(waitMs)[String((error as { code?: unknown }).code)];
     if (why === undefined) throw error;
     throw new CatalogueError(
       `The catalogue was not synchronised, nothing was changed: ${why}. Run it again`,

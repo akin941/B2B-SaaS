@@ -117,19 +117,27 @@ Yeni sürümde preset'e eklenen izin **önerilir**: `presetOffer(preset, roldeki
 
 Senkron preset eklemek için aynı transaction içinde `app.tenant`, `app.role`, `app.role_grant`, `app.audit_event` tablolarında `FORCE` RLS'i kaldırıp geri koyar: bu süre boyunca bu tablolar `ACCESS EXCLUSIVE` kilitlidir.
 
+Senkron bu kilitleri **en çok 2 sn** bekler (beklerken arkasındaki her sorgu, giriş dahil, bekler). Alınamazsa ya da uygulamanın bir transaction'ıyla deadlock olursa hiçbir şey yazmadan durur: yeniden çalıştırılır (yedek alma gibi uzun okuyan işlerin dışında).
+
+**Deploy sırasında eski sürüm:** senkrondan sonra eski bir süreç provisioning yaparsa o tenant'ın preset rolleri **yoktur**; bir sonraki senkron oluşturur. Ya eski süreçler senkrondan sonra provisioning yapmaz ya da senkron bir kez daha koşulur. Aynı pencerede (ya da kod geri alındıktan sonra) eski sürüm son owner'ı pasifleştirmeye kalkarsa anlaşılır bir ret yerine veritabanının ham `23001` hatasını alır (iç hata; işlem yapılmaz).
+
 `createRole` ile `copyOf`, kaldırılmış bir izni ya da artık beyan edilmeyen bir kapsamı kopyaya **almaz**.
 
 ### Owner kuralı
 
-Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında üç trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi, atamanın tenant'ın tamamından bir alt ağaca taşınması ve üyeliğin pasifleşmesi. Üçü de `authz.roles` kilidini **beklemeden** ister, sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Kilit alınamazsa ya da kalan owner'ın satırı o an başka bir işlemdeyse `VERSION_CONFLICT` (yeniden denenir); başka owner yoksa `CONFLICT` `role.last_owner`. Aynı anda gelen iki kaldırmanın **ikisi de** `VERSION_CONFLICT` alabilir.
+Bir tenant'ın owner'ı olduysa en az bir **aktif, iç, hesabı aktif** üye owner preset'ini **tenant'ın tamamı** için tutar. Veritabanında iki trigger tutar (`app.keep_tenant_owner`): atamanın silinmesi ve üyeliğin pasifleşmesi. Atama düzenlenemez (`app_runtime`'ın `UPDATE` hakkı yoktur); `org_node_id` üzerinde hak veren, taşımanın owner korumasını ve satırın yeni `assigned_by` / `assigned_at` değerlerini de getirir. Atamanın silinmesi üyeliğin durumuna **bakmadan** yargılanır: aktif olmayan bir üyenin owner ataması da yalnız başka bir aktif owner varken kaldırılır. İkisi de `authz.roles` kilidini **beklemeden** ister, sonra yeni snapshot ile kalan owner'ı arar ve üyelik satırını kilitler; yalnız `read committed` altında. Kilit alınamazsa ya da kalan owner'ın satırı o an başka bir işlemdeyse `VERSION_CONFLICT` (yeniden denenir); başka owner yoksa `CONFLICT` `role.last_owner`. Aynı anda gelen iki kaldırmanın **ikisi de** `VERSION_CONFLICT` alabilir.
 
 - Yeni tenant'ın owner'ı **yoktur** (üyesi de yoktur), var olan tenant'lara senkron atama yapmaz: ilk owner `assignRole` ile verilir; bunu kimin yapacağı A2-03 / kurulum işidir.
 - Hesabı devre dışı bir owner "kalan owner" sayılmaz; ama **son** owner ataması hesabı devre dışı olsa da kaldırılamaz (hesap açılınca geri dönülecek atama kalsın).
 - Kapsamaz: kişinin **hesabının** devre dışı bırakılması (`app.app_user`, global; güvenlik için her zaman mümkün olmalı) ve üyeliğin silinmesi (uygulamada yok). İleride tenant purge bu trigger'ları hesaba katmalıdır.
 
+### Rol tablolarına ve üyeliğe dokunan migration
+
+Owner kuralı `app_owner` için, `FORCE` yalnız **bir** tabloda kaldırılırsa **sessizce hiçbir şey tutmaz** (görmediği tablo "owner değil" der). Üyelik veya atama değiştiren bir migration `app.role`, `app.role_assignment`, `app.membership` ve `app.app_user` üzerindeki `FORCE`'u **birlikte** kaldırır (ve geri koyar), tenant tenant `app.tenant_id` kurar (trigger'ın kilidi ister) ve her tenant'ın owner'ını kendisi de denetler.
+
 ### A2-03 için kurallar
 
-- **Okuma:** `memberGrants(tx, membershipId)` tek deyim: atama → rol grant'ları → izin; üyelik aktif ve iç, düğüm (varsa) aktif, izin kaldırılmamış. Satır: `assignment_id, role_id, org_node_id, permission_key, scope`. Modülün kullanılabilirliği (`usableModules`), alt ağaç ve kapsamın anlamı okuyanındır. Kullanıcı hesabının durumu oturum katmanınındır.
+- **Okuma:** `memberGrants(tx, membershipId)` tek deyim: atama → rol grant'ları → izin; üyelik aktif ve iç, düğüm (varsa) aktif, izin kaldırılmamış, grant'ın kapsamı hâlâ beyan ediliyor. **Yalnız bu işlevden okunur:** ham SQL ile dış kullanıcıya ya da arşivli düğüme atama yazılabilir ve onları hiçbir şey vermez hâle getiren bu okumadır. Satır: `assignment_id, role_id, org_node_id, permission_key, scope`. Modülün kullanılabilirliği (`usableModules`), alt ağaç ve kapsamın anlamı okuyanındır. Kullanıcı hesabının durumu oturum katmanınındır.
 - **Kimse kendisinde olandan fazlasını atayamaz:** `exceedingGrants(tutulan, rolün grant'ları, hedef düğüm, contains)` boş dönmeli. Kapsam `SCOPES` sırasıyla, atama yeri alt ağaçla karşılaştırılır. Aynı kural grant eklemek (`setRoleGrants`) için de gerekir.
 - **`takePresetGrants`:** bir preset'in eklediklerini, kendisinde olanın ötesinde de, **yalnız tenant'ın tamamı için owner preset'ini tutan üye** alabilir; başka herkes için her komuttaki gibi `exceedingGrants` uygulanır. A2-03 bunu uygular.
 - **Atamak ve görmek iki ayrı karardır:** `authz.assignment.manage` üye listesini veya atamaları okuma hakkı vermez, `read` de atama hakkı vermez.

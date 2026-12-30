@@ -347,6 +347,12 @@ async function apply(
 /** A connection of the schema's owner inside one transaction. */
 export interface OwnerTx {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>;
+  /**
+   * From here to the end of the transaction, no lock is waited for longer than this, nor longer than
+   * the transaction was given. For a statement behind which others queue while it waits. Returns the
+   * bound that holds now, in milliseconds.
+   */
+  lockWaitAtMost(ms: number): Promise<number>;
 }
 
 /** For how long `withOwnerTransaction` waits for a lock unless told otherwise. */
@@ -377,7 +383,16 @@ export async function withOwnerTransaction<T>(
     await client.query(`SET lock_timeout = ${String(lockWaitMs)}`);
     await client.query('SELECT pg_catalog.pg_advisory_lock($1)', [LOCK_KEY]);
     await client.query('BEGIN');
-    const result = await work({ query: (text, values) => client.query(text, values) });
+    const result = await work({
+      query: (text, values) => client.query(text, values),
+      lockWaitAtMost: async (ms) => {
+        // As above: it becomes part of a statement, and 0 would switch the bound off.
+        if (!Number.isInteger(ms) || ms < 1) throw new TypeError('lockWaitAtMost');
+        const bound = Math.min(ms, lockWaitMs);
+        await client.query(`SET LOCAL lock_timeout = ${String(bound)}`);
+        return bound;
+      },
+    });
     await client.query('COMMIT');
     return result;
   } catch (error) {
@@ -424,7 +439,7 @@ export async function withOperatorTransaction<T>(
                 pg_catalog.set_config('app.actor_id', $2, true)`,
         [id, OPERATOR_ACTOR],
       );
-      return work({ tenantId: id, query: (text, values) => tx.query(text, values) });
+      return work({ ...tx, tenantId: id });
     },
     options,
   );

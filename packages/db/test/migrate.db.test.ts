@@ -6,7 +6,12 @@ import { join } from 'node:path';
 import type pg from 'pg';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { localConnection, type LocalRole } from '../src/local-env.ts';
-import { migrateToLatest, MigrationError } from '../src/migrate/index.ts';
+import {
+  migrateToLatest,
+  MigrationError,
+  withOwnerTransaction,
+  type OwnerTx,
+} from '../src/migrate/index.ts';
 import { createScratchDatabase, type ScratchDb } from '../src/test-support/index.ts';
 
 const temporary = mkdtempSync(join(tmpdir(), 'migrate-'));
@@ -475,6 +480,54 @@ describe('migrateToLatest', () => {
       `SELECT relname FROM pg_class WHERE relkind IN ('v', 'm') AND relnamespace = 'app'::regnamespace`,
     );
     expect(rows).toEqual([]);
+  });
+});
+
+describe('lockWaitAtMost of an owner transaction', () => {
+  const owner = () => localConnection({ role: 'app_owner', database: database.name });
+  const holds = async (tx: OwnerTx) =>
+    (await tx.query(`SELECT current_setting('lock_timeout') AS bound`)).rows[0]?.['bound'];
+
+  it('keeps the lowest bound, whatever is asked for later', async () => {
+    await withOwnerTransaction(
+      owner(),
+      async (tx) => {
+        expect(await tx.lockWaitAtMost(2_000)).toBe(2_000);
+        expect(await tx.lockWaitAtMost(4_000)).toBe(2_000);
+        expect(await holds(tx)).toBe('2s');
+        expect(await tx.lockWaitAtMost(500)).toBe(500);
+        expect(await tx.lockWaitAtMost(2_000)).toBe(500);
+        expect(await holds(tx)).toBe('500ms');
+      },
+      { lockWaitMs: 5_000 },
+    );
+  });
+
+  it('never waits longer than the transaction was given', async () => {
+    await withOwnerTransaction(
+      owner(),
+      async (tx) => {
+        expect(await tx.lockWaitAtMost(2_000)).toBe(300);
+        expect(await holds(tx)).toBe('300ms');
+      },
+      { lockWaitMs: 300 },
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['zero', 0],
+    ['no number', Number.NaN],
+    ['a fraction', 1.5],
+    ['text', '100'],
+  ])('refuses %s and changes nothing', async (_, given) => {
+    await withOwnerTransaction(
+      owner(),
+      async (tx) => {
+        await expect(tx.lockWaitAtMost(given as number)).rejects.toThrow(TypeError);
+        expect(await holds(tx)).toBe('5s');
+      },
+      { lockWaitMs: 5_000 },
+    );
   });
 });
 

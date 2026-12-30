@@ -43,7 +43,7 @@ interface Source {
  * views and foreign tables on which it holds any privilege. A trigger function cannot be called.
  * `pg_relation_is_updatable` answers with one bit per command: 4 UPDATE, 8 INSERT, 16 DELETE.
  */
-const SOURCES = `
+export const SOURCES = `
 SELECT format('%I.%I(%s)', n.nspname, p.proname, oidvectortypes(p.proargtypes)) AS name,
        p.prokind = 'f' AND p.pronargs = p.pronargdefaults AS callable,
        format('SELECT o::text AS content FROM %I.%I() AS o', n.nspname, p.proname) AS read,
@@ -107,6 +107,7 @@ async function tryReading(
     bench.add('indirect-access', `${name} as ${who}: ${what}`, kind);
   };
   const read = async (): Promise<string[]> => {
+    bench.probe('indirect-access', `${name} as ${who}: read`);
     let contents: string[] = [];
     const outcome = await bench.unchanged('indirect-access', name, b, () =>
       outcomeOf(
@@ -146,6 +147,7 @@ async function tryWriting(
   const attempt = async (sql: string, values: unknown[], refusals: readonly string[]) => {
     const row = await bench.seed(b);
     const what = `${sql} as ${who}`;
+    bench.probe('indirect-access', what);
     const outcome = await bench.unchanged('indirect-access', what, b, () =>
       outcomeOf(run((tx) => tx.query(sql, values))),
     );
@@ -193,11 +195,17 @@ async function takesRowsOf(source: Source, bench: Bench): Promise<boolean> {
   return has(Object.keys(values));
 }
 
+export interface IndirectResult extends BehaviourResult {
+  /** The sources that take inserted rows at all, and those found to take the rows of a table. */
+  writable: string[];
+  takes: string[];
+}
+
 /**
  * A function that needs arguments, and a relation that takes rows but not those of any table, are
  * findings: the task that adds one extends this suite.
  */
-export async function runIndirectAccess(options: IndirectOptions): Promise<BehaviourResult> {
+export async function runIndirectAccess(options: IndirectOptions): Promise<IndirectResult> {
   const { roles, runAs, tenants, only, globalResults = GLOBAL_RESULTS } = options;
   const [a, b] = tenants;
   const sources: { role: string; runWith: RunWith; source: Source }[] = [];
@@ -254,5 +262,7 @@ export async function runIndirectAccess(options: IndirectOptions): Promise<Behav
       }
     }
   }
-  return { checked, findings };
+  const writable = sources.filter(({ source }) => source.insert.length > 0);
+  const names = [...new Set(writable.map(({ source }) => source.name))];
+  return { checked, findings, writable: names, takes: [...tried] };
 }

@@ -65,11 +65,22 @@ class Subject {
   private readonly ref: Pick<TableRef, 'schema' | 'name'>;
   private readonly key: string;
   private readonly check: Check;
+  private readonly onProbe: BehaviourOptions['onProbe'];
 
-  constructor(ref: Pick<TableRef, 'schema' | 'name'>, key: string, check: Check) {
+  constructor(
+    ref: Pick<TableRef, 'schema' | 'name'>,
+    key: string,
+    check: Check,
+    onProbe: BehaviourOptions['onProbe'],
+  ) {
     this.ref = ref;
     this.key = key;
     this.check = check;
+    this.onProbe = onProbe;
+  }
+
+  private probe(statement: string): void {
+    this.onProbe?.({ table: tableName(this.ref), check: this.check, statement });
   }
 
   add(detail: string, check = this.check, kind: Finding['kind'] = 'violation'): void {
@@ -87,6 +98,7 @@ class Subject {
   }
 
   judge(who: string, template: string, outcome: Outcome, accepted: number | Refusal): void {
+    this.probe(`${who}: ${oneLine(template)}`);
     const actual = 'rows' in outcome ? outcome.rows : outcome.refused;
     if (actual === accepted) return;
     const text = `${who}: ${oneLine(template)}: ${describeOutcome(outcome)}, expected ${String(accepted)}`;
@@ -110,6 +122,7 @@ class Subject {
       return outcomeOf(run(work) as ReturnType<Tx['query']>).then((outcome) => ({ outcome, keys }));
     };
     const list = 'SELECT $key::text AS key FROM $table';
+    this.probe(`${who}: every row it sees of ${list}`);
     const { outcome: listed, keys: seen } = await read(list);
     if ('refused' in listed) {
       this.judge(who, list, listed, own.length);
@@ -236,6 +249,8 @@ export interface SharedOptions {
   preLoginFactories?: typeof preLoginFactories;
   /** Judge this table alone. */
   only?: string;
+  /** Told of every statement that is judged. */
+  onProbe?: BehaviourOptions['onProbe'];
 }
 
 /** What the two suites do with the tables they are given. */
@@ -282,7 +297,7 @@ async function eachShared<Ref extends Pick<TableRef, 'schema' | 'name'>>(
       add('invalid-factory', name, `the factory made ${problem}`);
       continue;
     }
-    const subject = new Subject(ref, factory.key, check);
+    const subject = new Subject(ref, factory.key, check, options.onProbe);
     await work(subject, ref, rows, readers, factory);
     findings.push(...subject.findings);
     checked.push(name);
@@ -376,7 +391,7 @@ async function runAppendOnly(options: SharedOptions): Promise<BehaviourResult> {
       add('missing-factory', name, 'no factory says what a row of it is');
       continue;
     }
-    const subject = new Subject(ref, '*', 'global-access');
+    const subject = new Subject(ref, '*', 'global-access', options.onProbe);
     await tryAppendOnly(subject, factory, options);
     findings.push(...subject.findings);
     checked.push(name);
@@ -470,7 +485,7 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
     const name = tableName(ref);
     if (only !== undefined && only !== name) continue;
     const column = /^SELECT\(([a-z_]+)/.exec(ref.privileges.app_runtime[0] ?? '')?.[1] ?? '';
-    const subject = new Subject(ref, column, 'global-access');
+    const subject = new Subject(ref, column, 'global-access', options.onProbe);
     await tryLookup(subject, options);
     result.findings.push(...subject.findings);
     result.checked.push(name);
@@ -481,7 +496,7 @@ export async function runGlobalBehaviour(options: SharedOptions): Promise<Behavi
   for (const ref of globals.filter((each) => !used(each))) {
     const name = tableName(ref);
     if (only !== undefined && only !== name) continue;
-    const subject = new Subject(ref, '*', 'global-access');
+    const subject = new Subject(ref, '*', 'global-access', options.onProbe);
     const text = 'SELECT $key FROM $table';
     for (const [role, reader] of Object.entries({ app_runtime: runtime, app_auth: person })) {
       const outcome = await outcomeOf(
@@ -616,7 +631,7 @@ async function runPersons(options: SharedOptions): Promise<BehaviourResult> {
       add('missing-factory', name, 'no factory says what a row of it is');
       continue;
     }
-    const subject = new Subject(ref, factory.key, 'auth-access');
+    const subject = new Subject(ref, factory.key, 'auth-access', options.onProbe);
     await tryPersonTable(subject, ref, factory, options);
     findings.push(...subject.findings);
     checked.push(name);

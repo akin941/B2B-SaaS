@@ -9,12 +9,16 @@ import { randomUUID } from 'node:crypto';
 import { ALLOWLIST, type GlobalResult } from '../../src/leak-gate/allowlist.ts';
 import {
   populate,
+  quote,
+  tableSql,
   type BehaviourOptions,
+  type BehaviourResult,
+  type Probe,
   type RunWith,
   type Tenants,
 } from '../../src/leak-gate/bench.ts';
 import { runPolicyBehaviour, runRoleBehaviour } from '../../src/leak-gate/behaviour.ts';
-import { runIndirectAccess } from '../../src/leak-gate/indirect.ts';
+import { runIndirectAccess, type IndirectResult } from '../../src/leak-gate/indirect.ts';
 import { auditCatalog } from '../../src/leak-gate/catalog.ts';
 import {
   runGlobalBehaviour,
@@ -47,6 +51,19 @@ export function extraRoots(name = process.env['LEAK_GATE_EXTRA_MIGRATIONS']): st
     );
   }
   return [root];
+}
+
+export const PARTS = ['runtime', 'owner', 'auth', 'indirect', 'global', 'preLogin'] as const;
+export type Part = (typeof PARTS)[number];
+
+/** For a run of the suite over one table, of a copy whose schema does not change meanwhile. */
+export interface Run {
+  /** The parts to run: a table of one kind has nothing to do in the parts of the others. */
+  parts?: readonly Part[];
+  /** An audit of the copy, so that it is not read again for every part of every table. */
+  catalogue?: Awaited<ReturnType<typeof auditCatalog>>;
+  populated?: boolean;
+  onProbe?: (part: Part, probe: Probe) => void;
 }
 
 /** Every real migration, the sample tables and rows of the catalogue. Nothing stays connected. */
@@ -166,11 +183,21 @@ export async function openCopy(template: ScratchDb) {
       dbs.push(db);
       return db;
     };
+    /** What `run` says to the options of a part. */
+    const reporting = (part: Part, { populated, onProbe }: Run) => ({
+      ...(populated !== undefined && { populated }),
+      ...(onProbe && {
+        onProbe: (probe: Probe) => {
+          onProbe(part, probe);
+        },
+      }),
+    });
     /** With `db`, the statements of a tenant run through its `withTenantTx`. */
     const options = async (
       only?: string,
       factories: RowFactories = rowFactories,
       db?: Db,
+      known?: Run['catalogue'],
     ): Promise<BehaviourOptions> => ({
       factories,
       ...asRuntime,
@@ -179,7 +206,7 @@ export async function openCopy(template: ScratchDb) {
       enforceForeignKeys: async (on) => {
         await superuser.query(foreignKeyTriggers(on ? 'ENABLE' : 'DISABLE'));
       },
-      tables: (await audit()).tenantTables,
+      tables: (known ?? (await audit())).tenantTables,
       tenants,
       ...(only !== undefined && { only }),
     });
@@ -188,9 +215,11 @@ export async function openCopy(template: ScratchDb) {
       globalResults?: readonly GlobalResult[],
       factories?: RowFactories,
       db?: Db,
+      run: Run = {},
     ) =>
       runIndirectAccess({
-        ...(await options(only, factories, db)),
+        ...(await options(only, factories, db, run.catalogue)),
+        ...reporting('indirect', run),
         roles: [
           {
             role: 'app_runtime',
@@ -201,8 +230,14 @@ export async function openCopy(template: ScratchDb) {
         ...(globalResults !== undefined && { globalResults }),
       });
     /** With `db` and `authDb`, valid tenants and people go through them. */
-    const shared = async (only?: string, db?: Db, authDb?: AuthDb): Promise<SharedOptions> => {
-      const { tenantTables: tables, globalTables: globals, personTables: persons } = await audit();
+    const shared = async (
+      only?: string,
+      db?: Db,
+      authDb?: AuthDb,
+      known?: Run['catalogue'],
+    ): Promise<SharedOptions> => {
+      const catalogue = known ?? (await audit());
+      const { tenantTables: tables, globalTables: globals, personTables: persons } = catalogue;
       const runtimeAs = db ? throughWithTenantTx(db) : asRuntime.runAs;
       return {
         ...{ tables, globals, persons },
@@ -214,27 +249,64 @@ export async function openCopy(template: ScratchDb) {
         ...(only !== undefined && { only }),
       };
     };
-    /** The whole behaviour suite, by part. */
-    const behaviour = async (only?: string, factories?: RowFactories, db?: Db, authDb?: AuthDb) => {
-      const base = await options(only, factories, db);
+    /** The behaviour suite, by part: all of it, or what `run` names. */
+    const behaviour = async (
+      only?: string,
+      factories?: RowFactories,
+      db?: Db,
+      authDb?: AuthDb,
+      run: Run = {},
+    ) => {
+      const { parts = PARTS, catalogue } = run;
+      const base = await options(only, factories, db, catalogue);
       const roles = [
         { ...base, role: 'app_owner', runRole: transactions(owner) },
         { ...base, role: 'app_auth', runRole: transactions(auth) },
       ] as const;
-      return {
-        runtime: await runPolicyBehaviour(base),
-        owner: await runRoleBehaviour(roles[0]),
-        auth: await runRoleBehaviour(roles[1]),
-        indirect: await indirect(only, undefined, factories, db),
-        global: await runGlobalBehaviour(await shared(only, db, authDb)),
-        preLogin: await runPreLoginBehaviour(await shared(only, db, authDb)),
+      const ofShared = async (part: Part) => ({
+        ...(await shared(only, db, authDb, catalogue)),
+        ...reporting(part, run),
+      });
+      const runners: Record<Exclude<Part, 'indirect'>, () => Promise<BehaviourResult>> = {
+        runtime: () => runPolicyBehaviour({ ...base, ...reporting('runtime', run) }),
+        owner: () => runRoleBehaviour({ ...roles[0], ...reporting('owner', run) }),
+        auth: () => runRoleBehaviour({ ...roles[1], ...reporting('auth', run) }),
+        global: async () => runGlobalBehaviour(await ofShared('global')),
+        preLogin: async () => runPreLoginBehaviour(await ofShared('preLogin')),
       };
+      // In this order whatever is named: what a part leaves behind is what the next one meets.
+      const result = {} as Record<Part, BehaviourResult> & { indirect: IndirectResult };
+      for (const part of PARTS) {
+        if (!parts.includes(part)) continue;
+        if (part === 'indirect')
+          result.indirect = await indirect(only, undefined, factories, db, run);
+        else result[part] = await runners[part]();
+      }
+      return result;
+    };
+    /** The tenant tables in which not both tenants have a row, of those that have a factory. */
+    const emptyTables = async (catalogue: NonNullable<Run['catalogue']>): Promise<string[]> => {
+      const tables = catalogue.tenantTables.filter((ref) =>
+        rowFactories.has(`${ref.schema}.${ref.name}`),
+      );
+      const ids = tenants.map((id) => superuser.escapeLiteral(id));
+      const query = tables.map((ref) => {
+        const column = quote(ref.tenantColumn);
+        const has = ids.map(
+          (id) => `EXISTS (SELECT FROM ${tableSql(ref)} WHERE ${column} = ${id})`,
+        );
+        const name = superuser.escapeLiteral(`${ref.schema}.${ref.name}`);
+        return `SELECT ${name} AS name WHERE NOT (${has.join(' AND ')})`;
+      });
+      const { rows } = await superuser.query<{ name: string }>(query.join(' UNION ALL '));
+      return rows.map((row) => row.name);
     };
     const problems = await populate(await options());
     if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
     return {
       ...{ owner, superuser, runtime, auth, connect, tenants, dispose },
       ...{ audit, application, preLogin, executors, options, shared, behaviour, indirect },
+      emptyTables,
     };
   } catch (error) {
     await dispose().catch(() => undefined);
@@ -243,3 +315,42 @@ export async function openCopy(template: ScratchDb) {
 }
 
 export type Copy = Awaited<ReturnType<typeof openCopy>>;
+
+/** The first two are the path the product uses, the last one the database alone. */
+export const PATHS = [
+  'through withTenantTx and the pooler',
+  'through withTenantTx, without a pooler',
+  'by the database alone',
+] as const;
+
+/**
+ * What the tests of one path share: its connections, and the one order in which the gate judges,
+ * a table at a time (behaviour.db.test.ts). The self-test of that order runs through here as well.
+ */
+export async function openPath(
+  copy: Copy,
+  path: (typeof PATHS)[number],
+  catalogue: NonNullable<Run['catalogue']>,
+) {
+  let db: Db | undefined;
+  let authDb: AuthDb | undefined;
+  if (path.startsWith('through')) {
+    const via = path.endsWith('the pooler') ? 'pooler' : 'direct';
+    db = await copy.application({ via });
+    // The pre-login role by its own path as well.
+    authDb = await copy.preLogin({ via });
+  }
+  // Every table once, on the connections of the path, before the first is judged: a write to a
+  // later table can leave state in a session that opens an earlier one.
+  const problems = await populate(await copy.options(undefined, undefined, db, catalogue));
+  if (problems.size > 0) throw new Error(`cannot populate: ${JSON.stringify([...problems])}`);
+
+  const judge = async (name: string, parts: readonly Part[], onProbe?: Run['onProbe']) => {
+    // Rows in every table, because a policy can depend on those of another. Making them again for
+    // every table would cost more with every table, so only where some are missing.
+    const populated = (await copy.emptyTables(catalogue)).length === 0;
+    const run: Run = { parts, catalogue, populated, ...(onProbe && { onProbe }) };
+    return copy.behaviour(name, undefined, db, authDb, run);
+  };
+  return { db, authDb, judge };
+}

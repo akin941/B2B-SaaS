@@ -153,7 +153,9 @@ export const STATEMENTS: readonly string[] = [
 ].map(oneLine);
 
 /** Tenant `a`, which has rows in every table, against tenant `b`. */
-async function attack(bench: Bench, { runAs, runWith }: BehaviourOptions, [a, b]: Tenants) {
+async function attack(bench: Bench, { runAs, runWith, tenants }: BehaviourOptions, pair: Tenants) {
+  const [a, b] = pair;
+  bench.side = a === tenants[0] ? 'A' : 'B';
   /** A statement on the own row must reach it, and nothing of the other tenant. */
   const own = async (sql: string, row: () => ReturnType<Bench['seed']>, expected: 1 | 'denied') => {
     const used = await row();
@@ -357,7 +359,8 @@ ORDER BY 1`;
  * foreign key run without row-level security.
  */
 async function references(bench: Bench, options: BehaviourOptions, [a, b]: Tenants) {
-  const { runAs, tables, factories = rowFactories } = options;
+  const { runAs, tables, tenants, factories = rowFactories } = options;
+  bench.side = a === tenants[0] ? 'A' : 'B';
   const { rows } = await runAs(a, (tx) => tx.query(REFERENCES, [bench.table.sql]));
   for (const key of rows as unknown as Reference[]) {
     // A row of a global table is anyone's to refer to.
@@ -437,6 +440,7 @@ async function withoutTenant(bench: Bench, options: BehaviourOptions) {
     throw new Error('runUnset has a context');
   }
 
+  bench.side = undefined;
   const noContext = (check: Check) => check.replace('foreign', 'no-context') as Check;
   const stranger = randomUUID();
   const contexts: {
@@ -506,6 +510,7 @@ export const runPolicyBehaviour = (options: BehaviourOptions): Promise<Behaviour
     }
     // Row-level security does not apply to it: only the missing privilege protects the rows.
     // Last, because where it works it takes them all.
+    bench.side = 'A';
     const truncated = await outcomeOf(runWith(a, (tx) => tx.query(`TRUNCATE ${bench.table.sql}`)));
     bench.judge('truncate', 'TRUNCATE $table', truncated, ['denied']);
   });
@@ -523,6 +528,7 @@ export const runRoleBehaviour = (
     const { runAs, runRole, role, tenants } = options;
     if (!(await ownVisible(bench, runAs, tenants))) return;
     const [a] = tenants;
+    bench.side = 'A';
     const auth = role === 'app_auth';
     const check = auth ? 'auth-access' : 'owner-access';
     const reads = [...AIMED, ...UNAIMED].filter((s) => s.check === 'foreign-select' && !s.needs);

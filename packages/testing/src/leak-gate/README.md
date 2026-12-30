@@ -152,7 +152,7 @@ Paket yargıladığı her deyimi bildirir (`onProbe`). Dosyanın sonundaki test 
 
 **Kaydın görmedikleri:** dolaylı yolların **yazmaları** sayılmaz (bugünkü şemada kaynak yoktur; ilk gerçek view veya fonksiyonla birlikte sayılmalıdır), ve bir deyimin aynı türden başka bir deyimle değiştirilmesi sayıyı değiştirmediği için fark edilmez.
 
-**Sıraya bağlı olanlar.** Tablolar arasındaki tek bilinen bağ oturumda kalan durumdur ve yukarıdaki ilk doldurma onu yalnız **ekleme** için karşılar: yalnız sonraki bir tablonun `UPDATE` veya `DELETE`'inin bıraktığı durumu, daha önce yargılanan tablo görmez. Mutation kapısı bu düzeni yargılamaz (her durumda bütün parçaları yeniden doldurarak koşar); sıra hakkında kanıt değildir. Aşağıdakiler bir tablonun kendi testi içinde kalır (`-t app.tablo` ile tek başına koşar):
+**Sıraya bağlı olanlar.** Tablolar arasındaki tek bilinen bağ oturumda kalan durumdur ve yukarıdaki ilk doldurma onu yalnız **ekleme** için karşılar: yalnız sonraki bir tablonun `UPDATE` veya `DELETE`'inin bıraktığı durumu, daha önce yargılanan tablo görmez. Ayrıca havuz 10 s boşta kalan bağlantıyı kapatır ve durum onunla gider; bugün doğrudan yolun bağlantısı yol boyunca aynı kalıyor (elle doğrulandı, testi yok). Mutation kapısı bu düzeni yargılamaz (her durumda bütün parçaları yeniden doldurarak koşar); sıra hakkında kanıt değildir. Aşağıdakiler bir tablonun kendi testi içinde kalır (`-t app.tablo` ile tek başına koşar):
 
 - her parçada önce iki tenant'ın kendi satırını gördüğü kanıtlanır (`own-visible`); koşulsuz silen deyimlerin ardından satır yeniden eklenir;
 - foreign key denemeleri saldırılardan sonradır: FK denetimi yalnız o sırada açıktır ve ardından kapatılır (geçici veritabanı genelinde bir ayardır, bu yüzden testler sırayla koşar);

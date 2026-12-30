@@ -1,9 +1,9 @@
 /** Reading the tree as the API gives it out. */
+import { parsedInput, type Operation } from '@aibos/authz';
 import type { TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { z } from 'zod';
 import { NodeView } from './node.ts';
-import { parsedInput, type Operation } from './operation.ts';
 import { getOrgTree } from './tree.ts';
 
 const Input = z.strictObject({ includeArchived: z.boolean().default(false) });

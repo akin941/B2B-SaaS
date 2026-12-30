@@ -3,14 +3,13 @@
  * before it writes, and writes one audit event with its change (README.md).
  */
 import { diffFields, recordAudit, type FieldClass } from '@aibos/audit';
-import { AppError, newId, type TenantContext } from '@aibos/contracts';
+import { parsedInput, type Operation } from '@aibos/authz';
+import { AppError, isSameName, newId, normalizedName, type TenantContext } from '@aibos/contracts';
 import type { TenantTx } from '@aibos/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
 import { ARCHIVING, asTreeError, PLACING, refused, type OnArchived } from './errors.ts';
-import { isSameName, normalizedName } from './names.ts';
 import { NODE_TYPES, NodeView, RANK } from './node.ts';
-import { parsedInput, type Operation } from './operation.ts';
 import type { OrganizationTables, OrgNodeStatus, OrgNodeType } from './tables.ts';
 
 const nodes = (tx: TenantTx) => tx.$extendTables<OrganizationTables>();
